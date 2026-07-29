@@ -114,9 +114,108 @@ pub enum WarningCode {
     RawSalvage,
 }
 
+impl WarningCode {
+    /// Every code, in declaration order — which is §3.9's `code rank`.
+    pub const ALL: [WarningCode; 22] = [
+        WarningCode::TruncatedFile,
+        WarningCode::MalformedSectionTable,
+        WarningCode::SectionClamped,
+        WarningCode::OverlappingSections,
+        WarningCode::MalformedImports,
+        WarningCode::ImportsMerged,
+        WarningCode::MalformedRelocs,
+        WarningCode::NoSymbols,
+        WarningCode::SuspectedPacker,
+        WarningCode::UnsupportedIsaTier2,
+        WarningCode::DecodeErrors,
+        WarningCode::BudgetExhausted,
+        WarningCode::EdgeCapReached,
+        WarningCode::FunctionRangeCapReached,
+        WarningCode::SectionCountCapReached,
+        WarningCode::SegmentCountCapReached,
+        WarningCode::ImportCountCapReached,
+        WarningCode::ExportCountCapReached,
+        WarningCode::ThunkCountCapReached,
+        WarningCode::WarningCountCapReached,
+        WarningCode::FingerprintByteOnly,
+        WarningCode::RawSalvage,
+    ];
+
+    /// The code's **serialized** spelling — the same `snake_case` string the
+    /// sidecar carries.
+    ///
+    /// This exists so that the one place a warning is shown to a human (the
+    /// CLI's stderr echo, §3.7) and the one place it is written down (the
+    /// sidecar) agree to the byte. They did not: `{:?}` gives `SectionClamped`
+    /// where the JSON gives `section_clamped`, so the obvious pipeline — read
+    /// a code out of a sidecar, grep stderr for it — silently matched nothing.
+    /// A unit test asserts this equals serde's spelling for every variant, so
+    /// the two cannot drift.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WarningCode::TruncatedFile => "truncated_file",
+            WarningCode::MalformedSectionTable => "malformed_section_table",
+            WarningCode::SectionClamped => "section_clamped",
+            WarningCode::OverlappingSections => "overlapping_sections",
+            WarningCode::MalformedImports => "malformed_imports",
+            WarningCode::ImportsMerged => "imports_merged",
+            WarningCode::MalformedRelocs => "malformed_relocs",
+            WarningCode::NoSymbols => "no_symbols",
+            WarningCode::SuspectedPacker => "suspected_packer",
+            WarningCode::UnsupportedIsaTier2 => "unsupported_isa_tier2",
+            WarningCode::DecodeErrors => "decode_errors",
+            WarningCode::BudgetExhausted => "budget_exhausted",
+            WarningCode::EdgeCapReached => "edge_cap_reached",
+            WarningCode::FunctionRangeCapReached => "function_range_cap_reached",
+            WarningCode::SectionCountCapReached => "section_count_cap_reached",
+            WarningCode::SegmentCountCapReached => "segment_count_cap_reached",
+            WarningCode::ImportCountCapReached => "import_count_cap_reached",
+            WarningCode::ExportCountCapReached => "export_count_cap_reached",
+            WarningCode::ThunkCountCapReached => "thunk_count_cap_reached",
+            WarningCode::WarningCountCapReached => "warning_count_cap_reached",
+            WarningCode::FingerprintByteOnly => "fingerprint_byte_only",
+            WarningCode::RawSalvage => "raw_salvage",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`WarningCode::as_str`] is the serialized spelling, for every variant —
+    /// the property that lets the CLI's stderr echo and the sidecar be grepped
+    /// with the same string.
+    #[test]
+    fn as_str_is_the_serde_spelling() {
+        for code in WarningCode::ALL {
+            let serialized = serde_json::to_string(&code).expect("a unit enum serializes");
+            assert_eq!(
+                serialized,
+                format!("\"{}\"", code.as_str()),
+                "{code:?}: as_str disagrees with serde"
+            );
+        }
+    }
+
+    /// `ALL` is the whole enum, in declaration order — which §3.9 uses as the
+    /// `code rank`, so the order is normative and not merely tidy.
+    #[test]
+    fn all_is_complete_and_in_rank_order() {
+        let mut sorted = WarningCode::ALL;
+        sorted.sort_unstable();
+        assert_eq!(sorted, WarningCode::ALL, "ALL must be in rank order");
+        // Distinct: `sort` + `dedup` on a copy would shrink if a variant were
+        // listed twice, and a missing one would show as a length mismatch
+        // against the count the array's type fixes.
+        let mut seen = sorted.to_vec();
+        seen.dedup();
+        assert_eq!(seen.len(), WarningCode::ALL.len(), "ALL repeats a variant");
+        // A variant added to the enum without being added here fails to
+        // compile: the array length is part of the type.
+        assert_eq!(WarningCode::ALL.len(), 22);
+    }
 
     #[test]
     fn warnings_sort_by_code_rank_then_detail() {

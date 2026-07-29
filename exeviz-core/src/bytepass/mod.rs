@@ -484,8 +484,20 @@ fn sample_trigram_points(data: &[u8], start: u64, end: u64) -> Vec<[u8; 3]> {
     let mut points = Vec::with_capacity(usize::try_from((limit - start) / stride + 1).unwrap_or(0));
     let mut offset = first;
     while offset < limit {
-        let index = offset as usize;
-        points.push([data[index], data[index + 1], data[index + 2]]);
+        // Bounds-checked for the reason `bytes_of` gives: the bound here is
+        // provable (`offset < limit ≤ file_size − 2`) but it is assembled from
+        // three places — the stride rule, this clamp, and the caller's chunk
+        // range — and §9.6 does not accept an abort from any of them being
+        // wrong. Stopping early would show up as a point-count mismatch in
+        // `Features::verify`, which is a diagnosable failure rather than a
+        // crash.
+        let Some(index) = usize::try_from(offset).ok() else {
+            break;
+        };
+        let Some(triple) = data.get(index..index + 3) else {
+            break;
+        };
+        points.push([triple[0], triple[1], triple[2]]);
         offset += stride;
     }
     points

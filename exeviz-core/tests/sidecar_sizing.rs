@@ -62,6 +62,57 @@ fn byte_tier_is_bounded_regardless_of_input() {
     );
 }
 
+/// §12.4's **floor**, measured on real analysis output rather than a synthetic
+/// value: "no sidecar is smaller than ~343 KiB … a 52-byte ELF header produces
+/// a 351,220-byte sidecar, 6,754× the input".
+///
+/// The floor is the other half of "input-size-independent", and it is the half
+/// a reader sizing storage will be surprised by: the digram grid is dense and
+/// unconditional, so it is paid in full by a 52-byte file. 52 bytes is exactly
+/// an `Elf32_Ehdr`, which is the shortest prefix of the corpus that still
+/// identifies as a container (51 is an input error).
+///
+/// This is the one test in this file that runs the pipeline, so it is gated on
+/// the `analysis` feature — the rest are schema-only and must keep compiling
+/// in the types-only view `exeviz-render` resolves (§2.3).
+#[cfg(feature = "analysis")]
+#[test]
+fn the_sidecar_floor_is_the_dense_digram_grid() {
+    let fixture = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/elf/elf32-i386-dyn.elf"
+    ));
+    let bytes = std::fs::read(fixture).expect("the committed corpus");
+    let header = &bytes[..52];
+    // A fixed basename: `InputInfo::filename` is in the document, so the
+    // length would otherwise depend on where the file happened to live.
+    let features =
+        exeviz_core::analysis::analyze(header, "p.bin").expect("52 bytes is a whole Elf32_Ehdr");
+    let sidecar = features.to_canonical_json().len();
+    let digram = features.bytes.digram.counts_b64.len();
+    report(&[
+        ("52-byte input, whole sidecar", sidecar),
+        ("of which the digram grid", digram),
+    ]);
+    assert_eq!(digram, 349_528, "the floor is the dense grid");
+    // A band rather than an equality: `tool_version` is in the document and a
+    // release moves its length. Everything else is pinned to the byte by
+    // `tests/golden/analysis/sidecars.txt`.
+    assert!(
+        (351_150..=351_300).contains(&sidecar),
+        "§12.4 says ~343 KiB for a 52-byte input; measured {sidecar}"
+    );
+    // The document `exeviz features --out` writes is one byte longer than the
+    // canonical form — the trailing-newline file convention — which is the
+    // 351,220 §12.4 quotes.
+    let ratio = (sidecar + 1) / header.len();
+    assert!(ratio >= 6_700, "§12.4 says ~6,754×; measured {ratio}×");
+    assert!(
+        digram * 100 / sidecar >= 99,
+        "the floor should be almost entirely the grid"
+    );
+}
+
 /// §12.4's typical band: 2,000 functions with 6,000 edges measures 2.5 MiB and
 /// 10,000 with 30,000 measures 7.2 MiB, of which ~1.4 MiB is the byte tier in
 /// both cases. The per-record arithmetic predicts it exactly —

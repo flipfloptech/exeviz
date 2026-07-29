@@ -2,12 +2,16 @@
 //! (design §4.3, §11.8).
 //!
 //! §11.8 asks for "integer-entropy vs float reference (±1 quantum) and `LOG2Q`
-//! table regeneration". The regeneration is here; the *float* half of the
-//! comparison is not, and cannot be: the lint wall bans every std float
-//! transcendental in this crate (§10 mechanism 11) and `exeviz-core` may not
-//! depend on `libm` (§2.3), so there is no float `log2` for a test to call
-//! either. What replaces it is stronger than ±1 quantum — an independent
-//! **exact** integer computation of the same quantity:
+//! table regeneration". The regeneration is here. A float reference is
+//! **deliberately not taken**, which is a judgement rather than a
+//! prohibition: §2.3 bans `libm` as a dependency of the shipped crate and the
+//! lint wall bans the std transcendental *methods* (§10 mechanism 11), but
+//! neither forbids a `[dev-dependencies] libm` reached only from `#[cfg(test)]`
+//! code, and that would satisfy §11.8 literally. It is declined because it
+//! would be the *weaker* oracle: a libm `log2` is itself only correctly
+//! rounded to within an ulp, which is why §11.8 allows ±1 quantum, whereas
+//! what is committed here is an independent **exact** integer computation of
+//! the same quantity, checked against externally computed values:
 //!
 //! * `k = floor(log2 c)` from the bit width, and `x = c / 2^k ∈ [1, 2)` held
 //!   in `u128` fixed point with 62 fractional bits (exact: `c < 2^17`);
@@ -16,12 +20,28 @@
 //!   `log2(x)`, each round truncating by less than `2^-62`;
 //! * the seventeenth bit rounds the sixteenth half-up.
 //!
-//! Error after seventeen squarings is below `2^-44`, and the answer is never
-//! within `10^-30` of a tie — `log2(c)` is an integer for powers of two and
-//! irrational otherwise, and the generator audits the distance — so the
-//! rounding is exact rather than merely close. The result was additionally
-//! cross-checked, once, against 60-digit decimal arithmetic outside this
-//! repository: all 81,920 entries agree.
+//! Error after seventeen squarings is below `2^-44`, and no entry is anywhere
+//! near a rounding tie — `log2(c)` is an integer for powers of two and
+//! irrational otherwise, and `no_entry_is_near_a_tie` audits the distance — so
+//! the rounding is exact rather than merely close. Two out-of-repo checks
+//! agree with the whole table: 60-digit decimal arithmetic during development,
+//! and an 80-digit re-derivation in review that also measured the closest
+//! approach to a tie at **5.05 × 10⁻⁶ quanta** (`c = 57,994`).
+//!
+//! # The residual circularity, and what closes it
+//!
+//! Validating the table is not validating the *entropy*.
+//! `entropy_matches_an_independently_evaluated_formula` (in `tests.rs`)
+//! re-derives `num = n·log2(n) − Σ c·log2(c)` from this module's `log2_q16`,
+//! so it checks the pass's **assembly** of §4.3's formula — windows, the
+//! histogram, the merged tail — while sharing the formula itself with the code
+//! under test. A systematically wrong formula would pass it.
+//!
+//! `externally_computed_entropy_vectors` (also in `tests.rs`) is the oracle
+//! that does not share anything: five 256-byte windows whose `512·H` was
+//! computed outside this repository in 60-digit decimal, hard-coded as
+//! expected `u16`s. A wrong term, a wrong denominator or a wrong scale moves
+//! all five.
 
 use super::log2q::{LOG2Q, LOG2Q_LEN};
 

@@ -6,13 +6,25 @@
 //! `ANALYSIS_VERSION` — so releases do not churn feature goldens, and analysis
 //! changes cannot hide without a version bump.
 //!
-//! PR 3 has no fixtures to analyze — the parser lands in PR 2 and the byte
+//! PR 3 had no fixtures to analyze — the parser lands in PR 2 and the byte
 //! pass in PR 4 — so the samples here are the synthetic ones in
 //! `tests/support`. They pin the *schema*: field order, enum spellings, packed
-//! encodings, and the output of `finalize()`. PR 4's fixture goldens join them
-//! and pin the *analysis*; both live under the same §11.9 CI rule, which lets
-//! a feature golden move only alongside an `ANALYSIS_VERSION` or
-//! `FEATURES_FORMAT_VERSION` bump.
+//! encodings, and the output of `finalize()`.
+//!
+//! The *analysis* is pinned next door, in `golden_analysis.rs`: one BLAKE3 per
+//! fixture over the canonical sidecar the pipeline produces, with the same
+//! `tool_version` normalization. PR 4 took that form rather than committing
+//! the sidecars themselves — each is ≥ 343 KiB, almost all of it the dense
+//! digram grid — and §11.3 already blesses hashes as the golden form for
+//! artifacts of that size. The byte-for-byte fixture goldens this file will
+//! grow are owed at **PR 7**, when the classifier replaces the provisional
+//! class map and the zeroed `Section::class_tally` that PR 4 emits; until
+//! then a byte golden would pin two fields that are known to be temporary.
+//!
+//! Both harnesses live under the same §11.9 CI rule, which lets a feature
+//! golden move only alongside an `ANALYSIS_VERSION` or
+//! `FEATURES_FORMAT_VERSION` bump — and `golden_analysis.rs` is what gives
+//! that rule something to bite on for analysis output.
 //!
 //! Regenerating (after a deliberate, version-bumped schema change):
 //!

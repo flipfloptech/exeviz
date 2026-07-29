@@ -103,6 +103,205 @@ fn out_and_stdout_agree() {
     assert!(file == piped.stdout, "--out and stdout differ");
 }
 
+/// `--out` is all-or-nothing (§8.2, §8.3 row 5).
+///
+/// A sidecar outlives the exit code that warned about it, and PR 10's
+/// `render --features` reads sidecars off disk — so a failed write must leave
+/// the destination untouched rather than a truncated JSON document at the
+/// path the user named. Forced here with `RLIMIT_FSIZE`, which is also how the
+/// non-atomic version was caught: the process dies mid-write (from SIGXFSZ, so
+/// not even the error path runs), and the destination must still not exist.
+#[cfg(unix)]
+#[test]
+fn out_is_all_or_nothing_when_the_write_fails() {
+    if Command::new("bash")
+        .arg("-c")
+        .arg("exit 0")
+        .status()
+        .is_err()
+    {
+        eprintln!("skipping: no bash to set an rlimit with");
+        return;
+    }
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let dir = scratch("atomic-out");
+    let dest = dir.join("sidecar.json");
+    // 200 blocks = 204,800 bytes, well inside the ~373 KB this sidecar needs.
+    let script = format!(
+        "ulimit -c 0; ulimit -f 200; exec {} features {} --out {}",
+        EXEVIZ,
+        elf.display(),
+        dest.display()
+    );
+    let status = Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .status()
+        .expect("running bash");
+    assert!(
+        !status.success(),
+        "the write was supposed to fail: {status}"
+    );
+    assert!(
+        !dest.exists(),
+        "a failed write left a file at the destination"
+    );
+    // Whatever was written is confined to an identifiable temporary beside it.
+    // (Death by signal means our own cleanup never ran, which is exactly the
+    // case the rename exists for.)
+    for entry in std::fs::read_dir(&dir).expect("the scratch directory") {
+        let path = entry.expect("directory entry").path();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.starts_with("sidecar.json.exeviz-") && name.ends_with(".tmp"),
+            "unexpected leftover: {name}"
+        );
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+}
+
+/// A successful `--out` leaves the destination and nothing else: the temporary
+/// is renamed, never copied and never left behind.
+#[test]
+fn out_leaves_no_temporary_behind() {
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let dir = scratch("atomic-clean");
+    let dest = dir.join("sidecar.json");
+    assert_exit(
+        &[
+            "features",
+            elf.to_str().expect("utf-8 path"),
+            "--out",
+            dest.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    let entries: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the scratch directory")
+        .map(|entry| {
+            entry
+                .expect("directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(entries, ["sidecar.json"]);
+
+    // Failures do not leave one either: `--out` onto a directory creates the
+    // temporary beside it and then fails to rename over it.
+    assert_exit(
+        &[
+            "features",
+            elf.to_str().expect("utf-8 path"),
+            "--out",
+            dir.to_str().expect("utf-8 path"),
+        ],
+        5,
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(dir.parent().expect("a parent"))
+        .expect("the parent directory")
+        .map(|entry| {
+            entry
+                .expect("directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".exeviz-") && name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporary left behind: {leftovers:?}");
+}
+
+/// Destinations that are not regular files still work, and a symlinked one is
+/// written *through* rather than replaced.
+///
+/// Atomic replacement is for documents; `--out /dev/null` names a device that
+/// holds none, and renaming a regular file over it would be a much worse
+/// outcome than the short write the rename exists to prevent.
+#[cfg(unix)]
+#[test]
+fn irregular_and_symlinked_destinations_keep_working() {
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let input = elf.to_str().expect("utf-8 path").to_owned();
+
+    // The discard idiom, which a rename-into-place would have broken.
+    assert_exit(&["features", &input, "--out", "/dev/null"], 0);
+
+    // A symlink keeps pointing at its target, and the target gets the sidecar.
+    let dir = scratch("symlink-out");
+    let target = dir.join("real.json");
+    let link = dir.join("link.json");
+    std::fs::write(&target, b"placeholder").expect("seeding the target");
+    std::os::unix::fs::symlink(&target, &link).expect("creating the symlink");
+    assert_exit(
+        &[
+            "features",
+            &input,
+            "--out",
+            link.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the link")
+            .file_type()
+            .is_symlink(),
+        "the symlink must survive the write"
+    );
+    let through = std::fs::read(&target).expect("the target");
+    assert!(
+        through.starts_with(b"{\"format_version\":"),
+        "wrote through"
+    );
+    assert_eq!(std::fs::read(&link).expect("via the link"), through);
+}
+
+/// A temporary that a killed run left behind is not silently written through:
+/// the next identical run fails cleanly, says which file to remove, and leaves
+/// the destination alone.
+#[test]
+fn a_stale_temporary_is_reported_rather_than_clobbered() {
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let dir = scratch("atomic-stale");
+    let dest = dir.join("sidecar.json");
+    let input = elf.to_str().expect("utf-8 path").to_owned();
+    let destination = dest.to_str().expect("utf-8 path").to_owned();
+
+    // The temporary's name is derived from the input digest the sidecar
+    // carries, so it can be predicted without reimplementing the rule.
+    let first = assert_exit(&["features", &input, "--out", &destination], 0);
+    assert!(first.stdout.is_empty(), "--out must not also write stdout");
+    let written = std::fs::read_to_string(&dest).expect("the sidecar");
+    let features = Features::from_json_str(written.trim_end_matches('\n')).expect("parses");
+    let stale = dir.join(format!(
+        "sidecar.json.exeviz-{}.tmp",
+        &features.input.file_blake3[..16]
+    ));
+    std::fs::write(&stale, b"a killed run left this").expect("planting a stale temporary");
+    let before = std::fs::read(&dest).expect("the sidecar");
+
+    let output = assert_exit(&["features", &input, "--out", &destination], 5);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "{stderr}");
+    assert!(stderr.contains(".tmp"), "{stderr}");
+    assert_eq!(
+        std::fs::read(&dest).expect("the sidecar"),
+        before,
+        "the destination must be untouched"
+    );
+    assert_eq!(
+        std::fs::read(&stale).expect("the stale temporary"),
+        b"a killed run left this",
+        "someone else's temporary must not be overwritten or removed"
+    );
+}
+
 /// The sidecar on stdout is the canonical form (§3.10) plus the one trailing
 /// newline the committed goldens also carry, and it parses and verifies.
 #[test]
@@ -160,11 +359,19 @@ fn warnings_are_reported_without_touching_the_payload() {
         features.warnings.len(),
         "one stderr line per sidecar warning\n{stderr}"
     );
+    // Each code is echoed in the spelling the sidecar uses, so the obvious
+    // pipeline — read a code out of the JSON, grep stderr for it — works. The
+    // JSON is checked directly rather than through `as_str` alone, so this
+    // fails if the two ever come apart.
     for warning in &features.warnings {
-        let code = format!("{:?}", warning.code);
+        let code = warning.code.as_str();
         assert!(
-            stderr.contains(&code),
+            stderr.contains(&format!("warning: {code}:")),
             "{code} missing from stderr:\n{stderr}"
+        );
+        assert!(
+            text.contains(&format!("\"{code}\"")),
+            "{code} is not the sidecar's spelling"
         );
     }
 }

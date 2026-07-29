@@ -59,13 +59,18 @@ impl CliError {
     }
 
     /// Report to stderr. Nothing but the payload ever goes to stdout (§8.3).
+    ///
+    /// The internal case prints **one line and no detail**, deliberately. It
+    /// is only ever constructed from a caught panic, so by the time this runs
+    /// the panic hook has already printed the invariant that failed, its
+    /// location, and `finalize()`'s own request for a bug report; repeating
+    /// the message here — and the request a second time — made the same
+    /// sentence appear three times in the output of a single failure.
     pub(crate) fn report(&self) {
         match self {
-            CliError::Internal(message) => eprintln!(
-                "exeviz: internal analysis failure: {message}\n\
-                 This is a bug in exeviz, not in the input. Please report it with the \
-                 binary that triggered it (docs/DESIGN.md §9.6)."
-            ),
+            CliError::Internal(_) => {
+                eprintln!("exeviz: internal analysis failure (exit 4); the panic above is the bug");
+            }
             other => eprintln!("exeviz: {other}"),
         }
     }
@@ -109,10 +114,11 @@ mod tests {
         assert_eq!(CliError::Output(String::new()).exit_code(), 5);
     }
 
-    /// An internal failure says it is a bug and asks for a report (§9.6); the
-    /// other kinds do not, because they are the user's to fix.
+    /// The internal variant keeps its payload for `Display` and for tests, but
+    /// [`CliError::report`] deliberately does not print it: the panic hook
+    /// already did, and §9.6's bug-report request belongs in the output once.
     #[test]
-    fn the_internal_report_asks_for_a_bug_report() {
+    fn the_internal_variant_keeps_its_message_without_reprinting_it() {
         let error = CliError::Internal("boom".to_owned());
         assert!(matches!(error, CliError::Internal(_)));
         assert_eq!(error.to_string(), "boom");

@@ -32,7 +32,9 @@ fn row_0_success() {
     let clamped = fixture("malformed/elf64-section-past-eof.elf");
     let output = assert_exit(&["features", clamped.to_str().expect("utf-8 path")], 0);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("warning: SectionClamped"), "{stderr}");
+    // The code is echoed in the sidecar's own spelling, so what a reader greps
+    // out of the JSON matches what they grep out of stderr.
+    assert!(stderr.contains("warning: section_clamped"), "{stderr}");
     assert!(
         !String::from_utf8_lossy(&output.stdout).contains("warning:"),
         "warnings never touch stdout (§8.3)"

@@ -1,0 +1,36 @@
+# exeviz analysis goldens (§11.2, §11.3, §11.9)
+#
+# One row per committed fixture: path, then either the byte length of the
+# canonical sidecar and the BLAKE3 of it, or `error` and the input error
+# §9.1 refused it with. `tool_version` is normalized to the §11.2 token
+# before hashing, so releases do not churn this file; anything else that
+# moves an analysis output does.
+#
+# Regenerate: cargo test -p exeviz-core --test golden_analysis -- --ignored regenerate
+#
+# analysis_version 1
+# features_format_version 1
+elf/elf32-i386-dyn.elf                     368148  c1d7f969c4fc34bc17f11012dce32fc81b7dd499abb10f4a0ec5b3eb14135894
+elf/elf64-aarch64-dyn.elf                  373784  1dbf9116c5c222a2091cf16434c5abf8d984a4181294e40f5fe1d3b235c29ef4
+elf/elf64-x86_64-dyn.elf                   373685  073d55d985b5b6d68df887ba18fdea051f24a18255822281d6cc266b94ffca1f
+elf/elf64-x86_64-so.elf                    373474  a59cddb893cbc8e41252206c5aabbf9933b4d8178a953cd5c90d168a0963da9d
+elf/elf64-x86_64-static-stripped.elf       361154  f702083cf403aabaf9201656966cf793b70ffec89da77e634e1c4e09ad17f0c4
+elf/elf64be-ppc64-exec.elf                 373726  3dd96b664c09e3730b723a64624455d88d4c2a9816bfb7700b5fe244782b1d24
+malformed/elf32-absurd-shnum.elf          1688323  fb51fe1d95766d13c4fb507e34ea35748eb89e313ad29a62196698bdbc4d251f
+malformed/elf64-bad-shstrndx.elf           373656  4a68ef7538b7596f34c0cda33ff4a868241d88e3199ac74fa5ceffb3afca01ab
+malformed/elf64-header-truncated.elf        error  ELF header is unusable: Invalid ELF header size or alignment
+malformed/elf64-huge-sizes.elf             461564  9816686e08d0f3ec901cff30297cbbc66a82776e9524989460594ba16a0ee1a8
+malformed/elf64-overlapping-sections.elf   373837  c56894cee1f5be790190ac5ffe66464a9e526b2a0b8d3e1275fb32f147694c0d
+malformed/elf64-section-past-eof.elf       374257  c14ff9935c31e7d982ffff69bc4ab4c8f191727c88d9ca348c3fc8b09c6a0595
+malformed/elf64-truncated-imports.elf      373422  45d80a3cb1aba6f68e8d24087cabf1736f42d62e532d919a27d77827c1750e4e
+malformed/elf64-truncated-shdr.elf         362471  586256b61f49039c538c309f03ff4ad9b2cb74b141d692b547e630c939642fea
+malformed/elf64-zero-vsize.elf             376385  e755b8aff0bcd7ee85d53eb60f7cb25a2fca361dd062da6ba02ffc2ae83384e3
+malformed/empty.bin                         error  input file is empty
+malformed/not-a-container.bin               error  input is not an ELF or PE binary
+malformed/pe64-bad-datadirs.exe            367006  7a05ca2211467b017c42683225a0481a668a7b6a20aaafddff587ba78da1f8c7
+malformed/pe64-huge-sizes.exe              476387  c209783bd6f0a76ffff238890e908ca2fc0916b4e786227633b594b1e619a6e8
+malformed/pe64-overlapping-sections.exe    367182  8ace5910a393967da985cd80ee51c508bde52f8610eb5d06684f8bc7885c85e1
+malformed/pe64-section-past-eof.exe        367351  b6075252a87ebd90e66ada28a675d07307af20f04a2ab56fc383fa5209c8e094
+malformed/pe64-truncated.exe               353274  01a3deffdb97b40738bb9b1e90cf1d9cd23330e1b251ea146aa76f3578272a70
+pe/pe32-i386.dll                           366996  247c7b727bed1371c736fa980be57ced439af5233b99f4ed6edc6b80f6f93e33
+pe/pe64-x86_64.exe                         367028  692c2253a56f7346375408f414f445f9e4293d9e8416c252df11485cf91b344f

@@ -192,10 +192,98 @@ fn entropy_hits_the_documented_extremes() {
     }
 }
 
+/// The external oracle for §4.3's *formula* (§11.8).
+///
+/// Every other entropy test in the tree shares something with the code under
+/// test: the table test shares the quantity, and
+/// `entropy_matches_an_independently_evaluated_formula` below shares the
+/// formula and the table. These five windows share nothing. Each `512·H` was
+/// computed outside this repository in 60-digit decimal arithmetic, where
+/// floats are allowed and none were used, and only the rounded result is
+/// carried here — so a wrong term, a wrong denominator or a wrong scale in
+/// §4.3's evaluation moves every one of them.
+///
+/// | window (256 bytes) | 512·H, 60-digit decimal | expected `q` |
+/// |---|---|---|
+/// | 200×`a` + 56×`b` | 388.033772819658461670243892878… | 388 |
+/// | 128×`a` + 128×`b` | 512 (exact) | 512 |
+/// | 100×`a` + 100×`b` + 56×`c` | 788.033772819658461670243892878… | 788 |
+/// | counts 1..=16 over 16 values + 120 of a 17th | 1533.626786274720636173737191296… | 1534 |
+/// | 255 distinct values, one of them twice | 4092 (exact) | 4092 |
+///
+/// Two of the five are exact halves of nothing — 512 and 4,092 are reachable
+/// in closed form (`H = 1` bit, `H = 8 − 2/256` bits) — and two more sit
+/// 0.0338 above an integer, which is where a scale error would show first.
+#[test]
+fn externally_computed_entropy_vectors() {
+    /// A 256-byte window built from `(byte value, count)` pairs.
+    fn window(spec: &[(u8, usize)]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(256);
+        for (value, count) in spec {
+            bytes.extend(std::iter::repeat_n(*value, *count));
+        }
+        assert_eq!(bytes.len(), 256, "the vectors are one 256-byte window each");
+        bytes
+    }
+
+    // counts 1..=16 over byte values 0..=15, plus 120 of value 200.
+    let mut graded: Vec<(u8, usize)> = (0..16u8)
+        .map(|value| (value, usize::from(value) + 1))
+        .collect();
+    graded.push((200, 120));
+    // 255 distinct values, one of them twice.
+    let mut nearly_uniform: Vec<(u8, usize)> = vec![(0, 2)];
+    nearly_uniform.extend((1..=254u8).map(|value| (value, 1)));
+
+    /// One vector: a name, the window's `(byte value, count)` shape, and the
+    /// `q` an outside computation says it has.
+    struct Vector {
+        name: &'static str,
+        spec: Vec<(u8, usize)>,
+        expected: u16,
+    }
+    let vector = |name, spec, expected| Vector {
+        name,
+        spec,
+        expected,
+    };
+
+    let vectors = [
+        vector("200a+56b", vec![(b'a', 200), (b'b', 56)], 388),
+        vector("128a+128b", vec![(b'a', 128), (b'b', 128)], 512),
+        vector(
+            "100a+100b+56c",
+            vec![(b'a', 100), (b'b', 100), (b'c', 56)],
+            788,
+        ),
+        vector("counts 1..=16 + 120", graded, 1_534),
+        vector("255 distinct, one twice", nearly_uniform, 4_092),
+    ];
+
+    for Vector {
+        name,
+        spec,
+        expected,
+    } in vectors
+    {
+        let data = window(&spec);
+        let pass = run_serial(&data);
+        assert_eq!(
+            pass.entropy.values_q,
+            vec![expected],
+            "{name}: §4.3's evaluation disagrees with the external oracle"
+        );
+        // The parallel path is the same number by construction, but this is
+        // the one test where the number itself is externally known.
+        assert_eq!(run(&data).entropy.values_q, vec![expected], "{name}");
+    }
+}
+
 /// The §4.3 formula, evaluated independently of the pass: histogram by hand,
 /// `log2_q16` from the reference implementation, quantization through the
-/// shared helper. Catches an error in how the pass assembles the sum, which
-/// comparing the table against the reference cannot.
+/// shared helper. Catches an error in how the pass assembles the sum over
+/// windows — but not an error in the formula itself, which is what
+/// [`externally_computed_entropy_vectors`] is for.
 #[test]
 fn entropy_matches_an_independently_evaluated_formula() {
     for (name, data) in corpus() {

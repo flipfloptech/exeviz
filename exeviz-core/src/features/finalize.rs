@@ -493,9 +493,12 @@ impl Features {
         self.container.imports.sort_by(Import::canonical_cmp);
         let (imports, merged_imports) = merge_imports(&mut self.container.imports)?;
         if merged_imports > 0 {
+            let plural = if merged_imports == 1 { "" } else { "s" };
             self.warnings.push(Warning::new(
                 WarningCode::ImportsMerged,
-                format!("{merged_imports} duplicate (library, symbol) import records merged"),
+                format!(
+                    "{merged_imports} duplicate (library, symbol) import record{plural} merged"
+                ),
             ));
         }
 
@@ -539,6 +542,18 @@ impl Features {
             function.ranges.sort_by(Function::range_cmp);
         }
         self.code.call_edges.sort_by(CallEdge::canonical_cmp);
+        // Merging two imports remaps both onto one survivor, so two edges that
+        // named them separately — typically from *one* caller, since two
+        // instantiations of a template are usually called from the same
+        // function — become one `(from, to)` pair. Coalescing them by summing
+        // is not a patch over the merge: §4.5.3 defines a `CallEdge` as call
+        // sites already aggregated into a `(from, to)` pair with a count, so
+        // the sum is what that pair means. This runs only when a merge fired,
+        // so a producer that ships genuinely duplicated edges is still a
+        // producer bug and `verify()` still says so.
+        if merged_imports > 0 {
+            coalesce_call_edges(&mut self.code.call_edges);
+        }
         self.code.thunks.sort_by(Thunk::canonical_cmp);
         self.code.texture.runs.sort_by(TextureRun::canonical_cmp);
         self.warnings.sort_by(Warning::canonical_cmp);
@@ -1110,6 +1125,25 @@ impl Features {
         }
         Ok(())
     }
+}
+
+/// Fold adjacent call edges that share a `(from, to)` into one record, summing
+/// their counts (§4.5.3).
+///
+/// The input must already be in canonical order, so equal keys are adjacent.
+/// The result stays sorted: the surviving keys are strictly increasing, so
+/// `CallEdge::canonical_cmp`'s `count` tie-break never decides.
+fn coalesce_call_edges(edges: &mut Vec<CallEdge>) {
+    let mut coalesced: Vec<CallEdge> = Vec::with_capacity(edges.len());
+    for edge in core::mem::take(edges) {
+        match coalesced.last_mut() {
+            Some(last) if last.from == edge.from && last.to == edge.to => {
+                last.count = last.count.saturating_add(edge.count);
+            }
+            _ => coalesced.push(edge),
+        }
+    }
+    *edges = coalesced;
 }
 
 /// Truncate one name to the §3.3 cap, in place and only when it is over.

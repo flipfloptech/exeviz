@@ -13,7 +13,8 @@ use core::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
 use crate::features::codec::{self, CodecError};
-use crate::features::limits::{MAX_RELOC_BUCKETS, RELOC_BUCKET_MIN_BYTES};
+use crate::features::limits::{MAX_RELOC_BUCKETS, RELOC_BUCKET_MIN_BYTES, SYMBOL_NAME_MAX_BYTES};
+use crate::features::truncate_middle;
 
 /// `Section::perms` / `Segment::perms` bit 2 — readable (§3.3).
 pub const PERM_R: u8 = 0b100;
@@ -42,6 +43,27 @@ pub struct Container {
 }
 
 impl Container {
+    /// The sorted, deduplicated `lib!symbol` strings the fingerprint hashes
+    /// (§5.4) and `exeviz diff` compares (§8.2).
+    ///
+    /// **This is the identity input, and it is stage-order-independent.** §4
+    /// computes the fingerprint before `finalize()` canonicalizes and merges
+    /// imports, so hashing `imports` directly would hash strings the sidecar
+    /// does not contain — two binaries with byte-identical `container.imports`
+    /// could then carry different fingerprints, and `diff`'s import delta
+    /// would not explain the difference. Calling this instead makes the two
+    /// agree by construction: names are capped exactly as
+    /// [`Import::qualified_name`] caps them, records that the cap made
+    /// indistinguishable collapse, and the result is byte-identical before and
+    /// after `finalize()`.
+    #[must_use]
+    pub fn canonical_import_strings(&self) -> Vec<String> {
+        let mut strings: Vec<String> = self.imports.iter().map(Import::qualified_name).collect();
+        strings.sort_unstable();
+        strings.dedup();
+        strings
+    }
+
     /// The empty container that `--raw-salvage` produces (§4.10): no sections,
     /// segments, imports or exports, and the vacuous relocation density.
     #[must_use]
@@ -321,11 +343,22 @@ impl Import {
             .then_with(|| self.symbol.cmp(&other.symbol))
     }
 
-    /// The `lib!symbol` form used by fingerprint tokens (§5.2), mandala labels
-    /// (§7.2.7) and `exeviz diff` (§8.2).
+    /// The canonical `lib!symbol` form used by fingerprint tokens (§5.2),
+    /// mandala labels (§7.2.7) and `exeviz diff` (§8.2).
+    ///
+    /// Canonical means **capped**: both halves go through the §3.3 name cap, so
+    /// this returns the same bytes whether it is called before `finalize()`
+    /// applies the cap or after. That is what lets identity (§5.2, §5.4) be
+    /// computed at its own stage — §4 runs the fingerprint before
+    /// `finalize()` — and still quote exactly the strings the finished sidecar
+    /// carries.
     #[must_use]
     pub fn qualified_name(&self) -> String {
-        format!("{}!{}", self.library, self.symbol)
+        format!(
+            "{}!{}",
+            truncate_middle(&self.library, SYMBOL_NAME_MAX_BYTES),
+            truncate_middle(&self.symbol, SYMBOL_NAME_MAX_BYTES)
+        )
     }
 }
 
@@ -610,6 +643,51 @@ mod tests {
             sample.iter().map(|s| s.file_off).collect::<Vec<_>>(),
             [4, 2, 10]
         );
+    }
+
+    /// §5.4's identity input must not depend on whether it is taken before or
+    /// after `finalize()` — that is the whole point of it being canonical.
+    #[test]
+    fn canonical_import_strings_are_capped_sorted_and_deduplicated() {
+        let long = "_ZN4core3fmt".repeat(40); // 480 bytes
+        let container = Container {
+            imports: vec![
+                Import {
+                    index: 0,
+                    library: "libm.so.6".to_owned(),
+                    symbol: "cos".to_owned(),
+                    call_count: 0,
+                },
+                Import {
+                    index: 1,
+                    library: "libc.so.6".to_owned(),
+                    symbol: long.clone(),
+                    call_count: 0,
+                },
+                // The same symbol twice: one record after canonicalization.
+                Import {
+                    index: 2,
+                    library: "libc.so.6".to_owned(),
+                    symbol: long.clone(),
+                    call_count: 0,
+                },
+            ],
+            ..Container::empty()
+        };
+        let strings = container.canonical_import_strings();
+        assert_eq!(strings.len(), 2, "duplicates collapse");
+        assert!(strings[0] < strings[1], "sorted bytewise");
+        assert!(strings[0].starts_with("libc.so.6!"));
+        assert_eq!(
+            strings[0].len(),
+            "libc.so.6!".len() + SYMBOL_NAME_MAX_BYTES,
+            "the symbol half is capped"
+        );
+        assert!(
+            !strings[0].contains(&long),
+            "the uncapped name is not hashed"
+        );
+        assert_eq!(strings[1], "libm.so.6!cos");
     }
 
     #[test]

@@ -269,7 +269,7 @@ pub struct StringRef {
 }
 ```
 
-**Name lengths.** Strings are the one dimension that does not scale with a counted collection, and they come verbatim from the input: mangled C++/Rust symbols routinely reach tens of KB and a hostile `.strtab` or `.shstrtab` is unbounded, so 65,536 functions each carrying a 64 KiB name would be a 4 GiB sidecar and §12.4's "bounded by construction" would stop being true. Every name the schema carries — `Section.name`, `Import.library`, `Import.symbol`, `Export.name`, `Function.name`, `InputInfo.filename`, `Warning.detail` — is therefore capped at **256 bytes**. The cap is applied by `finalize()` (§3.9), not by each producer: one truncation in the tree means one sidecar per binary. A producer may bound names earlier and more loosely for its own memory reasons — the container parser does, since it must hold a whole symbol table — but that is a parsing budget, not the schema's cap, and the two are independent.
+**Name lengths.** Strings are the one dimension that does not scale with a counted collection, and they come verbatim from the input: mangled C++/Rust symbols routinely reach tens of KB and a hostile `.strtab` or `.shstrtab` is unbounded, so 65,536 functions each carrying a 64 KiB name would be a 4 GiB sidecar and §12.4's "bounded by construction" would stop being true. Every name the schema carries — `Section.name`, `Import.library`, `Import.symbol`, `Export.name`, `Function.name`, `InputInfo.filename`, `Warning.detail` — is therefore capped at **256 bytes**. The cap is applied by `finalize()` (§3.9), not by each producer: one truncation in the tree means one sidecar per binary. A producer may bound names earlier and more loosely for its own memory reasons — the container parser does, since it must hold a whole symbol table — but that is a parsing budget, not the schema's cap. The two are independent in value, not in effect: truncating twice does not give what truncating once would (the digest sees a different input), so a change to the parser's budget changes sidecar bytes and is an `ANALYSIS_VERSION` event like any other budget change (§2.5).
 
 The truncation is middle truncation with a digest, the §7.2.7 label shape plus eight bytes:
 
@@ -277,7 +277,9 @@ The truncation is middle truncation with a digest, the §7.2.7 label shape plus 
 head ‖ "..." ‖ <16 hex chars of BLAKE3(name)> ‖ "..." ‖ tail
 ```
 
-cut at UTF-8 boundaries, head and tail sharing what the markers leave. The digest is not decoration: plain middle truncation is **not injective**, and measured on 594 real shared objects it maps `librustc_driver`'s 19,639 symbols onto 19,545 — 38 collision groups. Two imports that collapse to one string are two call targets the sidecar can no longer tell apart, and §5.2's fingerprint tokens quote `lib!symbol` verbatim, so a collision would blur two distinct calls in the identity. With the digest, a collision needs a BLAKE3 collision on 64 bits.
+cut at UTF-8 boundaries, head and tail sharing what the markers leave. The digest is not decoration: plain middle truncation is **not injective**, and measured on 594 real shared objects it maps `librustc_driver`'s 19,639 symbols onto 19,545 — 38 collision groups. Two imports that collapse to one string are two call targets the sidecar can no longer tell apart, and §5.2's fingerprint tokens quote the canonical `lib!symbol` (§5.4), so a collision would blur two distinct calls in the identity as well. With the digest, a collision needs a BLAKE3 collision on 64 bits.
+
+It digests the **whole name**, not the elided middle. Both are equally injective — two names that differ outside the middle already truncate apart — but hashing the whole name is budget-independent, so the same digest identifies the same symbol if the cap ever moves and is reusable as a name identity by `exeviz diff`; and it survives the degenerate case where head and tail meet and the elided middle is empty, which digest-of-middle would map to one value for every such name.
 
 Truncation cannot move identity in the other direction either: it is a pure function of the name, so a rebuild that produces the same symbol produces the same token (§11.6), and function names never feed the fingerprint at all (§5.4). How often it fires at all: across those same 594 objects, ten imported symbols exceed 256 bytes (the longest 475, all in one C++ library) and none collide even without the digest.
 
@@ -500,6 +502,8 @@ These rules make the sidecar byte-stable: same input + same `ANALYSIS_VERSION` �
 
 The pipeline is a fixed sequence of stages. Each stage reads the memory-mapped input (read-only) and/or prior stages' outputs, and appends to the `Features` under construction. Stage order: container parse → fused byte pass → function discovery → CFG metrics → classification → strings → packer heuristic → fingerprint → `finalize()`.
 
+The fingerprint stage runs **before** `finalize()`, because `Identity` is a `Features` field and `finalize()` is what closes the value. That ordering is deliberate and it has one consequence worth stating where it can be missed: identity is defined over the **canonical** import strings (§3.3, §5.4), which `finalize()` also produces, so the fingerprint stage must canonicalize its own inputs rather than hash the container's raw names. `exeviz-core` exposes that as one call (`Container::canonical_import_strings`), and its result is byte-identical before and after `finalize()` — so the two stages cannot disagree about what was hashed, and the sidecar always records the import list its own fingerprint was computed from.
+
 ### 4.1 Container parsing
 
 `object` 0.39 parses ELF and PE. Policy for malformed tables — **degrade, warn, continue**:
@@ -658,7 +662,7 @@ Each decoded instruction in a function (ranges walked in VA order) emits one tok
   - Displacement values that overlap any relocation → literal token `rel`.
   - Otherwise displacement d: exact if |d| ≤ 256, else bucketed by bit width: `d9_16`, `d17_32`, `d33_64`.
 - **Immediates:** exact if |imm| ≤ 256; else bucketed `i9_16` / `i17_32` / `i33_64`. Small immediates carry real semantics (indices, flags, syscall numbers); large ones are usually addresses or sizes that churn.
-- **Call targets:** calls resolving (directly or through a thunk) to an import → verbatim `lib!symbol` (library lowercased, symbol case preserved). Calls to known local functions → `call>fn`. Unresolvable → `call>?`.
+- **Call targets:** calls resolving (directly or through a thunk) to an import → verbatim `lib!symbol` (library lowercased, symbol case preserved) in its **canonical** form — the §3.3 name cap applied, i.e. exactly the string the finished sidecar carries, never the raw one. Calls to known local functions → `call>fn`. Unresolvable → `call>?`.
 - **Branches:** intra-function conditional/unconditional branches reduce to mnemonic + direction: `jne>` (forward), `jne<` (backward). **Inter-function jumps** (tail calls): `jmp>fn` when the target is a known local function; `j>ext` when it resolves to an import or external.
 
 ### 5.3 Per-function hash
@@ -672,9 +676,11 @@ fingerprint = BLAKE3(
     "exeviz fingerprint v1\0"
   ‖ LE u32 NORMALIZATION_VERSION
   ‖ concat(sorted multiset of norm_hash bytes, fingerprint_member functions only, duplicates kept)
-  ‖ concat(sorted "lib!symbol" import strings, '\n'-separated)
+  ‖ concat(sorted canonical "lib!symbol" import strings, deduplicated, '\n'-separated)
 )
 ```
+
+**The import strings are the canonical ones** — §3.3-capped and deduplicated, the exact list `Features.container.imports` carries after `finalize()` (`Container::canonical_import_strings`), never the container's raw names. This is normative, not an implementation note: the two readings give different fingerprints for the same binary whenever a name exceeds the cap, and `NORMALIZATION_VERSION` covers the difference. Canonical wins for three reasons. The sidecar stays a faithful record of its own identity, so two sidecars with byte-identical `container.imports` always carry the same fingerprint and `exeviz diff` (§8.2) can explain a fingerprint difference from the data it has. Every identity input is bounded by the same caps as everything else. And nothing is lost by it: the §3.3 truncation carries a 64-bit digest of the full name, so capped names discriminate as well as raw ones except where two names collapse — and where they collapse, the sidecar cannot tell them apart either, which is precisely the case identity should not pretend to resolve.
 
 Sorting both inputs makes the fingerprint **link-order invariant**. Only `fingerprint_member` (canonical phase-1) functions participate — see §4.4.2 for why this decouples identity from discovery heuristics and CLI flags. Function *names* never participate; a renamed symbol changes nothing.
 

@@ -53,9 +53,10 @@ pub const TRUNCATION_MIN_BUDGET: usize = TRUNCATION_OVERHEAD + 2;
 /// 2. `max_bytes >= TRUNCATION_MIN_BUDGET` — the marker form
 ///    `head ‖ "..." ‖ digest ‖ "..." ‖ tail`, where head and tail are the
 ///    longest UTF-8-boundary prefix and suffix that fit the budget the marker
-///    leaves, and the digest is the first 8 bytes of `BLAKE3(text)` in
-///    lower-case hex. Distinct inputs therefore produce distinct outputs unless
-///    BLAKE3 collides on 64 bits.
+///    leaves, and the digest is the first 8 bytes of `BLAKE3(text)` — the
+///    whole text, not the elided middle — in lower-case hex. Distinct inputs
+///    therefore produce distinct outputs unless BLAKE3 collides on 64 bits, at
+///    any budget and even when the elided middle is empty.
 /// 3. a budget too small for the marker form — the longest UTF-8-boundary
 ///    prefix that fits, because at that size there is nothing to mark.
 ///

@@ -659,21 +659,34 @@ fn names_are_capped_by_finalize_and_enforced_by_verify() {
 /// import. §9.1 says degrade, warn and continue, so they are merged and a
 /// `WarningCode::ImportsMerged` records it, rather than exit 4 blaming the
 /// user's binary for a truncation this tool performed.
+///
+/// Both edge shapes are covered, because they take different paths: two
+/// callers reaching the merged pair stay two edges, while **one** caller
+/// reaching both — the likely case, since two instantiations of a template are
+/// usually called from the same function — becomes one edge whose count is the
+/// sum (§4.5.3).
 #[test]
 fn indistinguishable_imports_are_merged_not_rejected() {
     let mut draft = rich_draft();
-    // A second record for libc!puts (provisional index 0), reached from a
-    // different call site and a different thunk.
+    // A second record for libc!puts (provisional index 0) …
     draft.container.imports.push(Import {
         index: 9,
         library: "libc.so.6".to_owned(),
         symbol: "puts".to_owned(),
         call_count: 0,
     });
+    // … reached from the *same* caller as the original edge (main, provisional
+    // 0, already calls Import(0) with count 7) …
+    draft.code.call_edges.push(CallEdge {
+        from: 0,
+        to: CallTarget::Import(9),
+        count: 5,
+    });
+    // … and from a different one.
     draft.code.call_edges.push(CallEdge {
         from: 1,
         to: CallTarget::Import(9),
-        count: 5,
+        count: 2,
     });
     draft.code.thunks.push(Thunk {
         va: 0x1060,
@@ -684,7 +697,7 @@ fn indistinguishable_imports_are_merged_not_rejected() {
         .try_finalize()
         .expect("a duplicate import degrades, it does not fail");
 
-    // One record survives, and it is the one both call sites point at.
+    // One record survives, and it is the one every call site points at.
     let puts: Vec<&Import> = draft
         .container
         .imports
@@ -697,24 +710,42 @@ fn indistinguishable_imports_are_merged_not_rejected() {
         "the indistinguishable pair became one import"
     );
     let puts_index = puts[0].index;
-    // call_count is recomputed from the edges, so the survivor carries both
-    // call sites: 7 from the original edge plus 5 from the new one.
-    assert_eq!(puts[0].call_count, 12);
+    // call_count is recomputed from the edges, so the survivor carries every
+    // call site: 7 + 5 from `main`, 2 from `_start`.
+    assert_eq!(puts[0].call_count, 14);
+
+    // The same-caller pair became one edge with the summed count; the
+    // different-caller edge stayed its own record.
+    let to_puts: Vec<&CallEdge> = draft
+        .code
+        .call_edges
+        .iter()
+        .filter(|edge| edge.to == CallTarget::Import(puts_index))
+        .collect();
+    assert_eq!(
+        to_puts.len(),
+        2,
+        "one edge per caller, not per pre-merge import"
+    );
+    let main_index = draft.code.functions[2].index;
+    let start_index = draft.code.functions[0].index;
+    assert_eq!(
+        to_puts
+            .iter()
+            .map(|edge| (edge.from, edge.count))
+            .collect::<Vec<_>>(),
+        [(start_index, 2), (main_index, 12)]
+    );
+    // …and the coalescing is visible in the degrees: `main` has two callees
+    // (puts and cos), not the three a double-count would give.
+    assert_eq!(draft.code.functions[2].callees_out, 2);
+
     assert!(draft
         .code
         .thunks
         .iter()
         .filter(|thunk| thunk.va == 0x1030 || thunk.va == 0x1060)
         .all(|thunk| thunk.import == puts_index));
-    assert_eq!(
-        draft
-            .code
-            .call_edges
-            .iter()
-            .filter(|edge| edge.to == CallTarget::Import(puts_index))
-            .count(),
-        2
-    );
 
     // The degradation is data, not silence (§3.7).
     let merged: Vec<&Warning> = draft
@@ -725,7 +756,56 @@ fn indistinguishable_imports_are_merged_not_rejected() {
     assert_eq!(merged.len(), 1);
     assert_eq!(
         merged[0].detail,
-        "1 duplicate (library, symbol) import records merged"
+        "1 duplicate (library, symbol) import record merged"
+    );
+    draft.verify().expect("the merged value is canonical");
+}
+
+/// A three-way merge, with every edge shape at once: the survivor absorbs all
+/// of them and the value stays canonical.
+#[test]
+fn a_three_way_import_merge_coalesces_every_edge() {
+    let mut draft = rich_draft();
+    for index in [9u32, 10] {
+        draft.container.imports.push(Import {
+            index,
+            library: "libc.so.6".to_owned(),
+            symbol: "puts".to_owned(),
+            call_count: 0,
+        });
+        draft.code.call_edges.push(CallEdge {
+            from: 0,
+            to: CallTarget::Import(index),
+            count: 3,
+        });
+    }
+    draft
+        .try_finalize()
+        .expect("a three-way merge degrades too");
+
+    let puts = draft
+        .container
+        .imports
+        .iter()
+        .find(|import| import.symbol == "puts")
+        .expect("the survivor");
+    assert_eq!(puts.call_count, 13, "7 + 3 + 3");
+    assert_eq!(
+        draft
+            .code
+            .call_edges
+            .iter()
+            .filter(|edge| edge.to == CallTarget::Import(puts.index))
+            .count(),
+        1
+    );
+    assert_eq!(
+        draft
+            .warnings
+            .iter()
+            .find(|warning| warning.code == WarningCode::ImportsMerged)
+            .map(|warning| warning.detail.as_str()),
+        Some("2 duplicate (library, symbol) import records merged")
     );
     draft.verify().expect("the merged value is canonical");
 }
@@ -759,6 +839,106 @@ fn long_similar_import_symbols_survive_truncation_distinctly() {
         .warnings
         .iter()
         .any(|warning| warning.code == WarningCode::ImportsMerged));
+}
+
+/// Names are sort keys, so `finalize()` caps them at step 0 — *before* the
+/// sorts. Truncation genuinely reorders: once two names share a head, the
+/// digest decides their order, and it need not agree with the raw one. This
+/// pins the placement rather than the comment: with the cap applied after the
+/// sorts, the finalized collection comes out in raw order and fails here.
+#[test]
+fn names_are_capped_before_the_sorts_because_truncation_reorders() {
+    let head = "_ZN9framework7library".repeat(14); // 294 bytes, over the cap
+    let tail = "17hcafef00dbaadf00dE";
+
+    // Find a pair whose raw and truncated orders disagree. The search is
+    // deterministic, and it doubles as the evidence that truncation reorders
+    // at all — if a future truncation rule were order-preserving, this fails
+    // loudly rather than leaving the step-0 placement untested.
+    let flipped = (0..64u32)
+        .map(|index| {
+            (
+                format!("{head}AAA{index}{tail}"),
+                format!("{head}BBB{index}{tail}"),
+            )
+        })
+        .find(|(low, high)| {
+            let low_capped = truncate_middle(low, SYMBOL_NAME_MAX_BYTES).into_owned();
+            let high_capped = truncate_middle(high, SYMBOL_NAME_MAX_BYTES).into_owned();
+            low < high && low_capped > high_capped
+        });
+    let (raw_low, raw_high) = flipped.expect("truncation reorders some pair of names");
+
+    let mut draft = rich_draft();
+    draft.container.imports[0].symbol = raw_low.clone();
+    draft.container.imports[1].symbol = raw_high.clone();
+    draft.container.imports[0].library = "libz.so.1".to_owned();
+    draft.container.imports[1].library = "libz.so.1".to_owned();
+    draft
+        .try_finalize()
+        .expect("two long symbols are two imports");
+
+    let capped_low = truncate_middle(&raw_low, SYMBOL_NAME_MAX_BYTES).into_owned();
+    let capped_high = truncate_middle(&raw_high, SYMBOL_NAME_MAX_BYTES).into_owned();
+    let symbols: Vec<&str> = draft
+        .container
+        .imports
+        .iter()
+        .filter(|import| import.library == "libz.so.1")
+        .map(|import| import.symbol.as_str())
+        .collect();
+    assert_eq!(
+        symbols,
+        [capped_high.as_str(), capped_low.as_str()],
+        "the collection is ordered by the names it stores, not the ones it was given"
+    );
+}
+
+/// §5.4 hashes the **canonical** import strings, and §4 runs the fingerprint
+/// stage *before* `finalize()` canonicalizes anything. That is only coherent
+/// because `Container::canonical_import_strings` gives the same bytes on both
+/// sides of `finalize()` — this test is that guarantee, and PR 8 is entitled to
+/// rely on it.
+#[test]
+fn canonical_import_strings_do_not_depend_on_the_pipeline_stage() {
+    let long = "_ZN4core3fmt".repeat(40); // 480 bytes, over the cap
+    let mut draft = rich_draft();
+    draft.container.imports[0].symbol = format!("{long}A");
+    draft.container.imports[1].symbol = format!("{long}B");
+    // A duplicate that only the cap makes indistinguishable would collapse in
+    // `finalize()`; an exact duplicate does the same thing and is easier to
+    // write down.
+    draft.container.imports.push(Import {
+        index: 9,
+        library: draft.container.imports[0].library.clone(),
+        symbol: draft.container.imports[0].symbol.clone(),
+        call_count: 0,
+    });
+
+    // What the fingerprint stage would hash, before anything is canonicalized.
+    let before = draft.container.canonical_import_strings();
+    draft.try_finalize().expect("the duplicate merges");
+    let after = draft.container.canonical_import_strings();
+
+    assert_eq!(
+        before, after,
+        "identity input must not move across finalize()"
+    );
+    // And it really is the list the sidecar carries: same strings, same order.
+    let stored: Vec<String> = draft
+        .container
+        .imports
+        .iter()
+        .map(Import::qualified_name)
+        .collect();
+    let mut sorted_stored = stored.clone();
+    sorted_stored.sort();
+    assert_eq!(after, sorted_stored);
+    assert_eq!(after.len(), 3, "the duplicate collapsed on both sides");
+    assert!(
+        after.iter().all(|name| !name.contains(&long)),
+        "identity hashes capped names, never raw ones"
+    );
 }
 
 /// §3.3 clamps a segment's file range exactly like a section's.

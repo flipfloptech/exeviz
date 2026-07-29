@@ -31,10 +31,15 @@
 //!
 //! Nothing here is executable, and exeviz never executes its input (§1.5): the
 //! code sections hold plausible instruction bytes, not working programs.
+//!
+//! [`stress`] builds a fourth kind of input that is deliberately **not**
+//! committed: multi-megabyte resource-exhaustion shapes that the cap tests
+//! generate in memory and throw away (§9.6, §12.1).
 
 pub mod elf;
 pub mod malformed;
 pub mod pe;
+pub mod stress;
 pub mod writer;
 
 use elf::{ElfKind, ElfSpec};
@@ -160,6 +165,10 @@ pub fn corpus() -> Vec<Fixture> {
     add(
         "malformed/elf64-truncated-imports.elf",
         malformed::elf64_truncated_imports(),
+    );
+    add(
+        "malformed/elf64-bad-shstrndx.elf",
+        malformed::elf64_bad_shstrndx(),
     );
     add(
         "malformed/elf32-absurd-shnum.elf",

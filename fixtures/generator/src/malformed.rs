@@ -46,6 +46,10 @@ impl Elf64Patch {
         u64::from_le_bytes(b)
     }
 
+    fn set_u16(&mut self, off: usize, v: u16) {
+        self.data[off..off + 2].copy_from_slice(&v.to_le_bytes());
+    }
+
     fn set_u64(&mut self, off: usize, v: u64) {
         self.data[off..off + 8].copy_from_slice(&v.to_le_bytes());
     }
@@ -293,6 +297,14 @@ pub fn elf32_absurd_shnum() -> Vec<u8> {
     w.finish()
 }
 
+/// `e_shstrndx` points at a section that does not exist, so every section
+/// name is unreadable while every other field is fine.
+pub fn elf64_bad_shstrndx() -> Vec<u8> {
+    let mut e = Elf64Patch::new(elf64_dyn());
+    e.set_u16(0x3e, 0xfeed); // e_shstrndx: out of range
+    e.finish()
+}
+
 /// The first 24 bytes of a valid ELF: identified as ELF, unusable as one.
 pub fn elf64_header_truncated() -> Vec<u8> {
     let mut v = elf64_dyn();
@@ -424,12 +436,13 @@ pub fn pe64_overlapping_sections() -> Vec<u8> {
     p.finish()
 }
 
-/// Import, export and relocation directories pointing outside every section.
+/// Every table directory pointing outside every section.
 pub fn pe64_bad_datadirs() -> Vec<u8> {
     let mut p = PePatch::new(pe64_exe());
     p.set_data_dir(0, 0x7fff_0000, 0x1000); // export
     p.set_data_dir(1, 0x7fff_2000, 0x1000); // import
     p.set_data_dir(5, 0x7fff_4000, 0x1000); // base relocations
+    p.set_data_dir(13, 0x7fff_6000, 0x1000); // delay-load imports
     p.finish()
 }
 

@@ -290,6 +290,15 @@ fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
                 stt: STT_FUNC,
                 version: 3,
             },
+            // Unversioned (index 1 = VER_NDX_GLOBAL): resolvable only
+            // through the `DT_NEEDED` deduction.
+            DynSym {
+                name: "helper_init",
+                define: None,
+                size: 0,
+                stt: STT_FUNC,
+                version: 1,
+            },
             DynSym {
                 name: "exeviz_hook",
                 define: Some((".text", 0x20)),
@@ -328,6 +337,13 @@ fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
                 version: 3,
             },
             DynSym {
+                name: "helper_init",
+                define: None,
+                size: 0,
+                stt: STT_FUNC,
+                version: 1,
+            },
+            DynSym {
                 name: "exeviz_add",
                 define: Some((".text", 0)),
                 size: 0x20,
@@ -350,6 +366,17 @@ fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
             },
         ],
         ElfKind::StaticStripped => Vec::new(),
+    }
+}
+
+/// Libraries named by `DT_NEEDED` that define no symbol versions — which is
+/// most libraries outside glibc. Their imports are unversioned, so the only
+/// way to attribute them is §3.3's `DT_NEEDED` match.
+fn needed_only(spec: &ElfSpec) -> &'static [&'static str] {
+    if spec.dynamic() {
+        &["libexeviz-helper.so.1"]
+    } else {
+        &[]
     }
 }
 
@@ -501,6 +528,9 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
     for v in &vneeds {
         dynstr.add(v.file);
         dynstr.add(v.version);
+    }
+    for lib in needed_only(spec) {
+        dynstr.add(lib);
     }
     if spec.kind == ElfKind::SharedObject {
         dynstr.add("libexeviz.so.1");
@@ -977,7 +1007,7 @@ fn dynamic_entry_count(spec: &ElfSpec, vneeds: &[Verneed]) -> u64 {
         return 0;
     }
     let mut n = 0u64;
-    n += vneeds.len() as u64; // DT_NEEDED
+    n += vneeds.len() as u64 + needed_only(spec).len() as u64; // DT_NEEDED
     if spec.kind == ElfKind::SharedObject {
         n += 1; // DT_SONAME
     }
@@ -1356,6 +1386,10 @@ fn write_dynamic(
     };
     for v in vneeds {
         let off = strings.offset(v.file);
+        ent(DT_NEEDED, u64::from(off), w);
+    }
+    for lib in needed_only(spec) {
+        let off = strings.offset(lib);
         ent(DT_NEEDED, u64::from(off), w);
     }
     if spec.kind == ElfKind::SharedObject {

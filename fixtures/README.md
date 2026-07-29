@@ -31,8 +31,8 @@ bytes, not working programs; exeviz never runs its input (§1.5).
 | `elf/elf32-i386-dyn.elf` | ELF32 LSB executable using `SHT_REL` (no addends), the 32-bit symbol and relocation layouts |
 | `elf/elf64-aarch64-dyn.elf` | ELF64 AArch64 — Tier 2 is unsupported for this ISA (§9.2), container parsing is not |
 | `elf/elf64be-ppc64-exec.elf` | ELF64 **MSB** PowerPC64: the big-endian reader path |
-| `pe/pe64-x86_64.exe` | PE32+ console executable: imports by name and by ordinal from two DLLs, three exports (one a forwarder), `.reloc` with `DIR64` fixups, a debug section |
-| `pe/pe32-i386.dll` | PE32 DLL: the 32-bit optional header, 4-byte IAT slots, `HIGHLOW` fixups |
+| `pe/pe64-x86_64.exe` | PE32+ console executable: imports by name and by ordinal from two DLLs **plus a delay-load directory**, three exports (one a forwarder), `.reloc` with `DIR64` fixups and a non-zero-offset `ABSOLUTE` entry, a debug section |
+| `pe/pe32-i386.dll` | PE32 DLL: the 32-bit optional header, 4-byte IAT slots, `HIGHLOW` fixups, and `AddressOfEntryPoint = 0` (a DLL with no `DllMain`) |
 
 ## Malformed (the §4.1 degrade paths)
 
@@ -47,12 +47,22 @@ bytes, not working programs; exeviz never runs its input (§1.5).
 | `malformed/elf64-huge-sizes.elf` | `sh_size`/`p_memsz` at `u64::MAX` | clamped to 1 GiB, `MalformedSectionTable` |
 | `malformed/elf64-zero-vsize.elf` | zero-length sections and a zero-length load | legal, no warning, nothing downstream breaks |
 | `malformed/elf64-truncated-imports.elf` | `.dynsym` linked to a nonexistent string table, `.dynstr` truncated | `MalformedImports`, empty imports/exports, everything else intact |
+| `malformed/elf64-bad-shstrndx.elf` | `e_shstrndx` points at no section | `MalformedSectionTable`; the 28 section headers survive with empty names |
 | `malformed/elf32-absurd-shnum.elf` | 4,200 section headers | truncated to 4,096 in table order, `SectionCountCapReached` |
 | `malformed/pe64-section-past-eof.exe` | `PointerToRawData` past EOF, `SizeOfRawData` crossing it | `SectionClamped` + `TruncatedFile`; imports degrade with the section holding them |
 | `malformed/pe64-huge-sizes.exe` | `VirtualSize` `0xffffffff`, an RVA whose end overflows `u32` | clamped to 1 GiB, no overflow |
 | `malformed/pe64-overlapping-sections.exe` | two sections sharing file bytes | `OverlappingSections` |
-| `malformed/pe64-bad-datadirs.exe` | import/export/reloc directories pointing outside every section | empty tables + `MalformedImports`/`MalformedRelocs`; sections intact |
+| `malformed/pe64-bad-datadirs.exe` | import, delay-load, export and reloc directories pointing outside every section | empty tables, one warning naming each directory; sections intact |
 | `malformed/pe64-truncated.exe` | file ends inside the section table | `MalformedSectionTable` + `TruncatedFile`; format, image base and entry still identified |
+
+## Not committed: stress inputs
+
+`generator/src/stress.rs` builds a fourth kind of input in memory and throws it
+away: multi-megabyte import, export and relocation tables that saturate the
+§4.1 parse budgets, and the quadratic-import shape that motivated them. They
+live in code rather than in git because they are megabytes of table with
+nothing to look at, and `exeviz-core`'s `container_limits` tests generate them
+on demand.
 
 Fuzzing (PR 14) adds to this set: a crash becomes a fixture here, and the
 generator grows a function that reproduces it.

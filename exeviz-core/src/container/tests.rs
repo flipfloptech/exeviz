@@ -94,6 +94,44 @@ fn names_are_truncated_and_never_panic_on_invalid_utf8() {
 }
 
 #[test]
+fn the_name_budget_bounds_the_total_and_then_refuses() {
+    let mut budget = NameBudget::default();
+    let chunk = vec![b'x'; NAME_LEN_CAP];
+    let mut taken = 0usize;
+    // Spend it all: every name is charged, and the budget never goes negative.
+    for _ in 0..(NAME_BYTES_BUDGET / NAME_LEN_CAP) {
+        let name = budget.take(&chunk).expect("inside the budget");
+        taken += name.len();
+    }
+    assert_eq!(taken, NAME_BYTES_BUDGET);
+    assert!(!budget.is_exhausted());
+    assert!(budget.take(b"one byte too many").is_none());
+    assert!(budget.is_exhausted());
+    // Once exhausted it stays exhausted, including for names that would fit.
+    assert!(budget.take(b"x").is_none());
+}
+
+#[test]
+fn interned_libraries_are_charged_once() {
+    let mut budget = NameBudget::default();
+    let mut interner = LibraryInterner::default();
+    let name = vec![b'L'; 1024];
+    let first = interner.intern(&name, &mut budget);
+    let second = interner.intern(&name, &mut budget);
+    assert!(Arc::ptr_eq(&first, &second), "one library, one allocation");
+    assert_eq!(&*first, "l".repeat(1024), "and it is folded to lowercase");
+    // 1,024 bytes charged once, not twice.
+    assert_eq!(budget.remaining, NAME_BYTES_BUDGET - 1024);
+
+    // A library the budget cannot afford degrades to the empty name rather
+    // than to a partial one.
+    let mut spent = NameBudget::default();
+    assert!(spent.charge(NAME_BYTES_BUDGET).is_some());
+    let refused = interner.intern(b"kernel32.dll", &mut spent);
+    assert_eq!(&*refused, "");
+}
+
+#[test]
 fn library_names_fold_to_ascii_lowercase() {
     assert_eq!(fold_library(b"KERNEL32.dll"), "kernel32.dll");
     assert_eq!(fold_library(b"libc.so.6"), "libc.so.6");
@@ -106,13 +144,25 @@ fn overlap_detection_ignores_empty_ranges() {
     let mut warnings = Warnings::default();
     let sections = vec![
         section(".text", 0x100, 0x100),
-        // A `SHT_NOBITS` section shares its offset with the next section and
-        // claims no bytes: not an overlap.
-        section(".tbss", 0x200, 0),
+        // A `SHT_NOBITS` section claims no bytes, so it cannot overlap — and
+        // this one sits *strictly inside* `.text`, which is the only placement
+        // that discriminates: an empty range at the boundary would pass the
+        // window comparison whether or not empty ranges were filtered out.
+        section(".tbss", 0x180, 0),
         section(".data", 0x200, 0x100),
     ];
     detect_overlaps(&sections, &mut warnings);
-    assert!(warnings.into_vec().is_empty());
+    assert!(
+        warnings.into_vec().is_empty(),
+        "an empty range inside another is not an overlap"
+    );
+
+    // The same placement with one byte of content *is* an overlap, which is
+    // what proves the filter is doing the work above.
+    let mut warnings = Warnings::default();
+    let sections = vec![section(".text", 0x100, 0x100), section(".inside", 0x180, 1)];
+    detect_overlaps(&sections, &mut warnings);
+    assert_eq!(warnings.into_vec().len(), 1);
 }
 
 #[test]

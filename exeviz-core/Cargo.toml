@@ -32,5 +32,12 @@ iced-x86 = { workspace = true, optional = true }
 object = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 
+[dev-dependencies]
+# In-memory adversarial inputs for the cap and budget tests (§9.6, §12.1).
+# The corpus generator owns every byte-writer in the tree; duplicating one in
+# `tests/` would be a second implementation to keep honest. Dev-only, so it
+# never reaches `exeviz-render`'s dependency graph.
+exeviz-fixtures = { path = "../fixtures/generator" }
+
 [lints]
 workspace = true

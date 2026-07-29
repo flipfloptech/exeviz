@@ -486,8 +486,11 @@ The pipeline is a fixed sequence of stages. Each stage reads the memory-mapped i
 - Overlapping file claims between sections are permitted (both formats allow them); byte-level attribution uses first-claim in §3.9 sort order (§4.8).
 - Unparseable import/export/reloc tables produce empty collections plus `MalformedImports`/`MalformedRelocs`; they never abort.
 - A truncated file parses as far as it goes (`TruncatedFile`).
+- Import libraries are attributed per §3.3: an ELF symbol's `Verneed` file when it is versioned, otherwise the sole `DT_NEEDED` entry no `Verneed` accounts for — a deduction, not a guess, so with two or more unaccounted entries the library stays `""`. (Measured on real binaries: the deduction resolves `bash` from 32% unattributed to 0%, and 4.6% of all ELF imports system-wide; the residue is multi-dependency binaries where no deduction exists.)
 
 Nothing after header identification is fatal. Hostile inputs are a fuzzing target (PR 14), not an error path.
+
+**Container-parse budgets.** Container tables amplify: a few hundred kilobytes of header can name millions of entries, and thousands of entries can share one string, so the clamps above are paired with caps on *work and memory*, all reported as `BudgetExhausted` (§9.5) and all consumed in table order so the surviving prefix is deterministic. Imports and exports cap at **262,144 entries examined** — examined, not retained, because an entry whose name fails to read still costs a lookup and an output-only cap leaves the walk quadratic (a PE with 7,500 descriptors sharing one 75,000-entry thunk list is 733 KiB of file and was 17.6 s of parse before the cap counted work). Relocations cap at **4,194,304** (~2× the largest count in 19,449 real containers). Any single name truncates at **4,096 bytes** and the *total* of all names retained caps at **16 MiB** (~3× the largest real total, `libclang-cpp.so`'s 5.1 MiB of export names) — the per-name limit alone bounds nothing, since 262,144 × 4,096 is a gigabyte. Library names are interned once per library rather than cloned per import. With every cap saturated simultaneously, measured peak RSS is 131 MiB, inside §12.1's budget.
 
 ### 4.2 Fused byte pass
 
@@ -1118,6 +1121,8 @@ Canvas ≤ 8192²; tapestry cells ≤ 4^11 = 4,194,304; chords ≤ 20,000; outli
 ### 12.4 Sidecar sizing (honest numbers)
 
 Byte-tier fields are input-size-independent after their caps: digram field 256 KiB raw ≈ 342 KiB base64 (always), trigram cloud ≤ 768 KiB raw ≈ 1 MiB encoded (cap), class map RLE typically tens of KiB, `CodeTexture` ~160 KiB encoded for 5 MiB of code — the byte tier totals ≲ 1.5 MiB regardless of input.
+
+The container tier is bounded by §4.1's parse budgets: ≤ 262,144 imports and exports, ≤ 4,096 sections and segments, and ≤ 16 MiB of names across all of them, so `Container` contributes at most tens of MiB in the pathological case and tens of KiB in the typical one (a 932-import, 1,362-export `kernel32.dll` is ~60 KiB of JSON). `RelocDensity` is bucketed and therefore fixed-size regardless of the relocation count.
 
 Function and edge lists dominate the worst case, so here is the arithmetic done honestly. A `Function` record in compact JSON with declaration-order field names — ~15 named fields including a 32-char `norm_hash`, an ~88-char `opclass_mix_b64`, and a 15-entry `len_hist` — measures ≈ 450–550 bytes; call it **500 B**. A `CallEdge` measures ≈ 50 B. At the caps: 65,536 functions × 500 B ≈ **31 MiB**, plus 262,144 edges × 50 B ≈ **12.5 MiB** — a hard ceiling around **~45 MiB** when both caps saturate simultaneously, which only pathological inputs approach. **Typical mid-size binaries (2,000–10,000 functions) produce 1.5–6 MiB sidecars.** We accept the pathological ceiling for v1: it is bounded by construction (both caps), reached only by adversarial inputs, and a sidecar exists to be complete, not small. If it matters in practice, the sanctioned mitigation is short serde field names for `Function`/`CallEdge` (roughly halves those terms) behind a `FEATURES_FORMAT_VERSION` bump — deliberately not spent now, because readable field names are worth more than disk in the common case.
 

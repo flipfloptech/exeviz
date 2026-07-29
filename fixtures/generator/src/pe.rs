@@ -82,6 +82,16 @@ struct ImportDll {
     by_ordinal: &'static [u16],
 }
 
+/// The delay-load import, in its own directory (data directory 13). Real
+/// toolchains emit these for optional dependencies; exeviz counts them as
+/// imports because a program that calls through a delay-load stub still
+/// depends on the library.
+const DELAY_IMPORT: ImportDll = ImportDll {
+    dll: "DELAYED.dll",
+    by_name: &[("DelayedFunc", 0x0011)],
+    by_ordinal: &[0x002a],
+};
+
 const IMPORTS: &[ImportDll] = &[
     ImportDll {
         dll: "KERNEL32.dll",
@@ -270,7 +280,13 @@ pub fn build(spec: &PeSpec) -> Vec<u8> {
     w.u32(text_sec.raw_size);
     w.u32(find(".rdata").raw_size + data_sec.raw_size);
     w.u32(0x80); // SizeOfUninitializedData
-    w.u32(text_rva + ENTRY_OFFSET); // AddressOfEntryPoint
+                 // A DLL with no entry point is ordinary (`AddressOfEntryPoint = 0` means
+                 // "no DllMain"), and it is the only way to reach the `entry_va = 0` rule.
+    w.u32(if spec.kind == PeKind::Dll {
+        0
+    } else {
+        text_rva + ENTRY_OFFSET
+    }); // AddressOfEntryPoint
     w.u32(text_rva); // BaseOfCode
     if !spec.plus {
         w.u32(rdata_rva); // BaseOfData (PE32 only)
@@ -303,6 +319,7 @@ pub fn build(spec: &PeSpec) -> Vec<u8> {
         d[1] = (rdata_rva + rdata_plan.import_off, rdata_plan.import_size); // import
         d[5] = (reloc_rva, RELOC_BLOCK_SIZE); // base relocations
         d[12] = (rdata_rva + rdata_plan.iat_off, rdata_plan.iat_size); // IAT
+        d[13] = (rdata_rva + rdata_plan.delay_off, rdata_plan.delay_size); // delay-load
         d
     };
     for (addr, size) in dirs {
@@ -343,7 +360,12 @@ pub fn build(spec: &PeSpec) -> Vec<u8> {
 }
 
 const ENTRY_OFFSET: u32 = 0x10;
-const RELOC_BLOCK_SIZE: u32 = 16;
+/// Header (8) plus six `u16` entries: three real fixups, one
+/// `IMAGE_REL_BASED_ABSOLUTE` with a **non-zero** offset, and two zero words.
+/// The non-zero ABSOLUTE entry is deliberate: `object` filters the all-zero
+/// padding words itself, so without it exeviz's own "drop type 0" rule would
+/// never run on this fixture.
+const RELOC_BLOCK_SIZE: u32 = 20;
 
 const DOS_STUB: &[u8] = &[
     0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21, b'T', b'h',
@@ -384,6 +406,12 @@ struct RdataPlan {
     dllname_off: u32,
     export_off: u32,
     export_size: u32,
+    delay_off: u32,
+    delay_size: u32,
+    delay_int_off: u32,
+    delay_iat_off: u32,
+    delay_hintname_off: u32,
+    delay_dllname_off: u32,
 }
 
 fn import_entry_count(dll: &ImportDll) -> u32 {
@@ -435,6 +463,24 @@ impl RdataPlan {
             + EXPORT_DLL_NAME.len() as u32 + 1;
         off += export_size;
 
+        // Delay-load block: descriptor + null descriptor, name table, address
+        // table, hint/name entries, DLL name.
+        off = align_up(off, ptr);
+        let delay_off = off;
+        let delay_size = 2 * 32;
+        off += delay_size;
+        let delay_int_off = off;
+        let delay_words = import_entry_count(&DELAY_IMPORT) + 1;
+        off += delay_words * ptr;
+        let delay_iat_off = off;
+        off += delay_words * ptr;
+        let delay_hintname_off = off;
+        for (name, _) in DELAY_IMPORT.by_name {
+            off += align_up(2 + name.len() as u32 + 1, 2);
+        }
+        let delay_dllname_off = off;
+        off += DELAY_IMPORT.dll.len() as u32 + 1;
+
         RdataPlan {
             size: off,
             import_off,
@@ -446,6 +492,12 @@ impl RdataPlan {
             dllname_off,
             export_off,
             export_size,
+            delay_off,
+            delay_size,
+            delay_int_off,
+            delay_iat_off,
+            delay_hintname_off,
+            delay_dllname_off,
         }
     }
 
@@ -581,6 +633,53 @@ impl RdataPlan {
         w.bytes(EXPORT_DLL_NAME.as_bytes());
         w.u8(0);
 
+        // Delay-load descriptor, then the null descriptor that ends the list.
+        w.pad_to(self.delay_off as usize);
+        w.u32(1); // Attributes: RVA-based (every toolchain since VC7)
+        w.u32(rdata_rva + self.delay_dllname_off);
+        w.u32(0); // ModuleHandleRVA
+        w.u32(rdata_rva + self.delay_iat_off);
+        w.u32(rdata_rva + self.delay_int_off);
+        w.u32(0); // BoundImportAddressTableRVA
+        w.u32(0); // UnloadInformationTableRVA
+        w.u32(0); // TimeDateStamp
+        w.zeros(32);
+
+        let mut delay_hintname_rvas = Vec::new();
+        let mut cursor = self.delay_hintname_off;
+        for (name, _) in DELAY_IMPORT.by_name {
+            delay_hintname_rvas.push(rdata_rva + cursor);
+            cursor += align_up(2 + name.len() as u32 + 1, 2);
+        }
+        for table in 0..2 {
+            let at = if table == 0 {
+                self.delay_int_off
+            } else {
+                self.delay_iat_off
+            };
+            w.pad_to(at as usize);
+            for rva in &delay_hintname_rvas {
+                w.word(wide, u64::from(*rva));
+            }
+            for ord in DELAY_IMPORT.by_ordinal {
+                let flag = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                w.word(wide, flag | u64::from(*ord));
+            }
+            w.word(wide, 0);
+        }
+        w.pad_to(self.delay_hintname_off as usize);
+        for (name, hint) in DELAY_IMPORT.by_name {
+            let start = w.len();
+            w.u16(*hint);
+            w.bytes(name.as_bytes());
+            w.u8(0);
+            let written = (w.len() - start) as u32;
+            w.zeros((align_up(written, 2) - written) as usize);
+        }
+        w.pad_to(self.delay_dllname_off as usize);
+        w.bytes(DELAY_IMPORT.dll.as_bytes());
+        w.u8(0);
+
         w.pad_to(self.size as usize);
         w.finish()
     }
@@ -597,6 +696,8 @@ fn reloc_block(data_rva: u32, plus: bool) -> Vec<u8> {
     for i in 0..3u16 {
         w.u16((kind << 12) | ((data_rva & 0xfff) as u16 + i * 8));
     }
-    w.u16(0); // ABSOLUTE padding entry
+    w.u16(0x0040); // IMAGE_REL_BASED_ABSOLUTE at a non-zero offset: skipped
+    w.u16(0); // all-zero padding word: `object` skips this one
+    w.u16(0);
     w.finish()
 }

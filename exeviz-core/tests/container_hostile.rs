@@ -192,6 +192,44 @@ fn adversarial_headers_never_panic() {
     parse_and_check(&hostile);
 }
 
+/// An oversized `SizeOfHeaders` must not swallow the image.
+///
+/// §4.6 gives `Header` top classification precedence, so a PE claiming that
+/// its headers cover the whole file would render as nothing but header. The
+/// range is bounded by the first section's raw data and the correction is
+/// reported, rather than being silently believed.
+#[test]
+fn an_oversized_size_of_headers_is_bounded_and_reported() {
+    let mut data = common::fixture("pe/pe64-x86_64.exe");
+    let nt = u32::from_le_bytes(data[0x3c..0x40].try_into().expect("4 bytes")) as usize;
+    // SizeOfHeaders sits at offset 60 of the optional header.
+    let size_of_headers = nt + 24 + 60;
+    data[size_of_headers..size_of_headers + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+
+    let p = container::parse(&data).expect("still a PE");
+    check(&p, data.len() as u64);
+    assert_eq!(p.header_ranges.len(), 1);
+    let first_section_data = p
+        .sections
+        .iter()
+        .filter(|s| !s.file.is_empty())
+        .map(|s| s.file.start)
+        .min()
+        .expect("the fixture has section data");
+    assert_eq!(
+        p.header_ranges[0].end(),
+        first_section_data,
+        "headers stop where the first section's bytes start"
+    );
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.detail.contains("SizeOfHeaders")),
+        "the correction is reported: {:?}",
+        p.warnings
+    );
+}
+
 /// A `SHT_RELR` section whose bitmap walks off the end of the address space.
 ///
 /// `object`'s own RELR iterator adds to the offset unchecked, which is why the

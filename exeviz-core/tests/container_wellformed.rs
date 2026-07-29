@@ -103,24 +103,44 @@ fn elf64_dynamic_executable() {
         .iter()
         .any(|s| s.role == SegmentRole::Other && s.raw_kind == 6));
 
-    // Imports carry the library from the symbol version table, lowercased.
+    // Imports carry the library from the symbol version table, lowercased —
+    // and the unversioned one from the `DT_NEEDED` deduction (§3.3).
     let imports: Vec<(&str, &str)> = p
         .imports
         .iter()
-        .map(|i| (i.library.as_str(), i.symbol.as_str()))
+        .map(|i| (&*i.library, i.symbol.as_str()))
         .collect();
     assert_eq!(
         imports,
         vec![
             ("libc.so.6", "puts"),
             ("libc.so.6", "malloc"),
-            ("libm.so.6", "cos")
+            ("libm.so.6", "cos"),
+            // `helper_init` carries no symbol version, and exactly one
+            // `DT_NEEDED` entry is named by no `Verneed`, so that entry is the
+            // only library it can have come from.
+            ("libexeviz-helper.so.1", "helper_init"),
         ]
+    );
+    assert_eq!(
+        p.needed_libraries,
+        vec!["libc.so.6", "libm.so.6", "libexeviz-helper.so.1"],
+        "the DT_NEEDED list is reported in table order"
     );
     assert!(
         p.imports.iter().all(|i| i.iat_va.is_none()),
         "ELF imports have no IAT slot"
     );
+    // One library, one allocation (§9.6: cloning it per import is how a
+    // 2.4 MiB file reached 2 GiB of resident memory).
+    let libc: Vec<&std::sync::Arc<str>> = p
+        .imports
+        .iter()
+        .filter(|i| &*i.library == "libc.so.6")
+        .map(|i| &i.library)
+        .collect();
+    assert_eq!(libc.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(libc[0], libc[1]));
 
     // Exports are the defined dynamic symbols, at absolute addresses.
     let exports: Vec<&str> = p.exports.iter().map(|e| e.name.as_str()).collect();
@@ -184,6 +204,39 @@ fn elf64_shared_object_decodes_relr() {
 }
 
 #[test]
+fn unversioned_imports_need_an_unambiguous_dt_needed() {
+    use exeviz_fixtures::stress;
+
+    // One needed library and no version table: every unversioned import must
+    // have come from it, and §3.3's "DT_NEEDED match" says to record that.
+    let one = stress::elf64_needed(&["libonly.so.1"], &["alpha", "beta"]);
+    let p = container::parse(&one).expect("parses");
+    assert_eq!(p.needed_libraries, vec!["libonly.so.1"]);
+    assert!(
+        p.imports.iter().all(|i| &*i.library == "libonly.so.1"),
+        "{:?}",
+        p.imports
+    );
+
+    // Two candidates: there is nothing to deduce, so the imports stay
+    // unattributed rather than being guessed at.
+    let two = stress::elf64_needed(&["liba.so.1", "libb.so.2"], &["alpha", "beta"]);
+    let p = container::parse(&two).expect("parses");
+    assert_eq!(p.needed_libraries, vec!["liba.so.1", "libb.so.2"]);
+    assert!(
+        p.imports.iter().all(|i| i.library.is_empty()),
+        "{:?}",
+        p.imports
+    );
+
+    // No `DT_NEEDED` at all is the same non-answer.
+    let none = stress::elf64_needed(&[], &["alpha"]);
+    let p = container::parse(&none).expect("parses");
+    assert!(p.needed_libraries.is_empty());
+    assert!(p.imports.iter().all(|i| i.library.is_empty()));
+}
+
+#[test]
 fn elf64_static_stripped_has_no_symbols() {
     let p = parse("elf/elf64-x86_64-static-stripped.elf");
     assert!(!p.has_symbols);
@@ -206,7 +259,7 @@ fn elf32_uses_rel_not_rela() {
     assert!(p.sections.iter().any(|s| s.name == ".rel.dyn"));
     assert!(!p.sections.iter().any(|s| s.name == ".rela.dyn"));
     assert_eq!(p.relocs.len(), 5);
-    assert_eq!(p.imports.len(), 3);
+    assert_eq!(p.imports.len(), 4);
     // 32-bit addresses stay inside 32 bits.
     assert!(p.sections.iter().all(|s| s.va <= u64::from(u32::MAX)));
 }
@@ -218,7 +271,7 @@ fn unsupported_isa_still_parses_the_container() {
     // §9.2: an unsupported ISA is a Tier 1 degrade, not a parse failure —
     // every container table is still read.
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
-    assert_eq!(p.imports.len(), 3);
+    assert_eq!(p.imports.len(), 4);
     assert_eq!(p.exports.len(), 2);
     assert_eq!(p.relocs.len(), 5);
 }
@@ -234,7 +287,7 @@ fn big_endian_elf_is_read_in_its_own_byte_order() {
     let text = section(&p, ".text");
     assert_eq!(p.entry_va, text.va);
     assert!(p.sections.len() < 64);
-    assert_eq!(p.imports.len(), 3);
+    assert_eq!(p.imports.len(), 4);
 }
 
 #[test]
@@ -266,11 +319,12 @@ fn pe64_executable() {
     assert!(p.segments.iter().all(|s| s.role == SegmentRole::Load));
     assert_eq!(u64::from(p.segments[0].raw_kind), p.sections[0].raw_flags);
 
-    // Imports: two DLLs, one of them imported by ordinal, all with IAT slots.
+    // Imports: two DLLs, one of them imported by ordinal, plus a third from
+    // the delay-load directory — all with IAT slots.
     let imports: Vec<(&str, &str)> = p
         .imports
         .iter()
-        .map(|i| (i.library.as_str(), i.symbol.as_str()))
+        .map(|i| (&*i.library, i.symbol.as_str()))
         .collect();
     assert_eq!(
         imports,
@@ -279,7 +333,13 @@ fn pe64_executable() {
             ("kernel32.dll", "GetLastError"),
             ("msvcrt.dll", "printf"),
             ("msvcrt.dll", "#7"),
+            ("delayed.dll", "DelayedFunc"),
+            ("delayed.dll", "#42"),
         ]
+    );
+    assert!(
+        p.needed_libraries.is_empty(),
+        "a PE names its dependencies in the import table itself"
     );
     let slots: Vec<u64> = p
         .imports
@@ -290,6 +350,11 @@ fn pe64_executable() {
         slots[1] - slots[0],
         8,
         "PE32+ IAT slots are eight bytes apart"
+    );
+    assert_eq!(
+        slots[5] - slots[4],
+        8,
+        "the delay-load IAT is addressed the same way"
     );
     assert!(slots.iter().all(|va| *va > p.image_base));
 
@@ -310,9 +375,18 @@ fn pe64_executable() {
     assert_eq!(p.exports[1].va, 0);
     assert_eq!(p.exports[0].va, text.va);
 
-    // Base relocations, with the ABSOLUTE padding entry dropped.
+    // Base relocations. The fixture's block holds three `DIR64` fixups, an
+    // `IMAGE_REL_BASED_ABSOLUTE` entry at a *non-zero* offset, and two
+    // all-zero padding words: `object` drops the zero words itself, so the
+    // non-zero ABSOLUTE is the only thing that exercises exeviz's own rule.
     assert_eq!(p.relocs.len(), 3);
     assert!(p.relocs.iter().all(|r| r.raw_type == 10)); // IMAGE_REL_BASED_DIR64
+    assert!(
+        !p.relocs
+            .iter()
+            .any(|r| r.va == section(&p, ".data").va + 0x40),
+        "the ABSOLUTE entry at offset 0x40 is padding, not a relocation"
+    );
     assert_eq!(p.relocs[0].va, section(&p, ".data").va);
 
     // The header range covers the DOS header, NT headers and section table.
@@ -328,6 +402,9 @@ fn pe32_dll() {
     assert_eq!(p.arch, ContainerArch::X86);
     assert_eq!(p.image_base, 0x1000_0000);
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    // A DLL with no `DllMain` declares `AddressOfEntryPoint = 0`, and "no
+    // entry point" must read as 0 rather than as the image base.
+    assert_eq!(p.entry_va, 0);
     assert_eq!(p.exports.len(), 3);
     assert_eq!(p.relocs.len(), 3);
     assert!(p.relocs.iter().all(|r| r.raw_type == 3)); // IMAGE_REL_BASED_HIGHLOW

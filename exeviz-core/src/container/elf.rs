@@ -19,16 +19,17 @@
 
 use object::elf;
 use object::read::elf::{
-    FileHeader, ProgramHeader, Rel, Rela, SectionHeader, SectionTable, Sym, VersionTable,
+    Dyn, FileHeader, ProgramHeader, Rel, Rela, SectionHeader, SectionTable, Sym, VersionIndex,
+    VersionTable,
 };
 use object::{Endianness, StringTable, SymbolIndex};
 
 use super::{
-    cap_count, clamp_file_range, clamp_vsize, decode_name, detect_overlaps, fold_library,
-    ContainerArch, ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint,
-    ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection, ParsedSegment,
-    SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W, PERM_X, RELOC_CAP,
-    SECTION_COUNT_CAP, SEGMENT_COUNT_CAP,
+    cap_count, clamp_file_range, clamp_vsize, detect_overlaps, fold_library, ContainerArch,
+    ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint, LibraryInterner,
+    NameBudget, ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection,
+    ParsedSegment, SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W,
+    PERM_X, RELOC_CAP, SECTION_COUNT_CAP, SEGMENT_COUNT_CAP,
 };
 
 /// Parse an ELF image, dispatching on class. Endianness is handled at runtime
@@ -62,6 +63,8 @@ where
     let endian = header.endian().map_err(header_error)?;
     let file_len = data.len() as u64;
     let mut warnings = Warnings::default();
+    let mut names = NameBudget::default();
+    let mut libraries = LibraryInterner::default();
 
     let format = if header.is_type_64() {
         ContainerFormat::Elf64
@@ -76,21 +79,41 @@ where
 
     let sections = match header.sections(endian, data) {
         Ok(sections) => sections,
-        Err(e) => {
-            warnings.push(
-                ParseWarningCode::MalformedSectionTable,
-                format!("section table unreadable: {e}"),
-            );
-            if header.e_shoff(endian).into() >= file_len && header.e_shnum(endian) != 0 {
-                warnings.truncated("section header table starts past end of file");
-            } else {
-                warnings.truncated("section header table extends past end of file");
+        // `sections()` reads the headers *and* the section-name string table,
+        // and fails if either is bad. §4.1 wants finer degradation than that:
+        // a broken `e_shstrndx` should cost the names, not the whole table.
+        Err(e) => match header.section_headers(endian, data) {
+            Ok(headers) if !headers.is_empty() => {
+                warnings.push(
+                    ParseWarningCode::MalformedSectionTable,
+                    format!("section name table unreadable: {e}; names dropped"),
+                );
+                SectionTable::new(headers, StringTable::default())
             }
-            SectionTable::default()
-        }
+            _ => {
+                warnings.push(
+                    ParseWarningCode::MalformedSectionTable,
+                    format!("section table unreadable: {e}"),
+                );
+                if header.e_shoff(endian).into() >= file_len && header.e_shnum(endian) != 0 {
+                    warnings.truncated("section header table starts past end of file");
+                } else {
+                    warnings.truncated("section header table extends past end of file");
+                }
+                SectionTable::default()
+            }
+        },
     };
 
-    let parsed_sections = parse_sections::<Elf>(&sections, endian, file_len, &mut warnings);
+    let kept_sections = cap_count(sections.len(), SECTION_COUNT_CAP, "sections", &mut warnings);
+    let parsed_sections = parse_sections::<Elf>(
+        &sections,
+        endian,
+        file_len,
+        kept_sections,
+        &mut names,
+        &mut warnings,
+    );
     detect_overlaps(&parsed_sections, &mut warnings);
 
     let symbols = load_symbols::<Elf>(&sections, endian, data, elf::SHT_SYMTAB, &mut warnings);
@@ -114,9 +137,25 @@ where
         }
     };
 
-    let (imports, exports) =
-        parse_dynamic_symbols::<Elf>(&dynamic, endian, versions.as_ref(), &mut warnings);
-    let relocs = parse_relocations::<Elf>(&sections, header, endian, data, &mut warnings);
+    let needed = needed_libraries::<Elf>(&sections, endian, data, &mut names);
+    let fallback = sole_unversioned_library::<Elf>(&needed, versions.as_ref());
+    let (imports, exports) = parse_dynamic_symbols::<Elf>(
+        &dynamic,
+        endian,
+        versions.as_ref(),
+        fallback.as_deref(),
+        &mut names,
+        &mut libraries,
+        &mut warnings,
+    );
+    let relocs = parse_relocations::<Elf>(
+        &sections,
+        header,
+        endian,
+        data,
+        kept_sections,
+        &mut warnings,
+    );
 
     Ok(ContainerParse {
         format,
@@ -129,6 +168,7 @@ where
         imports,
         exports,
         relocs,
+        needed_libraries: needed,
         header_ranges,
         has_symbols,
         warnings: warnings.into_vec(),
@@ -327,18 +367,21 @@ fn parse_sections<Elf>(
     sections: &SectionTable<'_, Elf>,
     endian: Elf::Endian,
     file_len: u64,
+    keep: usize,
+    names: &mut NameBudget,
     warnings: &mut Warnings,
 ) -> Vec<ParsedSection>
 where
     Elf: FileHeader<Endian = Endianness>,
 {
-    let keep = cap_count(sections.len(), SECTION_COUNT_CAP, "sections", warnings);
-    let mut out = Vec::with_capacity(keep);
+    let mut out = Vec::with_capacity(keep.min(1024));
     let mut name_failures = 0u64;
 
     for (index, sec) in sections.iter().take(keep).enumerate() {
         let name = match sections.section_name(endian, sec) {
-            Ok(n) => decode_name(n),
+            // A name refused by the budget becomes empty rather than stopping
+            // the walk: a section without a name is still a section.
+            Ok(n) => names.take(n).unwrap_or_default(),
             Err(_) => {
                 name_failures += 1;
                 String::new()
@@ -509,14 +552,23 @@ where
 
 /// Imports are undefined dynamic symbols; exports are defined ones (§3.3).
 ///
-/// The library of an import comes from the symbol version table: a versioned
-/// undefined symbol names the `Verneed` entry it came from, and that entry's
-/// file *is* the `DT_NEEDED` string. Unversioned imports are unattributable
-/// and get an empty library, exactly as §3.3 specifies.
+/// The library of an import comes from the symbol version table first: a
+/// versioned undefined symbol names the `Verneed` entry it came from, and that
+/// entry's file *is* a `DT_NEEDED` string. `fallback` supplies the other half
+/// of §3.3's "`DT_NEEDED` match" for unversioned symbols; see
+/// [`sole_unversioned_library`]. What neither resolves stays empty, as §3.3
+/// requires.
+///
+/// Both caps count symbols **examined**, so a table of unreadable names cannot
+/// walk past them.
+#[allow(clippy::too_many_arguments)]
 fn parse_dynamic_symbols<Elf>(
     dynamic: &Symbols<'_, Elf>,
     endian: Elf::Endian,
     versions: Option<&VersionTable<'_, Elf>>,
+    fallback: Option<&[u8]>,
+    names: &mut NameBudget,
+    libraries: &mut LibraryInterner,
     warnings: &mut Warnings,
 ) -> (Vec<ParsedImport>, Vec<ParsedExport>)
 where
@@ -525,14 +577,30 @@ where
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut name_failures = 0u64;
+    let mut examined_imports = 0usize;
+    let mut examined_exports = 0usize;
     let mut import_capped = false;
     let mut export_capped = false;
+    let mut names_exhausted = false;
 
     for (i, sym) in dynamic.symbols.iter().enumerate() {
+        if import_capped && export_capped {
+            break;
+        }
         let raw_name = match sym.name(endian, dynamic.strings) {
             Ok(n) => n,
             Err(_) => {
                 name_failures += 1;
+                // An unreadable name still cost a lookup: charge it to
+                // whichever cap this symbol would have landed under, so a
+                // table of broken names cannot buy unbounded work.
+                if sym.is_undefined(endian) {
+                    examined_imports += 1;
+                    import_capped |= examined_imports >= IMPORT_CAP;
+                } else {
+                    examined_exports += 1;
+                    export_capped |= examined_exports >= EXPORT_CAP;
+                }
                 continue;
             }
         };
@@ -542,28 +610,40 @@ where
         let index = SymbolIndex(i);
 
         if sym.is_undefined(endian) {
-            if imports.len() >= IMPORT_CAP {
+            examined_imports += 1;
+            if examined_imports > IMPORT_CAP {
                 import_capped = true;
                 continue;
             }
-            let library = versions
-                .and_then(|v| {
-                    let vi = v.version_index(endian, index);
-                    v.version(vi).ok().flatten().and_then(|ver| ver.file())
-                })
-                .map_or_else(String::new, fold_library);
+            let versioned = versions.and_then(|v| {
+                let vi = v.version_index(endian, index);
+                v.version(vi).ok().flatten().and_then(|ver| ver.file())
+            });
+            let library = match versioned.or(fallback) {
+                Some(raw) => libraries.intern(raw, names),
+                None => libraries.intern(b"", names),
+            };
+            let Some(symbol) = names.take(raw_name) else {
+                names_exhausted = true;
+                break;
+            };
             imports.push(ParsedImport {
                 library,
-                symbol: decode_name(raw_name),
+                symbol,
                 iat_va: None,
             });
         } else if sym.st_bind() != elf::STB_LOCAL {
-            if exports.len() >= EXPORT_CAP {
+            examined_exports += 1;
+            if examined_exports > EXPORT_CAP {
                 export_capped = true;
                 continue;
             }
+            let Some(name) = names.take(raw_name) else {
+                names_exhausted = true;
+                break;
+            };
             exports.push(ParsedExport {
-                name: decode_name(raw_name),
+                name,
                 va: sym.st_value(endian).into(),
                 forwarded: false,
             });
@@ -579,23 +659,143 @@ where
     if import_capped {
         warnings.push(
             ParseWarningCode::BudgetExhausted,
-            format!("imports truncated at {IMPORT_CAP}"),
+            format!("imports truncated at {IMPORT_CAP} examined entries"),
         );
     }
     if export_capped {
         warnings.push(
             ParseWarningCode::BudgetExhausted,
-            format!("exports truncated at {EXPORT_CAP}"),
+            format!("exports truncated at {EXPORT_CAP} examined entries"),
+        );
+    }
+    if names_exhausted || names.is_exhausted() {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!(
+                "name storage exhausted at {} bytes",
+                super::NAME_BYTES_BUDGET
+            ),
         );
     }
     (imports, exports)
 }
 
+/// The `DT_NEEDED` list, in table order.
+///
+/// Read from the `.dynamic` section because §3.3 defines an import's library
+/// as "`DT_NEEDED` match or `""` if unresolvable", and the version table alone
+/// resolves only *versioned* symbols — on real binaries that leaves a third of
+/// the imports unattributed (measured: `bash` 101/317, `gdb` 289/859,
+/// `node` 779/1762), and §7.2.7 labels the mandala's ring 5 by library.
+fn needed_libraries<Elf>(
+    sections: &SectionTable<'_, Elf>,
+    endian: Elf::Endian,
+    data: &[u8],
+    names: &mut NameBudget,
+) -> Vec<String>
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    let Ok(Some((entries, index))) = sections.dynamic(endian, data) else {
+        return Vec::new();
+    };
+    let Ok(strings) = sections.strings(endian, data, index) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        if entry.tag(endian) != elf::DT_NEEDED {
+            continue;
+        }
+        // `DT_NULL` ends the table; anything past it is padding.
+        if let Ok(raw) = entry.string(endian, strings) {
+            match names.take_library(raw) {
+                Some(name) => out.push(name),
+                None => break,
+            }
+        }
+        if out.len() >= NEEDED_CAP {
+            break;
+        }
+    }
+    out
+}
+
+/// `DT_NEEDED` entries a table this size cannot plausibly be describing.
+const NEEDED_CAP: usize = 4_096;
+
+/// The single `DT_NEEDED` entry no `Verneed` accounts for, if there is exactly
+/// one.
+///
+/// This is §3.3's "`DT_NEEDED` match" for unversioned symbols, and it is a
+/// deduction rather than a guess: an undefined symbol resolves out of some
+/// needed library, every library that supplies *versioned* symbols is named by
+/// a `Verneed` entry, so when exactly one needed library is left over it is
+/// the only possible source. With two or more unaccounted libraries there is
+/// no deduction to make and the symbols stay unattributed — deliberately, and
+/// deterministically.
+fn sole_unversioned_library<Elf>(
+    needed: &[String],
+    versions: Option<&VersionTable<'_, Elf>>,
+) -> Option<Vec<u8>>
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    let mut unaccounted: Option<&String> = None;
+    for lib in needed {
+        if version_files_contain::<Elf>(versions, lib) {
+            continue;
+        }
+        if unaccounted.is_some() {
+            return None; // more than one candidate: no deduction
+        }
+        unaccounted = Some(lib);
+    }
+    unaccounted.map(|s| s.as_bytes().to_vec())
+}
+
+/// Does any `Verneed` entry name this library?
+///
+/// `VersionTable` exposes versions by index, not the `Verneed` list, so the
+/// walk goes over the version indices the table holds. The table is small (one
+/// entry per version symbol, and 64 is a large number of versions).
+fn version_files_contain<Elf>(versions: Option<&VersionTable<'_, Elf>>, library: &str) -> bool
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    let Some(versions) = versions else {
+        return false;
+    };
+    for index in 0..VERSION_INDEX_SCAN {
+        let Ok(Some(version)) = versions.version(VersionIndex(index)) else {
+            continue;
+        };
+        if let Some(file) = version.file() {
+            if fold_library(file) == library {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// How many version indices to scan when matching `Verneed` files. Version
+/// indices are assigned densely from 2 by every linker in use; 1,024 is far
+/// past any real image and keeps the scan bounded on a hostile one.
+const VERSION_INDEX_SCAN: u16 = 1_024;
+
+/// Relocation targets from every `SHT_REL`/`SHT_RELA`/`SHT_RELR` section.
+///
+/// `keep` is the same section-count cap `parse_sections` applied, so the two
+/// views describe the same set of sections — §4.6 attributes relocation bytes
+/// to sections, and a relocation from a section that is not in
+/// `ContainerParse.sections` would have nowhere to land.
 fn parse_relocations<Elf>(
     sections: &SectionTable<'_, Elf>,
     header: &Elf,
     endian: Elf::Endian,
     data: &[u8],
+    keep: usize,
     warnings: &mut Warnings,
 ) -> Vec<ParsedReloc>
 where
@@ -606,7 +806,7 @@ where
     let mut failures = 0u64;
     let mut capped = false;
 
-    for sec in sections.iter() {
+    for sec in sections.iter().take(keep) {
         if out.len() >= RELOC_CAP {
             capped = true;
             break;

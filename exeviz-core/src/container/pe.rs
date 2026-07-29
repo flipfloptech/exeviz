@@ -20,10 +20,11 @@ use object::read::pe::{
     ImageOptionalHeader, ImageThunkData, ImportTable, SectionTable,
 };
 use object::{LittleEndian as LE, StringTable};
+use std::sync::Arc;
 
 use super::{
-    cap_count, clamp_file_range, clamp_vsize, decode_name, detect_overlaps, fold_library,
-    ContainerArch, ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint,
+    cap_count, clamp_file_range, clamp_vsize, detect_overlaps, ContainerArch, ContainerError,
+    ContainerFormat, ContainerParse, FileRange, FormatHint, LibraryInterner, NameBudget,
     ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection, ParsedSegment,
     SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W, PERM_X, RELOC_CAP,
     SECTION_COUNT_CAP,
@@ -84,6 +85,8 @@ fn parse_pe<Pe: ImageNtHeaders>(
     let (nt, dirs) = Pe::parse(data, &mut offset).map_err(header_error)?;
     let file_len = data.len() as u64;
     let mut warnings = Warnings::default();
+    let mut names = NameBudget::default();
+    let mut libraries = LibraryInterner::default();
 
     let optional = nt.optional_header();
     let image_base = optional.image_base();
@@ -109,19 +112,41 @@ fn parse_pe<Pe: ImageNtHeaders>(
     };
     let strings = nt.symbols(data).map(|s| s.strings()).unwrap_or_default();
 
-    let header_ranges = header_ranges(optional.size_of_headers(), offset, &sections, file_len);
+    let header_ranges = header_ranges(
+        optional.size_of_headers(),
+        offset,
+        &sections,
+        file_len,
+        &mut warnings,
+    );
     let (parsed_sections, segments) = parse_sections(
         &sections,
         strings,
         image_base,
         file_len,
         &dirs,
+        &mut names,
         &mut warnings,
     );
     detect_overlaps(&parsed_sections, &mut warnings);
 
-    let imports = parse_imports::<Pe>(data, &dirs, &sections, image_base, &mut warnings);
-    let exports = parse_exports(data, &dirs, &sections, image_base, &mut warnings);
+    let imports = parse_imports::<Pe>(
+        data,
+        &dirs,
+        &sections,
+        image_base,
+        &mut names,
+        &mut libraries,
+        &mut warnings,
+    );
+    let exports = parse_exports(
+        data,
+        &dirs,
+        &sections,
+        image_base,
+        &mut names,
+        &mut warnings,
+    );
     let relocs = parse_relocations(data, &dirs, &sections, image_base, &mut warnings);
 
     // A PE image carries no symbol table of its own (debug symbols live in an
@@ -148,6 +173,9 @@ fn parse_pe<Pe: ImageNtHeaders>(
         imports,
         exports,
         relocs,
+        // A PE names its dependencies in the import table itself; there is no
+        // separate `DT_NEEDED` list to report.
+        needed_libraries: Vec::new(),
         header_ranges,
         has_symbols,
         warnings: warnings.into_vec(),
@@ -172,18 +200,53 @@ fn machine_arch(machine: u16) -> ContainerArch {
 
 /// The DOS header, NT headers and section table (§4.6 class 0).
 ///
-/// `SizeOfHeaders` is the loader's answer, but it is also a field a hostile
-/// file can zero, so the range is widened to at least the end of the section
-/// table that was actually read.
+/// `SizeOfHeaders` is the loader's answer, and it is wrong in both directions
+/// on hostile input. Too small (zero, say) and the section table falls outside
+/// the header range, so the range is widened to the end of the table that was
+/// actually read. Too large — `0xffffffff` on a 1.5 KiB file — and every byte
+/// in the image becomes a header byte, which matters because §4.6 gives
+/// `Header` top classification precedence: the whole tapestry would render as
+/// header. So the range is also *narrowed* to the first section's raw data,
+/// which is where headers demonstrably end, and any correction is reported
+/// (`TruncatedFile` when the file is simply shorter than the declared
+/// headers, `MalformedSectionTable` when a section starts inside them).
 fn header_ranges(
     size_of_headers: u32,
     section_table_offset: u64,
     sections: &SectionTable<'_>,
     file_len: u64,
+    warnings: &mut Warnings,
 ) -> Vec<FileRange> {
     let table_end = section_table_offset.saturating_add((sections.len() as u64).saturating_mul(40));
     let declared = u64::from(size_of_headers).max(table_end);
-    let c = clamp_file_range(0, declared, file_len);
+
+    // The lowest non-zero `PointerToRawData`: headers cannot extend into it.
+    let first_raw = sections
+        .iter()
+        .map(|s| s.pointer_to_raw_data.get(LE))
+        .filter(|p| *p != 0)
+        .map(u64::from)
+        .min();
+    let bounded = match first_raw {
+        Some(first) if first < declared && first >= table_end => {
+            warnings.push(
+                ParseWarningCode::MalformedSectionTable,
+                format!(
+                    "SizeOfHeaders {declared:#x} overlaps section data at {first:#x}; \
+                     header range truncated"
+                ),
+            );
+            first
+        }
+        _ => declared,
+    };
+
+    let c = clamp_file_range(0, bounded, file_len);
+    if c.clamped {
+        warnings.truncated(format!(
+            "header range [0,+{bounded:#x}) extends past end of file"
+        ));
+    }
     if c.range.is_empty() {
         Vec::new()
     } else {
@@ -191,12 +254,14 @@ fn header_ranges(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_sections(
     sections: &SectionTable<'_>,
     strings: StringTable<'_>,
     image_base: u64,
     file_len: u64,
     dirs: &DataDirectories<'_>,
+    names: &mut NameBudget,
     warnings: &mut Warnings,
 ) -> (Vec<ParsedSection>, Vec<ParsedSegment>) {
     let keep = cap_count(sections.len(), SECTION_COUNT_CAP, "sections", warnings);
@@ -205,9 +270,10 @@ fn parse_sections(
 
     for (index, sec) in sections.iter().take(keep).enumerate() {
         let name = match sec.name(strings) {
-            Ok(n) => decode_name(n),
-            Err(_) => decode_name(&sec.name),
-        };
+            Ok(n) => names.take(n),
+            Err(_) => names.take(&sec.name),
+        }
+        .unwrap_or_default();
         let characteristics = sec.characteristics.get(LE);
         let rva = sec.virtual_address.get(LE);
         let raw_ptr = sec.pointer_to_raw_data.get(LE);
@@ -366,19 +432,85 @@ fn section_role(
     SectionRole::Other
 }
 
+/// Accounting shared by the classic and delay-load import phases.
+///
+/// The counters are the point. `IMPORT_CAP` used to bound only the imports
+/// *pushed*, and a thunk whose hint/name lookup failed pushed nothing — so a
+/// file with `D` descriptors all pointing at one `T`-entry thunk list of
+/// unreadable names bought `D × T` work for `20·D + 8·T` bytes. Measured
+/// before the fix: 733 KiB of input, 17.6 s of parse. Counting *examined*
+/// thunks against the same cap makes the walk linear in the cap.
+#[derive(Debug, Default)]
+struct ImportWalk {
+    /// Thunks and descriptors examined, whatever came of them.
+    examined: usize,
+    /// The cap stopped the walk.
+    capped: bool,
+    /// Hint/name lookups that failed, counted rather than formatted: one
+    /// message per failure is itself an amplification (16,385 formatted
+    /// strings, all discarded by the warning cap).
+    name_failures: u64,
+    /// Thunk-list reads that failed.
+    thunk_failures: u64,
+}
+
+impl ImportWalk {
+    /// Charge one examined entry. Returns false once the budget is spent.
+    fn charge(&mut self) -> bool {
+        self.examined += 1;
+        if self.examined > IMPORT_CAP {
+            self.capped = true;
+            return false;
+        }
+        true
+    }
+
+    fn stopped(&self) -> bool {
+        self.capped
+    }
+
+    fn report(&self, warnings: &mut Warnings) {
+        if self.name_failures > 0 {
+            warnings.push(
+                ParseWarningCode::MalformedImports,
+                format!("{} import name(s) unreadable; skipped", self.name_failures),
+            );
+        }
+        if self.thunk_failures > 0 {
+            warnings.push(
+                ParseWarningCode::MalformedImports,
+                format!(
+                    "{} import thunk list(s) unreadable; skipped",
+                    self.thunk_failures
+                ),
+            );
+        }
+        if self.capped {
+            warnings.push(
+                ParseWarningCode::BudgetExhausted,
+                format!("imports truncated at {IMPORT_CAP} examined entries"),
+            );
+        }
+    }
+}
+
 fn parse_imports<Pe: ImageNtHeaders>(
     data: &[u8],
     dirs: &DataDirectories<'_>,
     sections: &SectionTable<'_>,
     image_base: u64,
+    names: &mut NameBudget,
+    libraries: &mut LibraryInterner,
     warnings: &mut Warnings,
 ) -> Vec<ParsedImport> {
     let mut out = Vec::new();
-    let mut capped = false;
+    let mut walk = ImportWalk::default();
 
     match dirs.import_table(data, sections) {
         Ok(Some(table)) => {
-            collect_imports::<Pe>(&table, image_base, &mut out, &mut capped, warnings);
+            collect_imports::<Pe>(
+                &table, image_base, &mut out, &mut walk, names, libraries, warnings,
+            );
         }
         Ok(None) => {}
         Err(e) => warnings.push(
@@ -388,10 +520,13 @@ fn parse_imports<Pe: ImageNtHeaders>(
     }
 
     // Delay-load imports are imports: a program that calls `printf` through a
-    // delay-load stub still depends on `msvcrt`.
+    // delay-load stub still depends on `msvcrt`. They share the walk budget,
+    // because a hostile file can put its amplification in either table.
     match dirs.delay_load_import_table(data, sections) {
         Ok(Some(table)) => {
-            collect_delay_load_imports::<Pe>(&table, image_base, &mut out, &mut capped, warnings);
+            collect_delay_load_imports::<Pe>(
+                &table, image_base, &mut out, &mut walk, names, libraries, warnings,
+            );
         }
         Ok(None) => {}
         Err(e) => warnings.push(
@@ -400,20 +535,27 @@ fn parse_imports<Pe: ImageNtHeaders>(
         ),
     }
 
-    if capped {
+    walk.report(warnings);
+    if names.is_exhausted() {
         warnings.push(
             ParseWarningCode::BudgetExhausted,
-            format!("imports truncated at {IMPORT_CAP}"),
+            format!(
+                "name storage exhausted at {} bytes",
+                super::NAME_BYTES_BUDGET
+            ),
         );
     }
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_imports<Pe: ImageNtHeaders>(
     table: &ImportTable<'_>,
     image_base: u64,
     out: &mut Vec<ParsedImport>,
-    capped: &mut bool,
+    walk: &mut ImportWalk,
+    names: &mut NameBudget,
+    libraries: &mut LibraryInterner,
     warnings: &mut Warnings,
 ) {
     let mut descriptors = match table.descriptors() {
@@ -427,6 +569,10 @@ fn collect_imports<Pe: ImageNtHeaders>(
         }
     };
     loop {
+        // A descriptor is 20 bytes of work whether or not its thunks resolve.
+        if !walk.charge() {
+            return;
+        }
         let descriptor = match descriptors.next() {
             Ok(Some(d)) => d,
             Ok(None) => return,
@@ -439,8 +585,8 @@ fn collect_imports<Pe: ImageNtHeaders>(
             }
         };
         let library = match table.name(descriptor.name.get(LE)) {
-            Ok(n) => fold_library(n),
-            Err(_) => String::new(),
+            Ok(n) => libraries.intern(n, names),
+            Err(_) => libraries.intern(b"", names),
         };
         // The lookup table holds the names; the address table holds the slots
         // the loader patches. Both have the same shape, and a bound image has
@@ -450,11 +596,8 @@ fn collect_imports<Pe: ImageNtHeaders>(
         let thunk_rva = if name_rva == 0 { iat_rva } else { name_rva };
         let thunks = match table.thunks(thunk_rva) {
             Ok(t) => t,
-            Err(e) => {
-                warnings.push(
-                    ParseWarningCode::MalformedImports,
-                    format!("import thunks for {library:?} unreadable: {e}"),
-                );
+            Err(_) => {
+                walk.thunk_failures += 1;
                 continue;
             }
         };
@@ -465,17 +608,23 @@ fn collect_imports<Pe: ImageNtHeaders>(
             image_base,
             |address| table.hint_name(address).map(|(_, name)| name),
             out,
-            capped,
-            warnings,
+            walk,
+            names,
         );
+        if walk.stopped() || names.is_exhausted() {
+            return;
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_delay_load_imports<Pe: ImageNtHeaders>(
     table: &DelayLoadImportTable<'_>,
     image_base: u64,
     out: &mut Vec<ParsedImport>,
-    capped: &mut bool,
+    walk: &mut ImportWalk,
+    names: &mut NameBudget,
+    libraries: &mut LibraryInterner,
     warnings: &mut Warnings,
 ) {
     let mut descriptors = match table.descriptors() {
@@ -489,6 +638,9 @@ fn collect_delay_load_imports<Pe: ImageNtHeaders>(
         }
     };
     loop {
+        if !walk.charge() {
+            return;
+        }
         let descriptor = match descriptors.next() {
             Ok(Some(d)) => d,
             Ok(None) => return,
@@ -501,16 +653,13 @@ fn collect_delay_load_imports<Pe: ImageNtHeaders>(
             }
         };
         let library = match table.name(descriptor.dll_name_rva.get(LE)) {
-            Ok(n) => fold_library(n),
-            Err(_) => String::new(),
+            Ok(n) => libraries.intern(n, names),
+            Err(_) => libraries.intern(b"", names),
         };
         let thunks = match table.thunks(descriptor.import_name_table_rva.get(LE)) {
             Ok(t) => t,
-            Err(e) => {
-                warnings.push(
-                    ParseWarningCode::MalformedImports,
-                    format!("delay-load thunks for {library:?} unreadable: {e}"),
-                );
+            Err(_) => {
+                walk.thunk_failures += 1;
                 continue;
             }
         };
@@ -521,53 +670,57 @@ fn collect_delay_load_imports<Pe: ImageNtHeaders>(
             image_base,
             |address| table.hint_name(address).map(|(_, name)| name),
             out,
-            capped,
-            warnings,
+            walk,
+            names,
         );
+        if walk.stopped() || names.is_exhausted() {
+            return;
+        }
     }
 }
 
 /// Walk one DLL's thunk list, recording a name (or `#ordinal`) per slot.
+///
+/// Every thunk examined is charged to the shared walk budget — including the
+/// ones whose name lookup fails, which is the whole point (see [`ImportWalk`]).
 #[allow(clippy::too_many_arguments)]
 fn collect_thunks<'data, Pe: ImageNtHeaders>(
-    library: &str,
+    library: &Arc<str>,
     mut thunks: object::read::pe::ImportThunkList<'data>,
     iat_rva: u32,
     image_base: u64,
     hint_name: impl Fn(u32) -> object::read::Result<&'data [u8]>,
     out: &mut Vec<ParsedImport>,
-    capped: &mut bool,
-    warnings: &mut Warnings,
+    walk: &mut ImportWalk,
+    names: &mut NameBudget,
 ) {
     // One IAT slot is one thunk: 4 bytes in PE32, 8 in PE32+.
     let slot_size = core::mem::size_of::<Pe::ImageThunkData>() as u64;
     let mut slot = 0u64;
     loop {
+        if !walk.charge() {
+            return;
+        }
         let thunk = match thunks.next::<Pe>() {
             Ok(Some(t)) => t,
             Ok(None) => return,
-            Err(e) => {
-                warnings.push(
-                    ParseWarningCode::MalformedImports,
-                    format!("import thunk for {library:?} unreadable: {e}"),
-                );
+            Err(_) => {
+                walk.thunk_failures += 1;
                 return;
             }
         };
-        if out.len() >= IMPORT_CAP {
-            *capped = true;
-            return;
-        }
         let symbol = if thunk.is_ordinal() {
             format!("#{}", thunk.ordinal())
         } else {
             match hint_name(thunk.address()) {
-                Ok(name) => decode_name(name),
+                Ok(name) => match names.take(name) {
+                    Some(symbol) => symbol,
+                    // Name storage is spent: stop, rather than record a
+                    // library with no symbol.
+                    None => return,
+                },
                 Err(_) => {
-                    warnings.push(
-                        ParseWarningCode::MalformedImports,
-                        format!("import name for {library:?} unreadable"),
-                    );
+                    walk.name_failures += 1;
                     slot = slot.saturating_add(1);
                     continue;
                 }
@@ -583,7 +736,7 @@ fn collect_thunks<'data, Pe: ImageNtHeaders>(
             )
         };
         out.push(ParsedImport {
-            library: library.to_owned(),
+            library: Arc::clone(library),
             symbol,
             iat_va,
         });
@@ -596,6 +749,7 @@ fn parse_exports(
     dirs: &DataDirectories<'_>,
     sections: &SectionTable<'_>,
     image_base: u64,
+    names: &mut NameBudget,
     warnings: &mut Warnings,
 ) -> Vec<ParsedExport> {
     let table = match dirs.export_table(data, sections) {
@@ -624,33 +778,43 @@ fn parse_exports(
     if exports.len() > EXPORT_CAP {
         warnings.push(
             ParseWarningCode::BudgetExhausted,
-            format!("exports truncated at {EXPORT_CAP}"),
+            format!("exports truncated at {EXPORT_CAP} examined entries"),
         );
     }
-    exports
-        .into_iter()
-        .take(EXPORT_CAP)
-        .map(|e| {
-            let name = match e.name {
-                Some(n) => decode_name(n),
-                None => format!("#{}", e.ordinal),
-            };
-            match e.target {
-                object::read::pe::ExportTarget::Address(rva) => ParsedExport {
-                    name,
-                    va: image_base.saturating_add(u64::from(rva)),
-                    forwarded: false,
-                },
-                // A forwarder resolves in another image, so it has no address
-                // here; §3.3's `Export.va` gets 0 and the flag says why.
-                _ => ParsedExport {
-                    name,
-                    va: 0,
-                    forwarded: true,
-                },
-            }
-        })
-        .collect()
+    let mut out = Vec::new();
+    for e in exports.into_iter().take(EXPORT_CAP) {
+        let name = match e.name {
+            Some(n) => match names.take(n) {
+                Some(name) => name,
+                None => break,
+            },
+            None => format!("#{}", e.ordinal),
+        };
+        out.push(match e.target {
+            object::read::pe::ExportTarget::Address(rva) => ParsedExport {
+                name,
+                va: image_base.saturating_add(u64::from(rva)),
+                forwarded: false,
+            },
+            // A forwarder resolves in another image, so it has no address
+            // here; §3.3's `Export.va` gets 0 and the flag says why.
+            _ => ParsedExport {
+                name,
+                va: 0,
+                forwarded: true,
+            },
+        });
+    }
+    if names.is_exhausted() {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!(
+                "name storage exhausted at {} bytes",
+                super::NAME_BYTES_BUDGET
+            ),
+        );
+    }
+    out
 }
 
 fn parse_relocations(

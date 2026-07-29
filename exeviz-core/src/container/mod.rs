@@ -26,13 +26,30 @@
 //! * Anything that shortens the file relative to its own tables adds
 //!   [`ParseWarningCode::TruncatedFile`].
 //!
-//! # Panics are bugs (§9.6)
+//! # Panics are bugs (§9.6), and so is unbounded work
 //!
 //! No input, however hostile, may panic this module, allocate without a bound,
 //! or overflow an integer. Every offset computation uses checked or saturating
 //! arithmetic, every collection has a documented cap, and the test suite
 //! includes truncation and byte-flip sweeps over the whole corpus with
 //! overflow checks on.
+//!
+//! Two of those bounds are on *work and memory* rather than on output, because
+//! container tables can amplify: a few hundred kilobytes of header can name
+//! millions of table entries, and thousands of them can share one string.
+//!
+//! * [`IMPORT_CAP`] and [`EXPORT_CAP`] bound entries **examined**, not entries
+//!   kept. An entry whose name cannot be read still costs the parser a lookup,
+//!   so it still pays.
+//! * [`NAME_BYTES_BUDGET`] bounds the total bytes of names retained by one
+//!   parse, across sections, imports and exports together. Per-name limits
+//!   alone do not bound anything: `IMPORT_CAP × NAME_LEN_CAP` is a gigabyte.
+//!
+//! Both are reported as [`ParseWarningCode::BudgetExhausted`] (§9.5) and both
+//! are consumed in table order, so which entries survive is deterministic.
+//! Measured with every cap saturated at once — 262,144 imports, 262,143
+//! exports, 4,194,304 relocations and the full name budget, from a 15.3 MiB
+//! input — peak RSS is 131 MiB, inside §12.1's "input size + 400 MiB".
 //!
 //! # Ownership: this is *not* the §3 schema
 //!
@@ -52,6 +69,7 @@
 //!   stages (classification, thunk resolution) need.
 
 use core::fmt;
+use std::sync::Arc;
 
 mod elf;
 mod pe;
@@ -72,23 +90,53 @@ pub const SEGMENT_COUNT_CAP: usize = 4_096;
 /// Per-section and per-segment virtual-size clamp: 1 GiB (§4.1).
 pub const VSIZE_CAP: u64 = 1 << 30;
 
-/// Maximum imports retained. Beyond this the table is a denial-of-service
-/// vector rather than a description of a program.
+/// Maximum import-table entries **examined** per parse.
+///
+/// This bounds work, not just output. A PE import descriptor is 20 bytes and
+/// may point its thunk list anywhere, including at a list another descriptor
+/// already used, so `D` descriptors sharing a `T`-entry list describe `D × T`
+/// entries in `20·D + 8·T` bytes of file. Counting only the imports *kept*
+/// leaves that quadratic — an entry whose name fails to read costs a lookup
+/// and must pay for it. Retained imports are therefore also ≤ this.
 pub const IMPORT_CAP: usize = 262_144;
 
-/// Maximum exports retained.
+/// Maximum export-table entries examined per parse; same reasoning.
 pub const EXPORT_CAP: usize = 262_144;
 
 /// Maximum relocation entries retained. `RelocDensity` (§3.3) only ever needs
 /// a bucketed count, so a truncated tail costs density accuracy, nothing else.
+///
+/// Sized against reality: the largest relocation count in 19,449 containers on
+/// a developer workstation was 1,952,790 (`libwireshark.so`), so the cap is
+/// ~2× the observed worst case and costs at most 64 MiB of parse state.
 pub const RELOC_CAP: usize = 4_194_304;
 
-/// Maximum length in bytes of any name taken from the file.
+/// Maximum length in bytes of a single name taken from the file.
 ///
 /// Section, symbol and library names come from string tables the file itself
 /// delimits; a hostile file can point one at a megabyte of text. Names are
 /// truncated to this many bytes (on a UTF-8 boundary after lossy decoding).
+///
+/// Measured before choosing: across 19,449 real containers the longest import
+/// symbol was 465 bytes (an LLVM C++ mangling), the longest export 1,227 (a Go
+/// runtime symbol, and 18 exports exceeded 1,024), the longest library name 63
+/// and the longest section name 184. 4,096 therefore truncates nothing real,
+/// which matters because a truncated symbol is a wrong symbol — and the
+/// *aggregate* is bounded by [`NAME_BYTES_BUDGET`] rather than by this.
 pub const NAME_LEN_CAP: usize = 4_096;
+
+/// Maximum total bytes of names one parse may retain, across section, import,
+/// export and library names together.
+///
+/// The per-name cap bounds nothing on its own: `IMPORT_CAP × NAME_LEN_CAP` is
+/// 1 GiB, and a hostile file reaches it with 2.4 MiB of input by pointing
+/// every thunk at one long string (measured: 2,028 MiB peak RSS before this
+/// budget existed, against §12.1's "input size + 400 MiB").
+///
+/// 16 MiB is ~3× the largest real total observed in the same 19,449-container
+/// sweep — 5,354,170 bytes of export names in `libclang-cpp.so` — so no real
+/// binary comes close to it, and no hostile one gets past it.
+pub const NAME_BYTES_BUDGET: usize = 16 * 1024 * 1024;
 
 /// Maximum number of warnings retained. Every emitter is already bounded by a
 /// cap above; this is the belt to those braces.
@@ -262,17 +310,21 @@ pub struct ParsedSegment {
 
 /// One imported symbol.
 ///
-/// Schema mapping (§3.3 `Import`): `library` and `symbol` pass through;
-/// `call_count` is filled from the call graph, and `index` by `finalize()`.
-/// `iat_va` is dropped by the mapping but is what PE thunk resolution (§4.4.2
-/// seed kind 4) needs, so it is recorded here where the tables are already in
-/// hand.
+/// Schema mapping (§3.3 `Import`): `library` and `symbol` pass through
+/// (`library` needs a `.to_string()`); `call_count` is filled from the call
+/// graph, and `index` by `finalize()`. `iat_va` is dropped by the mapping but
+/// is what PE thunk resolution (§4.4.2 seed kind 4) needs, so it is recorded
+/// here where the tables are already in hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedImport {
-    /// Library name, lowercased (§3.3). Empty when unresolvable — an ELF
-    /// import with no version information cannot be attributed to a
-    /// `DT_NEEDED` entry.
-    pub library: String,
+    /// Library name, lowercased (§3.3). Empty when unresolvable.
+    ///
+    /// Interned: every import from one DLL or `DT_NEEDED` entry shares one
+    /// allocation. Cloning a `String` per import is how a 2.4 MiB file reached
+    /// 2 GiB of resident memory (a 4,000-byte DLL name × 262,144 imports), and
+    /// libraries repeat by construction — `kernel32.dll` names 932 of
+    /// `kernel32.dll`'s imports.
+    pub library: Arc<str>,
     /// Symbol name, case preserved. PE ordinal-only imports are recorded as
     /// `#<ordinal>`.
     pub symbol: String,
@@ -382,10 +434,34 @@ pub struct ContainerParse {
     pub exports: Vec<ParsedExport>,
     /// Relocation targets in table order.
     pub relocs: Vec<ParsedReloc>,
+    /// Libraries the image declares a dependency on, in table order: ELF
+    /// `DT_NEEDED` entries, lowercased. Empty for PE, whose dependencies are
+    /// exactly its import table's DLL names.
+    ///
+    /// No schema field holds this. It is here because §3.3 defines an import's
+    /// library as a `DT_NEEDED` match, so the matching needs the list — and
+    /// because a dependency named but never imported from is a fact later
+    /// stages may want (a `DT_NEEDED` with no symbols is what `--as-needed`
+    /// was invented to remove).
+    pub needed_libraries: Vec<String>,
     /// File ranges occupied by container headers and their tables — the
     /// `Header` class of §4.6, "reported by the parser".
     pub header_ranges: Vec<FileRange>,
-    /// True when the image carries symbols usable as discovery seeds.
+    /// True when the image carries symbols usable as discovery seeds: an ELF
+    /// `.symtab` or `.dynsym` with entries, or a PE with COFF symbols or
+    /// exports.
+    ///
+    /// A boolean rather than the symbols themselves, deliberately. The symbol
+    /// *tables* are read here, but which entries become discovery seeds — and
+    /// what a seed's extent is — is §4.4.2's canonical-phase rule set, and
+    /// `NORMALIZATION_VERSION` governs it: `STT_FUNC` versus `STT_GNU_IFUNC`,
+    /// zero-size symbols, `SHN_ABS` values, thumb-bit conventions, aliases at
+    /// one address. Freezing those choices in the container parser would
+    /// pre-empt decisions the discovery PR owns and would put them outside the
+    /// constant that versions them. That PR extends this module with the seed
+    /// list it needs; this field exists so the parser can say
+    /// [`ParseWarningCode::NoSymbols`] without pretending to have made those
+    /// choices already.
     pub has_symbols: bool,
     /// Warnings, in emission order (§3.9 sorts them later).
     pub warnings: Vec<ParseWarning>,
@@ -565,6 +641,9 @@ pub(crate) fn clamp_vsize(vsize: u64) -> (u64, bool) {
 
 /// Decode a name from the file: lossy UTF-8, truncated to [`NAME_LEN_CAP`]
 /// bytes on a character boundary.
+///
+/// Callers that retain the result in a per-entry collection must charge it to
+/// a [`NameBudget`] instead of calling this directly (§9.6).
 pub(crate) fn decode_name(raw: &[u8]) -> String {
     let cut = raw.len().min(NAME_LEN_CAP);
     // `from_utf8_lossy` on a byte prefix can split a multi-byte sequence; the
@@ -581,6 +660,109 @@ pub(crate) fn fold_library(raw: &[u8]) -> String {
     let mut s = decode_name(raw);
     s.make_ascii_lowercase();
     s
+}
+
+/// The [`NAME_BYTES_BUDGET`] allowance for one parse.
+///
+/// Every name that ends up in `ContainerParse` is charged here, so the total
+/// is bounded no matter how many table entries point at how long a string.
+/// Exhaustion is not an error: the caller stops filling that collection and
+/// emits one [`ParseWarningCode::BudgetExhausted`], exactly like a count cap.
+#[derive(Debug)]
+pub(crate) struct NameBudget {
+    remaining: usize,
+    exhausted: bool,
+}
+
+impl Default for NameBudget {
+    fn default() -> Self {
+        NameBudget {
+            remaining: NAME_BYTES_BUDGET,
+            exhausted: false,
+        }
+    }
+}
+
+impl NameBudget {
+    /// Decode and charge a name, or return `None` once the budget is spent.
+    fn take(&mut self, raw: &[u8]) -> Option<String> {
+        let name = decode_name(raw);
+        self.charge(name.len())?;
+        Some(name)
+    }
+
+    /// Decode, lowercase and charge a library name.
+    fn take_library(&mut self, raw: &[u8]) -> Option<String> {
+        let name = fold_library(raw);
+        self.charge(name.len())?;
+        Some(name)
+    }
+
+    fn charge(&mut self, len: usize) -> Option<()> {
+        match self.remaining.checked_sub(len) {
+            Some(left) => {
+                self.remaining = left;
+                Some(())
+            }
+            None => {
+                self.exhausted = true;
+                None
+            }
+        }
+    }
+
+    /// True once a name has been refused.
+    fn is_exhausted(&self) -> bool {
+        self.exhausted
+    }
+}
+
+/// Interns library names so that one DLL costs one allocation, not one per
+/// import (§9.6: the per-import clone was a 2 GiB amplification).
+///
+/// A sorted `Vec` rather than a hash map: `HashMap` is lint-banned in this
+/// crate (§10 mechanism 3), and the table is tiny — the most libraries any of
+/// 19,449 real containers named was under a hundred.
+#[derive(Debug, Default)]
+pub(crate) struct LibraryInterner {
+    entries: Vec<Arc<str>>,
+}
+
+impl LibraryInterner {
+    /// The empty library name — "unattributable" (§3.3) — costs nothing.
+    fn empty(&mut self) -> Arc<str> {
+        self.intern_str("")
+    }
+
+    fn intern_str(&mut self, name: &str) -> Arc<str> {
+        match self.entries.binary_search_by(|e| (**e).cmp(name)) {
+            Ok(i) => Arc::clone(&self.entries[i]),
+            Err(i) => {
+                let arc: Arc<str> = Arc::from(name);
+                self.entries.insert(i, Arc::clone(&arc));
+                arc
+            }
+        }
+    }
+
+    /// Fold, charge and intern a raw library name. Returns the empty name when
+    /// the name budget is spent — the import itself still counts, so the
+    /// caller's cap accounting is unaffected.
+    fn intern(&mut self, raw: &[u8], budget: &mut NameBudget) -> Arc<str> {
+        // Charge only names not already interned: the second import from
+        // `kernel32.dll` costs nothing.
+        let folded = fold_library(raw);
+        if let Ok(i) = self
+            .entries
+            .binary_search_by(|e| (**e).cmp(folded.as_str()))
+        {
+            return Arc::clone(&self.entries[i]);
+        }
+        match budget.charge(folded.len()) {
+            Some(()) => self.intern_str(&folded),
+            None => self.empty(),
+        }
+    }
 }
 
 /// Detect overlapping section file claims and record one aggregate warning.

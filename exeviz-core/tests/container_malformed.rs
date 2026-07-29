@@ -219,6 +219,37 @@ fn an_unreadable_import_table_empties_imports_and_warns() {
 }
 
 #[test]
+fn an_unreadable_section_name_table_costs_only_the_names() {
+    let name = "malformed/elf64-bad-shstrndx.elf";
+    let p = parse(name);
+    assert_clamped(&p, fixture(name).len() as u64);
+    assert!(p.has_warning(ParseWarningCode::MalformedSectionTable));
+    // `object`'s `sections()` reads the headers and the name table together
+    // and fails on either; §4.1 wants finer degradation than that, so the
+    // headers survive with empty names.
+    assert_eq!(p.sections.len(), 28);
+    assert!(p.sections.iter().all(|s| s.name.is_empty()));
+    assert_eq!(
+        p.warnings
+            .iter()
+            .filter(|w| w.code == ParseWarningCode::MalformedSectionTable)
+            .count(),
+        2,
+        "one for the name table, one counting the sections it cost: {:?}",
+        p.warnings
+    );
+    // Everything that does not depend on names still works.
+    assert!(!p.segments.is_empty());
+    assert!(!p.relocs.is_empty());
+    assert!(!p.imports.is_empty());
+    assert!(p.has_symbols);
+    assert!(
+        p.sections.iter().any(|s| s.perms & 0b001 != 0),
+        "code is still code"
+    );
+}
+
+#[test]
 fn a_section_count_over_the_cap_is_truncated_in_table_order() {
     let name = "malformed/elf32-absurd-shnum.elf";
     let data = fixture(name);
@@ -289,6 +320,20 @@ fn pe_data_directories_pointing_nowhere_empty_their_tables() {
     assert!(p.relocs.is_empty());
     assert!(p.has_warning(ParseWarningCode::MalformedImports));
     assert!(p.has_warning(ParseWarningCode::MalformedRelocs));
+    // Each directory is reported separately — import, delay-load import,
+    // export and relocation — rather than one table's failure hiding the rest.
+    let details: Vec<&str> = p.warnings.iter().map(|w| w.detail.as_str()).collect();
+    for what in [
+        "import directory",
+        "delay-load import directory",
+        "export directory",
+        "base relocation directory",
+    ] {
+        assert!(
+            details.iter().any(|d| d.starts_with(what)),
+            "{what} should be reported: {details:?}"
+        );
+    }
     // The sections themselves are fine, so the picture still has structure.
     assert_eq!(p.sections.len(), 5);
 }

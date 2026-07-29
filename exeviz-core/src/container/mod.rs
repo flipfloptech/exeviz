@@ -57,6 +57,17 @@
 //! string (`name_from_pointer`) is not made, because a cap applied to its
 //! result is a cap applied too late.
 //!
+//! # One way to read a name
+//!
+//! That last rule was rediscovered six times — once per table that resolves
+//! names through a string table — so it is now structural rather than
+//! remembered. `name_at` (private, in this module) is the only name reader
+//! there is: it takes a string table's *bytes* and an offset, and reads at
+//! most [`NAME_LEN_CAP`] + 1 of them. Every name in both backends comes from it,
+//! `object`'s name-resolving APIs are listed in `clippy.toml`'s
+//! `disallowed-methods`, and `scripts/lint-wall.sh` greps this directory for
+//! them, so the next table added here cannot quietly reintroduce the defect.
+//!
 //! Both are reported as [`ParseWarningCode::BudgetExhausted`] (§9.5) and both
 //! are consumed in table order, so which entries survive is deterministic.
 //! Measured with every cap saturated at once — 262,144 imports, 262,143
@@ -688,6 +699,41 @@ pub(crate) fn clamp_vsize(vsize: u64) -> (u64, bool) {
     }
 }
 
+/// Read one NUL-terminated name out of a string table's bytes.
+///
+/// **This is the only way a name may be read in this module** (§4.1). Every
+/// name in every container format is "bytes at an offset into a table, up to
+/// the next NUL", and every library API that resolves one — `object`'s
+/// `StringTable::get`, `Sym::name`, `SectionTable::section_name`,
+/// `ImportTable::hint_name`, `ExportTable::name_from_pointer`,
+/// `Dyn::string`, and the version-table parser — scans to that NUL with no
+/// bound but the size of the table. Nothing bounds *how many times* it is
+/// done either, so the module kept rediscovering the same defect: a bounded
+/// count of unbounded scans is quadratic in file size, six times over
+/// (`.dynsym` names, `DT_NEEDED`, PE export names, PE import names, section
+/// names in both backends, and the symbol-version table).
+///
+/// The bound is the only thing needed to close all of them: a name is
+/// truncated to [`NAME_LEN_CAP`] anyway, so reading further than that could
+/// never change the answer. Where a table has no terminator this returns the
+/// truncation instead of refusing the name, which §4.1 prefers to dropping
+/// the entry that carries it.
+///
+/// `None` means "there is no name here": the offset is past the end of the
+/// table, or the table has no bytes at all.
+///
+/// `scripts/lint-wall.sh` and `clippy.toml` both enforce that the alternatives
+/// stay unused; see the module header.
+pub(crate) fn name_at(strings: &[u8], offset: u64) -> Option<&[u8]> {
+    if strings.is_empty() {
+        return None;
+    }
+    let rest = strings.get(usize::try_from(offset).ok()?..)?;
+    let window = &rest[..rest.len().min(NAME_LEN_CAP + 1)];
+    let end = window.iter().position(|b| *b == 0).unwrap_or(window.len());
+    Some(&window[..end])
+}
+
 /// Decode a name from the file: lossy UTF-8, truncated to [`NAME_LEN_CAP`]
 /// bytes on a character boundary.
 ///
@@ -697,11 +743,28 @@ pub(crate) fn decode_name(raw: &[u8]) -> String {
     decode_capped(raw, NAME_LEN_CAP)
 }
 
+/// Lossily decode `raw` and return **at most `cap` bytes** of UTF-8.
+///
+/// The cap is applied after decoding, not before, because lossy decoding is
+/// not length-preserving: every invalid byte becomes a three-byte `U+FFFD`, so
+/// cutting the input at the cap and decoding used to return up to *three
+/// times* the cap — 12,288-byte section names and 768-byte library names, from
+/// caps documented as 4,096 and 256. Cutting the input first is still worth
+/// doing (it bounds the work and the intermediate allocation); it just is not
+/// the cap.
 fn decode_capped(raw: &[u8], cap: usize) -> String {
     let cut = raw.len().min(cap);
     // `from_utf8_lossy` on a byte prefix can split a multi-byte sequence; the
     // replacement character it emits is harmless and the length stays bounded.
-    String::from_utf8_lossy(&raw[..cut]).into_owned()
+    let mut s = String::from_utf8_lossy(&raw[..cut]).into_owned();
+    if s.len() > cap {
+        let mut end = cap;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
 }
 
 /// Lowercase a library name (§3.3: PE DLL names and ELF `DT_NEEDED` matches

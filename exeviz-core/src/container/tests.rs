@@ -135,6 +135,39 @@ fn interned_libraries_are_charged_once() {
     assert_eq!(&*refused, "");
 }
 
+/// The caps bound the *decoded* name, not the bytes handed to the decoder.
+///
+/// Lossy decoding is not length-preserving: every invalid byte becomes a
+/// three-byte `U+FFFD`, so cutting the input at the cap and decoding used to
+/// return up to three times the cap — 12,288-byte section names against a
+/// documented 4,096, and 768-byte libraries against 256. The retained string
+/// is what the cap is about, because it is what is measured against the name
+/// budget, the §12.1 memory claim and PR 3's own 256-byte cap.
+#[test]
+fn names_are_capped_after_decoding_not_before() {
+    let invalid = vec![0xffu8; NAME_LEN_CAP];
+    let name = decode_name(&invalid);
+    assert!(
+        name.len() <= NAME_LEN_CAP,
+        "{} bytes of U+FFFD from a {NAME_LEN_CAP}-byte cap",
+        name.len()
+    );
+    assert!(name.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+
+    let library = fold_library(&vec![0xffu8; 4 * LIBRARY_NAME_CAP]);
+    assert!(library.len() <= LIBRARY_NAME_CAP, "{} bytes", library.len());
+
+    // Truncation lands on a character boundary, so the result is still UTF-8
+    // and never splits a multi-byte character in half.
+    let multibyte = "é".repeat(NAME_LEN_CAP);
+    let cut = decode_name(multibyte.as_bytes());
+    assert!(cut.len() <= NAME_LEN_CAP);
+    assert!(cut.chars().all(|c| c == 'é'));
+
+    // Short names are untouched.
+    assert_eq!(decode_name(b".text"), ".text");
+}
+
 #[test]
 fn library_names_fold_to_ascii_lowercase() {
     assert_eq!(fold_library(b"KERNEL32.dll"), "kernel32.dll");

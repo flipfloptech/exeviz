@@ -41,11 +41,17 @@ fn check(p: &ContainerParse, file_len: u64) {
     assert!(p.imports.len() <= container::IMPORT_CAP);
     assert!(p.exports.len() <= container::EXPORT_CAP);
     assert!(p.relocs.len() <= container::RELOC_CAP);
+    // The caps are exact, with no slack for lossy decoding: `decode_capped`
+    // truncates the decoded string, not the bytes going into the decoder.
     for i in &p.imports {
-        assert!(i.library.len() <= container::NAME_LEN_CAP + 4);
+        assert!(i.library.len() <= container::LIBRARY_NAME_CAP);
+        assert!(i.symbol.len() <= container::NAME_LEN_CAP);
+    }
+    for e in &p.exports {
+        assert!(e.name.len() <= container::NAME_LEN_CAP);
     }
     for s in &p.sections {
-        assert!(s.name.len() <= container::NAME_LEN_CAP + 4);
+        assert!(s.name.len() <= container::NAME_LEN_CAP);
     }
 }
 

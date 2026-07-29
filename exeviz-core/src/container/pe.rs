@@ -19,15 +19,15 @@ use object::read::pe::{
     optional_header_magic, DataDirectories, DelayLoadImportTable, ImageNtHeaders,
     ImageOptionalHeader, ImageThunkData, ImportTable, SectionTable,
 };
-use object::{LittleEndian as LE, StringTable};
+use object::LittleEndian as LE;
 use std::sync::Arc;
 
 use super::{
-    cap_count, clamp_file_range, clamp_vsize, detect_overlaps, ContainerArch, ContainerError,
-    ContainerFormat, ContainerParse, FileRange, FormatHint, LibraryInterner, NameBudget,
-    ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection, ParsedSegment,
-    SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W, PERM_X, RELOC_CAP,
-    SECTION_COUNT_CAP,
+    cap_count, clamp_file_range, clamp_vsize, detect_overlaps, name_at, ContainerArch,
+    ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint, LibraryInterner,
+    NameBudget, ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection,
+    ParsedSegment, SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W,
+    PERM_X, RELOC_CAP, SECTION_COUNT_CAP,
 };
 
 /// Parse a PE image, dispatching on the optional header magic.
@@ -110,7 +110,7 @@ fn parse_pe<Pe: ImageNtHeaders>(
             SectionTable::default()
         }
     };
-    let strings = nt.symbols(data).map(|s| s.strings()).unwrap_or_default();
+    let strings = coff_strings::<Pe>(nt, data);
 
     let header_ranges = header_ranges(
         optional.size_of_headers(),
@@ -257,7 +257,7 @@ fn header_ranges(
 #[allow(clippy::too_many_arguments)]
 fn parse_sections(
     sections: &SectionTable<'_>,
-    strings: StringTable<'_>,
+    strings: &[u8],
     image_base: u64,
     file_len: u64,
     dirs: &DataDirectories<'_>,
@@ -267,13 +267,20 @@ fn parse_sections(
     let keep = cap_count(sections.len(), SECTION_COUNT_CAP, "sections", warnings);
     let mut parsed = Vec::with_capacity(keep);
     let mut segments = Vec::with_capacity(keep);
+    let mut name_failures = 0u64;
 
     for (index, sec) in sections.iter().take(keep).enumerate() {
-        let name = match sec.name(strings) {
-            Ok(n) => names.take(n),
-            Err(_) => names.take(&sec.name),
-        }
-        .unwrap_or_default();
+        let name = match section_name(sec, strings) {
+            Some(n) => names.take(n).unwrap_or_default(),
+            None => {
+                // The `/N` lookup failed: fall back to the eight header bytes
+                // *as a name*, which means stopping at the first NUL — the raw
+                // field is NUL-padded, and `"/4\0\0\0\0\0\0"` would carry
+                // six of them into the fingerprint.
+                name_failures += 1;
+                names.take(raw_section_name(sec)).unwrap_or_default()
+            }
+        };
         let characteristics = sec.characteristics.get(LE);
         let rva = sec.virtual_address.get(LE);
         let raw_ptr = sec.pointer_to_raw_data.get(LE);
@@ -345,7 +352,94 @@ fn parse_sections(
             raw_flags: u64::from(characteristics),
         });
     }
+    // The ELF backend reports this; the PE one used to drop it silently.
+    if name_failures > 0 {
+        warnings.push(
+            ParseWarningCode::MalformedSectionTable,
+            format!("{name_failures} section name(s) unreadable; recorded from the header"),
+        );
+    }
     (parsed, segments)
+}
+
+/// The eight-byte name field, stopping at the first NUL.
+fn raw_section_name(sec: &pe::ImageSectionHeader) -> &[u8] {
+    let end = sec
+        .name
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(sec.name.len());
+    &sec.name[..end]
+}
+
+/// A PE section name: the header field, or the COFF string table for the
+/// `/offset` and `//base64-offset` long-name forms.
+///
+/// Hand-decoded for the reason every other name in this module is: the
+/// library's version resolves the long form through `StringTable::get`, which
+/// scans to the next NUL in a table as long as the file — 4,096 sections is
+/// 4,096 such scans, 10.1 s on a 100 MiB input. The offset decoding below is
+/// `object`'s, byte for byte; only the read at the end is bounded.
+fn section_name<'data>(
+    sec: &'data pe::ImageSectionHeader,
+    strings: &'data [u8],
+) -> Option<&'data [u8]> {
+    let bytes = &sec.name;
+    if bytes[0] != b'/' {
+        return Some(raw_section_name(sec));
+    }
+    let offset = if bytes[1] == b'/' {
+        let mut offset = 0u64;
+        for byte in bytes[2..].iter() {
+            let digit = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            offset = offset.checked_mul(64)?.checked_add(u64::from(digit))?;
+        }
+        offset
+    } else {
+        let mut offset = 0u64;
+        for byte in bytes[1..].iter() {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                0 => break,
+                _ => return None,
+            };
+            offset = offset.checked_mul(10)?.checked_add(u64::from(digit))?;
+        }
+        offset
+    };
+    name_at(strings, offset)
+}
+
+/// The COFF string table's bytes: it follows the symbol table, and its first
+/// four bytes are its own length (so offset 4 is the first string).
+fn coff_strings<'data, Pe: ImageNtHeaders>(nt: &Pe, data: &'data [u8]) -> &'data [u8] {
+    let header = nt.file_header();
+    let symbols = u64::from(header.pointer_to_symbol_table.get(LE));
+    if symbols == 0 {
+        return &[];
+    }
+    let start =
+        symbols.saturating_add(u64::from(header.number_of_symbols.get(LE)).saturating_mul(18));
+    let file_len = data.len() as u64;
+    let Ok(start_usize) = usize::try_from(start) else {
+        return &[];
+    };
+    let Some(prefix) = data.get(start_usize..).and_then(|d| d.get(..4)) else {
+        return &[];
+    };
+    let length = u64::from(u32::from_le_bytes([
+        prefix[0], prefix[1], prefix[2], prefix[3],
+    ]));
+    let c = clamp_file_range(start, length, file_len);
+    data.get(c.range.start as usize..c.range.end() as usize)
+        .unwrap_or(&[])
 }
 
 fn pe_perms(characteristics: u32) -> u8 {
@@ -494,6 +588,42 @@ impl ImportWalk {
     }
 }
 
+/// One section's bytes and virtual address, for bounded name reads.
+///
+/// The import tables address their strings by RVA into the section that holds
+/// them, and `ImportTable::name`/`hint_name` resolve those with a scan to the
+/// next NUL — bounded by the section, of which there may be `IMPORT_CAP`
+/// lookups. Same defect as the export path, one table over; same fix.
+#[derive(Debug, Clone, Copy, Default)]
+struct NameSection<'data> {
+    data: &'data [u8],
+    address: u32,
+}
+
+impl<'data> NameSection<'data> {
+    fn of(data: &'data [u8], sections: &SectionTable<'data>, rva: u32) -> Self {
+        match sections.pe_data_containing(data, rva) {
+            Some((section, address)) => NameSection {
+                data: section,
+                address,
+            },
+            None => NameSection::default(),
+        }
+    }
+
+    /// A NUL-terminated string at an RVA.
+    fn at(&self, rva: u32) -> Option<&'data [u8]> {
+        name_at(self.data, u64::from(rva.wrapping_sub(self.address)))
+    }
+
+    /// A thunk's hint/name entry: a `u16` hint, then the name. Empty names
+    /// are no name at all, which is how `object` treats them.
+    fn thunk_name(&self, rva: u32) -> Option<&'data [u8]> {
+        let offset = u64::from(rva.wrapping_sub(self.address)).checked_add(2)?;
+        name_at(self.data, offset).filter(|n| !n.is_empty())
+    }
+}
+
 fn parse_imports<Pe: ImageNtHeaders>(
     data: &[u8],
     dirs: &DataDirectories<'_>,
@@ -508,8 +638,24 @@ fn parse_imports<Pe: ImageNtHeaders>(
 
     match dirs.import_table(data, sections) {
         Ok(Some(table)) => {
+            // Descriptors, thunks and names are usually in one section, but
+            // need not be: `object` decides by the first descriptor's name
+            // RVA, and so does this.
+            let dir_rva = dirs
+                .get(pe::IMAGE_DIRECTORY_ENTRY_IMPORT)
+                .map(|d| d.virtual_address.get(LE))
+                .unwrap_or(0);
+            let mut strings = NameSection::of(data, sections, dir_rva);
+            if let Ok(mut descriptors) = table.descriptors() {
+                if let Ok(Some(first)) = descriptors.next() {
+                    let named = NameSection::of(data, sections, first.name.get(LE));
+                    if !named.data.is_empty() {
+                        strings = named;
+                    }
+                }
+            }
             collect_imports::<Pe>(
-                &table, image_base, &mut out, &mut walk, names, libraries, warnings,
+                &table, strings, image_base, &mut out, &mut walk, names, libraries, warnings,
             );
         }
         Ok(None) => {}
@@ -524,8 +670,13 @@ fn parse_imports<Pe: ImageNtHeaders>(
     // because a hostile file can put its amplification in either table.
     match dirs.delay_load_import_table(data, sections) {
         Ok(Some(table)) => {
+            let dir_rva = dirs
+                .get(pe::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+                .map(|d| d.virtual_address.get(LE))
+                .unwrap_or(0);
+            let strings = NameSection::of(data, sections, dir_rva);
             collect_delay_load_imports::<Pe>(
-                &table, image_base, &mut out, &mut walk, names, libraries, warnings,
+                &table, strings, image_base, &mut out, &mut walk, names, libraries, warnings,
             );
         }
         Ok(None) => {}
@@ -549,8 +700,9 @@ fn parse_imports<Pe: ImageNtHeaders>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_imports<Pe: ImageNtHeaders>(
-    table: &ImportTable<'_>,
+fn collect_imports<'data, Pe: ImageNtHeaders>(
+    table: &ImportTable<'data>,
+    strings: NameSection<'data>,
     image_base: u64,
     out: &mut Vec<ParsedImport>,
     walk: &mut ImportWalk,
@@ -584,9 +736,9 @@ fn collect_imports<Pe: ImageNtHeaders>(
                 return;
             }
         };
-        let library = match table.name(descriptor.name.get(LE)) {
-            Ok(n) => libraries.intern(n, names),
-            Err(_) => libraries.intern(b"", names),
+        let library = match strings.at(descriptor.name.get(LE)) {
+            Some(n) => libraries.intern(n, names),
+            None => libraries.intern(b"", names),
         };
         // The lookup table holds the names; the address table holds the slots
         // the loader patches. Both have the same shape, and a bound image has
@@ -602,14 +754,7 @@ fn collect_imports<Pe: ImageNtHeaders>(
             }
         };
         collect_thunks::<Pe>(
-            &library,
-            thunks,
-            iat_rva,
-            image_base,
-            |address| table.hint_name(address).map(|(_, name)| name),
-            out,
-            walk,
-            names,
+            &library, thunks, iat_rva, image_base, strings, out, walk, names,
         );
         if walk.stopped() || names.is_exhausted() {
             return;
@@ -618,8 +763,9 @@ fn collect_imports<Pe: ImageNtHeaders>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_delay_load_imports<Pe: ImageNtHeaders>(
-    table: &DelayLoadImportTable<'_>,
+fn collect_delay_load_imports<'data, Pe: ImageNtHeaders>(
+    table: &DelayLoadImportTable<'data>,
+    strings: NameSection<'data>,
     image_base: u64,
     out: &mut Vec<ParsedImport>,
     walk: &mut ImportWalk,
@@ -652,9 +798,9 @@ fn collect_delay_load_imports<Pe: ImageNtHeaders>(
                 return;
             }
         };
-        let library = match table.name(descriptor.dll_name_rva.get(LE)) {
-            Ok(n) => libraries.intern(n, names),
-            Err(_) => libraries.intern(b"", names),
+        let library = match strings.at(descriptor.dll_name_rva.get(LE)) {
+            Some(n) => libraries.intern(n, names),
+            None => libraries.intern(b"", names),
         };
         let thunks = match table.thunks(descriptor.import_name_table_rva.get(LE)) {
             Ok(t) => t,
@@ -668,7 +814,7 @@ fn collect_delay_load_imports<Pe: ImageNtHeaders>(
             thunks,
             descriptor.import_address_table_rva.get(LE),
             image_base,
-            |address| table.hint_name(address).map(|(_, name)| name),
+            strings,
             out,
             walk,
             names,
@@ -689,7 +835,7 @@ fn collect_thunks<'data, Pe: ImageNtHeaders>(
     mut thunks: object::read::pe::ImportThunkList<'data>,
     iat_rva: u32,
     image_base: u64,
-    hint_name: impl Fn(u32) -> object::read::Result<&'data [u8]>,
+    strings: NameSection<'data>,
     out: &mut Vec<ParsedImport>,
     walk: &mut ImportWalk,
     names: &mut NameBudget,
@@ -712,14 +858,14 @@ fn collect_thunks<'data, Pe: ImageNtHeaders>(
         let symbol = if thunk.is_ordinal() {
             format!("#{}", thunk.ordinal())
         } else {
-            match hint_name(thunk.address()) {
-                Ok(name) => match names.take(name) {
+            match strings.thunk_name(thunk.address()) {
+                Some(name) => match names.take(name) {
                     Some(symbol) => symbol,
                     // Name storage is spent: stop, rather than record a
                     // library with no symbol.
                     None => return,
                 },
-                Err(_) => {
+                None => {
                     walk.name_failures += 1;
                     slot = slot.saturating_add(1);
                     continue;

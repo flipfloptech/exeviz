@@ -135,6 +135,25 @@ else
     echo "lint-wall: ok: no ColorDodge/ColorBurn in crate sources"
 fi
 
+# --- 5. one bounded name reader in the container parser ---------------------
+# Every container name is "bytes at an offset, up to the next NUL", and every
+# library API that resolves one scans to that NUL with no bound but the size of
+# the string table — once per table entry. The parser rediscovered that defect
+# six times (§4.1), so `container::name_at` is now the only reader and the
+# alternatives are banned. clippy.toml carries the same list as
+# `disallowed-methods`; this scan is the belt to that brace, because it also
+# catches a call written through a re-export or a type alias clippy resolves
+# differently. Comment-only lines are skipped so the module may name what it
+# forbids.
+name_api='\.(section_name|name_from_pointer|hint_name)\(|StringTable::(get|new)\(|\.versions\(endian|\.exports\(\)'
+name_hits=$(grep -rnE "$name_api" --include='*.rs' exeviz-core/src/container \
+    | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' || true)
+if [ -n "$name_hits" ]; then
+    fail "unbounded name resolution in the container parser (§4.1 — use container::name_at):"$'\n'"$name_hits"
+else
+    echo "lint-wall: ok: container names are read only through name_at"
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "lint-wall: $failures check(s) failed" >&2
     exit 1

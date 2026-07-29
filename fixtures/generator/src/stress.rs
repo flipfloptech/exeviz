@@ -851,3 +851,366 @@ fn build_elf64(specs: &[SectionSpec], program: bool) -> Vec<u8> {
     w.u64(0);
     w.finish()
 }
+
+/// Shape of a hostile symbol-version table.
+#[derive(Debug, Clone, Copy)]
+pub struct VerneedStorm {
+    /// `Verneed` records, chained by `vn_next`.
+    pub verneeds: usize,
+    /// `vn_cnt` on each of them — the number of auxiliary records it claims.
+    pub aux: u16,
+    /// Size of the `.dynstr` every name points into.
+    pub dynstr_len: usize,
+    /// Terminate that table with a NUL. Without one, a scan-to-NUL reader
+    /// fails every name and `object` loses the whole version table with it;
+    /// a bounded read truncates one name and keeps the table (§4.1).
+    pub terminated: bool,
+    /// The version index the file's one dynamic symbol references.
+    ///
+    /// Record `i` defines index `2 + i`, so an index of `2 + k` is only
+    /// resolvable by a walk that reached record `k` — which is how far a
+    /// reader got before its record cap stopped it.
+    pub symbol_index: u16,
+}
+
+/// An ELF64 whose symbol-version table is a scanning bomb.
+///
+/// `verneeds` `Verneed` records, each declaring `aux` auxiliary entries but
+/// carrying one whose `vna_next` is 0, and every `vn_file`/`vna_name` pointing
+/// at offset 0 of a `.dynstr` whose only NUL is its last byte. A walk that
+/// follows `vn_cnt` and resolves both names through a scan-to-NUL therefore
+/// does `verneeds × aux × 2 × |.dynstr|` byte comparisons for
+/// `32 × verneeds + |.dynstr|` bytes of file: 256 × 65,535 over a 64 KiB
+/// string table is 72 KiB of input and was 18.1 s of parse, silently.
+pub fn elf64_verneed_storm(spec: &VerneedStorm) -> Vec<u8> {
+    let (verneeds, aux, dynstr_len) = (spec.verneeds, spec.aux, spec.dynstr_len);
+    // Every name points at offset 0, so the distance to the next NUL is the
+    // whole table — which is the amplification. With `terminated` the table
+    // ends in one, so a scan-to-NUL reader eventually succeeds; without, it
+    // fails, and `object` loses the entire version table with the name.
+    let mut dynstr = vec![b'S'; dynstr_len.max(1)];
+    if spec.terminated {
+        if let Some(last) = dynstr.last_mut() {
+            *last = 0;
+        }
+    }
+
+    // One undefined symbol, so `.gnu.version` has something to index.
+    let mut dynsym = Writer::new(Endian::Little);
+    dynsym.zeros(24);
+    dynsym.u32(0); // st_name
+    dynsym.u8((1 << 4) | 2); // GLOBAL FUNC
+    dynsym.u8(0);
+    dynsym.u16(0); // SHN_UNDEF
+    dynsym.u64(0);
+    dynsym.u64(0);
+    let dynsym = dynsym.finish();
+
+    let mut versym = Writer::new(Endian::Little);
+    versym.u16(0);
+    versym.u16(spec.symbol_index);
+    let versym = versym.finish();
+
+    let mut need = Writer::new(Endian::Little);
+    for i in 0..verneeds {
+        let last = i + 1 == verneeds;
+        need.u16(1); // vn_version
+        need.u16(aux); // vn_cnt
+        need.u32(0); // vn_file: offset 0, a table-long scan away from a NUL
+        need.u32(16); // vn_aux
+        need.u32(if last { 0 } else { 32 }); // vn_next
+        need.u32(0); // vna_hash
+        need.u16(0); // vna_flags
+                     // Record `i` defines version index `2 + i`.
+        need.u16(2u16.wrapping_add(i as u16)); // vna_other
+        need.u32(0); // vna_name: offset 0, likewise
+        need.u32(0); // vna_next: nothing after this one
+    }
+    let need = need.finish();
+
+    build_elf64_sections(&[
+        SectionSpec {
+            name: ".dynsym",
+            sh_type: 11,
+            entsize: 24,
+            link: 2, // .dynstr
+            info: 1,
+            size: dynsym.len(),
+            fill: SectionFill::Bytes(dynsym),
+        },
+        SectionSpec {
+            name: ".dynstr",
+            sh_type: 3,
+            entsize: 0,
+            link: 0,
+            info: 0,
+            size: dynstr.len(),
+            fill: SectionFill::Bytes(dynstr),
+        },
+        SectionSpec {
+            name: ".gnu.version",
+            sh_type: 0x6fff_ffff, // SHT_GNU_VERSYM
+            entsize: 2,
+            link: 1, // .dynsym
+            info: 0,
+            size: versym.len(),
+            fill: SectionFill::Bytes(versym),
+        },
+        SectionSpec {
+            name: ".gnu.version_r",
+            sh_type: 0x6fff_fffe, // SHT_GNU_VERNEED
+            entsize: 0,
+            link: 2, // .dynstr
+            info: verneeds as u32,
+            size: need.len(),
+            fill: SectionFill::Bytes(need),
+        },
+    ])
+}
+
+/// An ELF64 with `count` section headers whose names all point at offset 0 of
+/// a `.shstrtab` that contains no NUL at all.
+///
+/// One `memchr` over the whole table per section: 4,096 sections against a
+/// 100 MiB name table is 10.1 s, half of §12.1's budget for a 100 MiB file
+/// spent on section names.
+pub fn elf64_section_name_storm(count: usize, strtab_len: usize) -> Vec<u8> {
+    let shstrtab = vec![b'S'; strtab_len];
+    let shstrtab_off = 64usize;
+    let shoff = (shstrtab_off + shstrtab.len()).div_ceil(8) * 8;
+    let shnum = count + 2; // null + the storm + .shstrtab
+
+    let mut w = Writer::new(Endian::Little);
+    w.bytes(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0]);
+    w.zeros(7);
+    w.u16(3);
+    w.u16(62);
+    w.u32(1);
+    w.u64(0);
+    w.u64(0);
+    w.u64(shoff as u64);
+    w.u32(0);
+    w.u16(64);
+    w.u16(56);
+    w.u16(0);
+    w.u16(64);
+    w.u16(shnum as u16);
+    w.u16(shnum as u16 - 1); // e_shstrndx: the last section
+    w.pad_to(shstrtab_off);
+    w.bytes(&shstrtab);
+    w.pad_to(shoff);
+    w.zeros(64); // the null section
+    for _ in 0..count {
+        w.u32(0); // sh_name: offset 0 of a table with no terminator
+        w.u32(1); // SHT_PROGBITS
+        w.u64(2); // SHF_ALLOC
+        w.u64(0);
+        w.u64(shstrtab_off as u64);
+        w.u64(0);
+        w.u32(0);
+        w.u32(0);
+        w.u64(1);
+        w.u64(0);
+    }
+    w.u32(0);
+    w.u32(3); // SHT_STRTAB
+    w.u64(0);
+    w.u64(0);
+    w.u64(shstrtab_off as u64);
+    w.u64(shstrtab.len() as u64);
+    w.u32(0);
+    w.u32(0);
+    w.u64(1);
+    w.u64(0);
+    w.finish()
+}
+
+/// A PE32+ with `count` sections all named `/4`, against a COFF string table
+/// of `strtab_len` bytes containing no NUL.
+///
+/// The PE analogue of [`elf64_section_name_storm`], measuring the same to
+/// within noise before the read was bounded.
+pub fn pe64_section_name_storm(count: usize, strtab_len: usize) -> Vec<u8> {
+    let optional_size: u16 = 240;
+    let headers_size = align_up(
+        (NT_OFFSET + 4 + 20 + usize::from(optional_size) + 40 * count) as u32,
+        FILE_ALIGNMENT,
+    );
+    // The symbol table is empty, so the string table starts where it would.
+    let strings_off = headers_size;
+
+    let mut w = Writer::new(Endian::Little);
+    w.u16(0x5a4d);
+    w.zeros(0x3a);
+    w.u32(NT_OFFSET as u32);
+    w.pad_to(NT_OFFSET);
+    w.u32(0x0000_4550);
+    w.u16(0x8664);
+    w.u16(count as u16);
+    w.u32(0);
+    w.u32(strings_off); // PointerToSymbolTable
+    w.u32(0); // NumberOfSymbols
+    w.u16(optional_size);
+    w.u16(0x0002);
+    w.u16(0x20b);
+    w.u8(14);
+    w.u8(0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(RDATA_RVA);
+    w.u64(0x1_4000_0000);
+    w.u32(SECTION_ALIGNMENT);
+    w.u32(FILE_ALIGNMENT);
+    w.u16(6);
+    w.u16(0);
+    w.u16(0);
+    w.u16(0);
+    w.u16(6);
+    w.u16(0);
+    w.u32(0);
+    w.u32(align_up(RDATA_RVA + 0x1000, SECTION_ALIGNMENT));
+    w.u32(headers_size);
+    w.u32(0);
+    w.u16(3);
+    w.u16(0);
+    w.u64(0x10_0000);
+    w.u64(0x1000);
+    w.u64(0x10_0000);
+    w.u64(0x1000);
+    w.u32(0);
+    w.u32(16);
+    for _ in 0..16 {
+        w.u32(0);
+        w.u32(0);
+    }
+    for _ in 0..count {
+        w.bytes(b"/4\0\0\0\0\0\0"); // a long name at string-table offset 4
+        w.u32(0);
+        w.u32(RDATA_RVA);
+        w.u32(0);
+        w.u32(0);
+        w.u32(0);
+        w.u32(0);
+        w.u16(0);
+        w.u16(0);
+        w.u32(0x4000_0040);
+    }
+    w.pad_to(strings_off as usize);
+    // The string table: its own length, then no terminator anywhere.
+    w.u32(strtab_len as u32 + 4);
+    w.bytes(&vec![b'S'; strtab_len]);
+    w.finish()
+}
+
+/// A PE32+ with `count` sections whose `/N` long names point past the end of
+/// the COFF string table, so the lookup fails and the parser must fall back to
+/// the eight-byte header field.
+///
+/// That field is NUL-padded: `"/999999"` occupies seven of its eight bytes,
+/// and a fallback that keeps the field verbatim puts an embedded NUL in the
+/// section name, the sidecar and the fingerprint.
+pub fn pe64_unresolvable_long_names(count: usize) -> Vec<u8> {
+    let optional_size: u16 = 240;
+    let headers_size = align_up(
+        (NT_OFFSET + 4 + 20 + usize::from(optional_size) + 40 * count) as u32,
+        FILE_ALIGNMENT,
+    );
+
+    let mut w = Writer::new(Endian::Little);
+    w.u16(0x5a4d);
+    w.zeros(0x3a);
+    w.u32(NT_OFFSET as u32);
+    w.pad_to(NT_OFFSET);
+    w.u32(0x0000_4550);
+    w.u16(0x8664);
+    w.u16(count as u16);
+    w.u32(0);
+    w.u32(headers_size); // PointerToSymbolTable: an empty string table
+    w.u32(0);
+    w.u16(optional_size);
+    w.u16(0x0002);
+    w.u16(0x20b);
+    w.u8(14);
+    w.u8(0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(RDATA_RVA);
+    w.u64(0x1_4000_0000);
+    w.u32(SECTION_ALIGNMENT);
+    w.u32(FILE_ALIGNMENT);
+    w.u16(6);
+    w.u16(0);
+    w.u16(0);
+    w.u16(0);
+    w.u16(6);
+    w.u16(0);
+    w.u32(0);
+    w.u32(align_up(RDATA_RVA + 0x1000, SECTION_ALIGNMENT));
+    w.u32(headers_size);
+    w.u32(0);
+    w.u16(3);
+    w.u16(0);
+    w.u64(0x10_0000);
+    w.u64(0x1000);
+    w.u64(0x10_0000);
+    w.u64(0x1000);
+    w.u32(0);
+    w.u32(16);
+    for _ in 0..16 {
+        w.u32(0);
+        w.u32(0);
+    }
+    for _ in 0..count {
+        w.bytes(b"/999999\0"); // one NUL of padding, offset far past the table
+        w.u32(0);
+        w.u32(RDATA_RVA);
+        w.u32(0);
+        w.u32(0);
+        w.u32(0);
+        w.u32(0);
+        w.u16(0);
+        w.u16(0);
+        w.u32(0x4000_0040);
+    }
+    w.pad_to(headers_size as usize);
+    w.u32(4); // the string table holds nothing but its own length
+    w.finish()
+}
+
+/// A PE32+ whose import thunks all point at one hint/name entry that runs to
+/// the end of the section without a terminator.
+///
+/// `IMPORT_CAP` thunks × a scan of the whole section is the import path's
+/// version of the same defect the export path had.
+pub fn pe64_import_names_unterminated(thunks: usize, name_len: usize) -> Vec<u8> {
+    let ptr = 8u32;
+    let descriptors_len = 2 * 20;
+    let thunks_off = descriptors_len;
+    let thunks_len = ((thunks + 1) as u32) * ptr;
+    let dllname_off = thunks_off + thunks_len;
+    let dllname_len = 8u32;
+    let hintname_off = dllname_off + dllname_len;
+
+    let mut rdata = Writer::new(Endian::Little);
+    rdata.u32(RDATA_RVA + thunks_off);
+    rdata.u32(0);
+    rdata.u32(0);
+    rdata.u32(RDATA_RVA + dllname_off);
+    rdata.u32(RDATA_RVA + thunks_off);
+    rdata.zeros(20);
+    for _ in 0..thunks {
+        rdata.u64(u64::from(RDATA_RVA + hintname_off));
+    }
+    rdata.u64(0);
+    rdata.bytes(b"storm\0\0\0");
+    // Hint, then a name with no terminator to the end of the section.
+    rdata.u16(0);
+    rdata.bytes(&vec![b'N'; name_len]);
+    let rdata = rdata.finish();
+
+    pe64_with_rdata(&rdata, &[(1, RDATA_RVA, descriptors_len)])
+}

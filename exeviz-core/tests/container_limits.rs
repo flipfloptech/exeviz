@@ -14,7 +14,7 @@
 use exeviz_core::container::{
     self, ContainerParse, ParseWarningCode, EXPORT_CAP, IMPORT_CAP, NAME_BYTES_BUDGET, RELOC_CAP,
 };
-use exeviz_fixtures::stress::{self, PeImportStress};
+use exeviz_fixtures::stress::{self, PeImportStress, VerneedStorm};
 
 fn parse(data: &[u8]) -> ContainerParse {
     container::parse(data).expect("stress inputs are well-formed containers")
@@ -414,4 +414,168 @@ fn all_caps_together_stay_bounded() {
     // Parsing twice must still agree: caps are consumed in table order, so
     // which entries survive is a function of the bytes alone (§10).
     assert_eq!(p, parse(&data));
+}
+
+/// The symbol-version table is the densest amplifier in the format, and it
+/// used to be walked by `object` with no bound in any of three directions.
+///
+/// This is the shape that took **18 s to parse 72 KiB** silently: 256
+/// `Verneed` records claiming 65,535 auxiliary entries each, every `vn_file`
+/// and `vna_name` pointing at offset 0 of a `.dynstr` with no terminator at
+/// all. Two things must now be true of it — the parse keeps the version
+/// attribution (a name with no terminator costs the name, not the table, and
+/// `object` lost the whole table), and the name it keeps is bounded.
+#[test]
+fn version_table_names_are_read_within_a_bounded_window() {
+    let data = stress::elf64_verneed_storm(&VerneedStorm {
+        verneeds: 256,
+        aux: 65_535,
+        dynstr_len: 64 * 1024,
+        terminated: false,
+        symbol_index: 2, // defined by the first record
+    });
+    assert!(data.len() < 128 * 1024, "input is {} bytes", data.len());
+
+    let p = parse(&data);
+    // The versioned symbol is still attributed: `object` refused every name in
+    // the table and lost the whole thing with them.
+    let attributed = p
+        .imports
+        .iter()
+        .find(|i| !i.library.is_empty())
+        .unwrap_or_else(|| panic!("no import kept its version: {:?}", p.warnings));
+    assert!(attributed.library.len() <= container::LIBRARY_NAME_CAP);
+    assert!(p
+        .imports
+        .iter()
+        .all(|i| i.symbol.len() <= container::NAME_LEN_CAP));
+}
+
+/// …and the records themselves are charged, so a chain of them cannot buy
+/// unbounded work either.
+///
+/// Every record in this chain redefines the same version index, and the last
+/// one names a different library — so the library the symbol ends up with says
+/// whether the walk stopped at its cap or ran the whole 8,192-record chain.
+#[test]
+fn version_table_records_are_capped() {
+    // Each of the 8,192 records charges two entries (itself and its one
+    // auxiliary record), so the cap stops the walk around record 2,048. The
+    // symbol references an index only record 3,000 defines: whether it comes
+    // back attributed is whether the walk ran past the cap.
+    let data = stress::elf64_verneed_storm(&VerneedStorm {
+        verneeds: 8_192,
+        aux: 1,
+        dynstr_len: 4_096,
+        terminated: true,
+        symbol_index: 3_002,
+    });
+    let p = parse(&data);
+    assert!(
+        budget_warning(&p, "symbol version table truncated"),
+        "the version-record cap must fire: {:?}",
+        p.warnings
+    );
+    assert!(
+        p.imports.iter().all(|i| i.library.is_empty()),
+        "a version index past the cap is not resolvable: {:?}",
+        p.imports
+    );
+
+    // The same chain, with the symbol referencing an index the walk does
+    // reach, still resolves — the cap truncates, it does not disable.
+    let data = stress::elf64_verneed_storm(&VerneedStorm {
+        verneeds: 8_192,
+        aux: 1,
+        dynstr_len: 4_096,
+        terminated: true,
+        symbol_index: 2,
+    });
+    let p = parse(&data);
+    let attributed = p
+        .imports
+        .iter()
+        .find(|i| !i.library.is_empty())
+        .unwrap_or_else(|| panic!("index 2 is inside the cap: {:?}", p.imports));
+    assert!(attributed.library.len() <= container::LIBRARY_NAME_CAP);
+}
+
+/// Section names are read from the name table's bytes, not scanned to the
+/// next NUL in it: 4,096 sections against a 100 MiB `.shstrtab` was 10.3 s,
+/// half of §12.1's whole budget for a 100 MiB file.
+///
+/// The table here has no terminator anywhere, which is also the behavioural
+/// difference: every name used to be *unreadable* and the section list came
+/// back nameless, where §4.1 asks for the truncation to be kept.
+#[test]
+fn section_names_are_read_within_a_bounded_window() {
+    let elf = stress::elf64_section_name_storm(4_096, 4 << 20);
+    let p = parse(&elf);
+    assert_eq!(p.sections.len(), container::SECTION_COUNT_CAP);
+    let named = p.sections.iter().filter(|s| !s.name.is_empty()).count();
+    assert!(named > 4_000, "only {named} sections kept a name");
+    assert!(p
+        .sections
+        .iter()
+        .all(|s| s.name.len() <= container::NAME_LEN_CAP));
+
+    // The PE side reads its long names out of the COFF string table and had
+    // the same defect.
+    let pe = stress::pe64_section_name_storm(4_096, 4 << 20);
+    let p = parse(&pe);
+    assert_eq!(p.sections.len(), container::SECTION_COUNT_CAP);
+    let named = p.sections.iter().filter(|s| !s.name.is_empty()).count();
+    assert!(named > 4_000, "only {named} PE sections kept a name");
+    assert!(p
+        .sections
+        .iter()
+        .all(|s| s.name.len() <= container::NAME_LEN_CAP));
+}
+
+/// A PE `/N` long name whose lookup fails falls back to the header field —
+/// which is NUL-padded, and a name with an embedded NUL would flow into the
+/// sidecar and the fingerprint. The failure is also reported, as the ELF side
+/// has always reported its own.
+#[test]
+fn unresolvable_long_section_names_are_trimmed_and_reported() {
+    let data = stress::pe64_unresolvable_long_names(4);
+    let p = parse(&data);
+    assert_eq!(p.sections.len(), 4);
+    for section in &p.sections {
+        assert_eq!(section.name, "/999999");
+        assert!(!section.name.contains('\0'), "{:?}", section.name);
+    }
+    assert!(
+        p.warnings.iter().any(|w| w.code
+            == exeviz_core::container::ParseWarningCode::MalformedSectionTable
+            && w.detail.contains("4 section name(s) unreadable")),
+        "{:?}",
+        p.warnings
+    );
+}
+
+/// PE import names are the same story one table further along: `hint_name`
+/// scans to the next NUL in the section, once per thunk, so 131,072 thunks
+/// over a 16 MiB section was 23.8 s — and every name failed, so the file
+/// reported no imports at all.
+#[test]
+fn import_names_are_read_within_a_bounded_window() {
+    let data = stress::pe64_import_names_unterminated(262_143, 1 << 20);
+    let p = parse(&data);
+    assert!(
+        !p.imports.is_empty(),
+        "an unterminated name costs the name, not the import table: {:?}",
+        p.warnings
+    );
+    assert!(p
+        .imports
+        .iter()
+        .all(|i| i.symbol.len() <= container::NAME_LEN_CAP));
+    // Each name is `NAME_LEN_CAP` bytes of the unterminated run, so the name
+    // budget is what ends the walk.
+    assert!(
+        budget_warning(&p, "name storage exhausted"),
+        "{:?}",
+        p.warnings
+    );
 }

@@ -19,17 +19,17 @@
 
 use object::elf;
 use object::read::elf::{
-    Dyn, FileHeader, ProgramHeader, Rel, Rela, SectionHeader, SectionTable, Sym, VersionIndex,
-    VersionTable,
+    Dyn, FileHeader, ProgramHeader, Rel, Rela, SectionHeader, SectionTable, Sym,
 };
-use object::{Endianness, SectionIndex, StringTable, SymbolIndex};
+use object::{Endianness, SectionIndex, StringTable};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    cap_count, clamp_file_range, clamp_vsize, detect_overlaps, fold_library, ContainerArch,
-    ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint, LibraryInterner,
-    NameBudget, ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection,
-    ParsedSegment, SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W,
-    PERM_X, RELOC_CAP, SECTION_COUNT_CAP, SEGMENT_COUNT_CAP,
+    cap_count, clamp_file_range, clamp_vsize, detect_overlaps, fold_library, name_at,
+    ContainerArch, ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint,
+    LibraryInterner, NameBudget, ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc,
+    ParsedSection, ParsedSegment, SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP,
+    PERM_R, PERM_W, PERM_X, RELOC_CAP, SECTION_COUNT_CAP, SEGMENT_COUNT_CAP,
 };
 
 /// Parse an ELF image, dispatching on class. Endianness is handled at runtime
@@ -106,11 +106,16 @@ where
     };
 
     let kept_sections = cap_count(sections.len(), SECTION_COUNT_CAP, "sections", &mut warnings);
+    // `e_shstrndx`, with the `SHN_XINDEX` escape resolved; an unusable value
+    // costs the names and nothing else (see the `sections()` fallback above).
+    let shstrndx = SectionIndex(header.shstrndx(endian, data).unwrap_or(0) as usize);
     let parsed_sections = parse_sections::<Elf>(
         &sections,
         endian,
+        data,
         file_len,
         kept_sections,
+        shstrndx,
         &mut names,
         &mut warnings,
     );
@@ -126,30 +131,21 @@ where
         );
     }
 
-    let versions = match sections.versions(endian, data) {
-        Ok(v) => v,
-        Err(e) => {
-            warnings.push(
-                ParseWarningCode::MalformedImports,
-                format!("symbol version table unreadable: {e}"),
-            );
-            None
-        }
-    };
+    let versions = parse_versions::<Elf>(&sections, endian, data, &mut warnings);
 
     let needed = needed_libraries::<Elf>(&sections, endian, data, &mut names);
     // The `DT_NEEDED` deduction applies to programs only — see
     // [`sole_unversioned_library`]. `PT_INTERP` is the file saying it is one.
     let is_program = segments.iter().any(|s| s.role == SegmentRole::Interp);
     let fallback = if is_program {
-        sole_unversioned_library::<Elf>(&needed, versions.as_ref())
+        sole_unversioned_library(&needed, &versions)
     } else {
         None
     };
     let (imports, exports) = parse_dynamic_symbols::<Elf>(
         &dynamic,
         endian,
-        versions.as_ref(),
+        &versions,
         fallback.as_deref(),
         &mut names,
         &mut libraries,
@@ -370,11 +366,14 @@ fn elf_perms(p_flags: u32) -> u8 {
     perms
 }
 
-fn parse_sections<Elf>(
-    sections: &SectionTable<'_, Elf>,
+#[allow(clippy::too_many_arguments)]
+fn parse_sections<'data, Elf>(
+    sections: &SectionTable<'data, Elf>,
     endian: Elf::Endian,
+    data: &'data [u8],
     file_len: u64,
     keep: usize,
+    shstrtab: SectionIndex,
     names: &mut NameBudget,
     warnings: &mut Warnings,
 ) -> Vec<ParsedSection>
@@ -383,13 +382,18 @@ where
 {
     let mut out = Vec::with_capacity(keep.min(1024));
     let mut name_failures = 0u64;
+    // The name table's bytes, read once: resolving each of up to 4,096 names
+    // through `SectionTable::section_name` is 4,096 scans of a table as long
+    // as the file — 10.1 s on a 100 MiB input, half of §12.1's whole budget
+    // for one.
+    let shstrtab = section_bytes::<Elf>(sections, shstrtab, endian, data);
 
     for (index, sec) in sections.iter().take(keep).enumerate() {
-        let name = match sections.section_name(endian, sec) {
+        let name = match name_at(shstrtab, u64::from(sec.sh_name(endian))) {
             // A name refused by the budget becomes empty rather than stopping
             // the walk: a section without a name is still a section.
-            Ok(n) => names.take(n).unwrap_or_default(),
-            Err(_) => {
+            Some(n) => names.take(n).unwrap_or_default(),
+            None => {
                 name_failures += 1;
                 String::new()
             }
@@ -623,7 +627,7 @@ fn string_at(strings: &[u8], offset: u64) -> Option<&[u8]> {
 fn parse_dynamic_symbols<Elf>(
     dynamic: &Symbols<'_, Elf>,
     endian: Elf::Endian,
-    versions: Option<&VersionTable<'_, Elf>>,
+    versions: &Versions<'_>,
     fallback: Option<&[u8]>,
     names: &mut NameBudget,
     libraries: &mut LibraryInterner,
@@ -632,6 +636,7 @@ fn parse_dynamic_symbols<Elf>(
 where
     Elf: FileHeader<Endian = Endianness>,
 {
+    let little_endian = matches!(endian, Endianness::Little);
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut name_failures = 0u64;
@@ -665,18 +670,13 @@ where
         if raw_name.is_empty() {
             continue;
         }
-        let index = SymbolIndex(i);
-
         if sym.is_undefined(endian) {
             examined_imports += 1;
             if examined_imports > IMPORT_CAP {
                 import_capped = true;
                 continue;
             }
-            let versioned = versions.and_then(|v| {
-                let vi = v.version_index(endian, index);
-                v.version(vi).ok().flatten().and_then(|ver| ver.file())
-            });
+            let versioned = versions.file_for(i, little_endian);
             // A weak undefined symbol is *defined* to be allowed to stay
             // unresolved (`__gmon_start__`, `_ITM_*`), so nothing about the
             // needed libraries follows from its existence. Its `Verneed` entry
@@ -807,39 +807,49 @@ const NEEDED_CAP: usize = 4_096;
 ///    closure. A shared object need not: a `dlopen`ed module resolves against
 ///    the host process (a PHP extension's `zend_*` symbols come from the PHP
 ///    binary, which appears in no `DT_NEEDED`), and any library may rely on
-///    the global scope of whatever loads it. Applying the deduction to
-///    libraries was wrong for **2.4%** of the attributions it produced;
-///    applying it to modules was wrong for most of them.
+///    the global scope of whatever loads it.
 /// 2. **The symbol is not weak.** A weak undefined symbol is by definition
 ///    permitted to remain unresolved — `__gmon_start__` and
 ///    `_ITM_(de)registerTMCloneTable` are emitted by every GNU toolchain and
 ///    deliberately resolved by nothing — so its existence implies nothing
-///    about the needed libraries. It was 12,296 confidently wrong tokens on
-///    this host.
+///    about the needed libraries.
 /// 3. **Exactly one needed library is unaccounted for** by any `Verneed`
 ///    entry, which is what this function decides. With two or more there is
 ///    nothing to deduce and the symbols stay unattributed — deliberately, and
 ///    deterministically.
 ///
-/// What remains is an *inference*, not a theorem, and the honest description
-/// of the residue is a measurement rather than an argument: 43,245 fallback
-/// attributions across this host's programs, of which **60 (0.14%)** name a
-/// library that does not define the symbol — mostly because a library that
-/// supplies some versioned symbols (so a `Verneed` accounts for it) may also
-/// export unversioned ones. Before conditions 1 and 2 the same measurement was
-/// 12,804 of 69,571 (18.4%). §5.2 turns these into `lib!symbol` fingerprint
-/// tokens, so the trade is deliberate: an unattributed import is a true
-/// statement, and no volume of attributions is worth a false one.
-fn sole_unversioned_library<Elf>(
-    needed: &[String],
-    versions: Option<&VersionTable<'_, Elf>>,
-) -> Option<Vec<u8>>
-where
-    Elf: FileHeader<Endian = Endianness>,
-{
+/// What remains is an *inference*, not a theorem, so the residue is a
+/// measurement rather than an argument. Audited against the libraries this
+/// host actually resolves (`DT_RPATH`/`DT_RUNPATH` with `$ORIGIN`, then the
+/// file's own directory, then `ldconfig -p`), over 4,095 files where the
+/// deduction fires:
+///
+/// | slice | attributions | wrong |
+/// |---|---|---|
+/// | **kept**: non-weak, in a program | 48,349 | **202 (0.42%)**, and only 14 (0.03%) are undefined in the whole declared closure |
+/// | withheld: weak, in a program | 7,670 | 7,668 (99.97%) |
+/// | withheld: weak, in a non-program | 4,897 | 4,806 (98.14%) |
+/// | withheld: non-weak, non-program with `DT_SONAME` | 35,002 | 2,112 (6.03%) |
+/// | withheld: non-weak, non-program without one | 20,773 | 6,401 (30.81%) |
+///
+/// The 202 are one cause: a library that supplies *some* versioned symbols is
+/// accounted for by a `Verneed` and may still export unversioned ones, so the
+/// sole leftover gets them (LLVM binaries attributing zlib's `crc32` and
+/// `uncompress` to `libzstd.so.1`).
+///
+/// **The `PT_INTERP` condition is a deliberate over-correction, and these are
+/// its real numbers.** 69.3% of what the three conditions withhold would have
+/// been *correct* — the `DT_SONAME` slice especially, at 6% wrong. Admitting
+/// it would buy 32,890 true attributions for 2,112 false ones and take the
+/// false rate from 0.42% to 2.8%. §5.2 turns each of these into a `lib!symbol`
+/// fingerprint token, an unattributed import is a true statement, and a wrong
+/// one is not: the trade stands. A later PR that wants ring-5 coverage more
+/// than precision can flip condition 1 to `has_soname || is_program` and
+/// should do it on this table rather than on an argument.
+fn sole_unversioned_library(needed: &[String], versions: &Versions<'_>) -> Option<Vec<u8>> {
     let mut unaccounted: Option<&String> = None;
     for lib in needed {
-        if version_files_contain::<Elf>(versions, lib) {
+        if versions.files.contains(lib) {
             continue;
         }
         if unaccounted.is_some() {
@@ -849,36 +859,6 @@ where
     }
     unaccounted.map(|s| s.as_bytes().to_vec())
 }
-
-/// Does any `Verneed` entry name this library?
-///
-/// `VersionTable` exposes versions by index, not the `Verneed` list, so the
-/// walk goes over the version indices the table holds. The table is small (one
-/// entry per version symbol, and 64 is a large number of versions).
-fn version_files_contain<Elf>(versions: Option<&VersionTable<'_, Elf>>, library: &str) -> bool
-where
-    Elf: FileHeader<Endian = Endianness>,
-{
-    let Some(versions) = versions else {
-        return false;
-    };
-    for index in 0..VERSION_INDEX_SCAN {
-        let Ok(Some(version)) = versions.version(VersionIndex(index)) else {
-            continue;
-        };
-        if let Some(file) = version.file() {
-            if fold_library(file) == library {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// How many version indices to scan when matching `Verneed` files. Version
-/// indices are assigned densely from 2 by every linker in use; 1,024 is far
-/// past any real image and keeps the scan bounded on a hostile one.
-const VERSION_INDEX_SCAN: u16 = 1_024;
 
 /// Accounting for the relocation walk, in both directions: what is kept and
 /// what is looked at.
@@ -939,6 +919,224 @@ impl RelocWalk {
             self.capped = true;
         }
         take
+    }
+}
+
+/// The symbol version table, decoded here rather than by `object`.
+///
+/// Only the `Verneed` half is decoded, because only it answers the question
+/// §3.3 asks: which needed library does this undefined symbol come from. A
+/// `Verdef` index describes a version this image *defines*, whose `file()` is
+/// `None` — so an index that only a `Verdef` names is unattributed either way.
+#[derive(Debug, Default)]
+struct Versions<'data> {
+    /// `.gnu.version`: one `u16` per dynamic symbol, in symbol order.
+    versym: &'data [u8],
+    /// Version index → the `Verneed` file that supplies it. Bounded by
+    /// [`VERSION_ENTRY_CAP`], and the raw bytes, so no name is copied here.
+    by_index: BTreeMap<u16, &'data [u8]>,
+    /// The same files, folded, for [`sole_unversioned_library`]: one lookup
+    /// per needed library rather than a scan of every index.
+    files: BTreeSet<String>,
+    /// True if the image has a version table at all.
+    present: bool,
+}
+
+impl<'data> Versions<'data> {
+    /// The `Verneed` file for a symbol, or `None` when the symbol is
+    /// unversioned, locally versioned, or versioned by a `Verdef`.
+    fn file_for(&self, symbol: usize, little: bool) -> Option<&'data [u8]> {
+        let entry = self.versym.get(symbol.checked_mul(2)?..)?.get(..2)?;
+        let raw = if little {
+            u16::from_le_bytes([entry[0], entry[1]])
+        } else {
+            u16::from_be_bytes([entry[0], entry[1]])
+        };
+        // `VERSYM_HIDDEN` (0x8000) is a flag, not part of the index.
+        let index = raw & 0x7fff;
+        if index <= elf::VER_NDX_GLOBAL {
+            return None;
+        }
+        self.by_index.get(&index).copied()
+    }
+}
+
+/// `Verneed` and `Vernaux` records examined per parse.
+///
+/// The version table is the densest amplifier in the format: a `Verneed`
+/// record is 16 bytes and declares up to 65,535 auxiliary records, whose
+/// `vna_next` may be 0 (re-reading the same record) and whose `vn_next` may be
+/// 1 (overlapping the previous record). `object` walks all of it and resolves
+/// two unbounded strings per aux entry, which is 72 KiB of file for 18 s of
+/// parse. Nothing above [`VERSION_INDEX_SCAN`] is ever consulted, so the cap
+/// is four times that — far past any real image, where the largest count on
+/// this host is 137 records.
+const VERSION_ENTRY_CAP: usize = 4_096;
+
+/// How many version indices a symbol may name. Version indices are assigned
+/// densely from 2 by every linker in use; 1,024 is far past any real image.
+const VERSION_INDEX_SCAN: u16 = 1_024;
+
+/// Decode `.gnu.version` + `.gnu.version_r` (§4.1).
+///
+/// Hand-decoded rather than `SectionTable::versions`, for the reason
+/// [`collect_relr`] is hand-decoded: the library's walk is unbounded in three
+/// factors at once — `Verneed` records (`vn_next` may be 1), auxiliary records
+/// per `Verneed` (`vn_cnt` up to 65,535, `vna_next` may be 0), and the scan
+/// each of their two names costs (`StringTable::get`, bounded only by
+/// `.dynstr`). 256 × 65,535 aux entries over a 64 KiB unterminated `.dynstr`
+/// is **72 KiB of input and was 18.1 s of parse**, with no warning, and it
+/// scales linearly in all three.
+///
+/// Here every record is charged to [`VERSION_ENTRY_CAP`], every chain must
+/// advance, and both names go through [`name_at`]. Records that do not read
+/// cost their own entry rather than the table (§4.1).
+fn parse_versions<'data, Elf>(
+    sections: &SectionTable<'data, Elf>,
+    endian: Elf::Endian,
+    data: &'data [u8],
+    warnings: &mut Warnings,
+) -> Versions<'data>
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    let mut out = Versions::default();
+    let Some(versym) = find_section::<Elf>(sections, endian, elf::SHT_GNU_VERSYM) else {
+        return out;
+    };
+    out.present = true;
+    out.versym = section_bytes::<Elf>(sections, SectionIndex(versym.0), endian, data);
+
+    // `object` resolves version names through the string table of the symbol
+    // table `.gnu.version` links to; same table, so the answers match.
+    let strings = sections
+        .section(SectionIndex(versym.1 as usize))
+        .ok()
+        .map(|symtab| {
+            section_bytes::<Elf>(
+                sections,
+                SectionIndex(symtab.sh_link(endian) as usize),
+                endian,
+                data,
+            )
+        })
+        .unwrap_or_default();
+
+    let Some(verneed) = find_section::<Elf>(sections, endian, elf::SHT_GNU_VERNEED) else {
+        return out;
+    };
+    let need = section_bytes::<Elf>(sections, SectionIndex(verneed.0), endian, data);
+    let little = matches!(endian, Endianness::Little);
+
+    let mut examined = 0usize;
+    let mut unreadable = 0u64;
+    let mut offset = 0usize;
+    loop {
+        if examined >= VERSION_ENTRY_CAP {
+            break;
+        }
+        examined += 1;
+        let Some(record) = need.get(offset..).and_then(|r| r.get(..16)) else {
+            unreadable += 1;
+            break;
+        };
+        let count = read_u16(record, 2, little);
+        let file = name_at(strings, u64::from(read_u32(record, 4, little)));
+        let aux = read_u32(record, 8, little) as usize;
+        let next = read_u32(record, 12, little) as usize;
+
+        let mut aux_offset = offset.checked_add(aux);
+        for _ in 0..count {
+            if examined >= VERSION_ENTRY_CAP {
+                break;
+            }
+            examined += 1;
+            let Some(entry) = aux_offset
+                .and_then(|o| need.get(o..))
+                .and_then(|r| r.get(..16))
+            else {
+                unreadable += 1;
+                break;
+            };
+            let index = read_u16(entry, 6, little) & 0x7fff;
+            if index > elf::VER_NDX_GLOBAL {
+                if let Some(file) = file {
+                    out.by_index.insert(index, file);
+                }
+            }
+            let aux_next = read_u32(entry, 12, little) as usize;
+            // A zero `vna_next` re-reads the same record in `object`'s walk,
+            // `vn_cnt` times over, to no effect but the scanning; the chain
+            // has to advance to mean anything.
+            if aux_next == 0 {
+                break;
+            }
+            aux_offset = aux_offset.and_then(|o| o.checked_add(aux_next));
+        }
+
+        if next == 0 {
+            break;
+        }
+        offset = match offset.checked_add(next) {
+            Some(o) => o,
+            None => break,
+        };
+    }
+
+    // `sole_unversioned_library` only ever consulted indices below
+    // `VERSION_INDEX_SCAN`, and that stays true: an index a real linker never
+    // emits should not silently account for a needed library.
+    for (index, file) in &out.by_index {
+        if *index < VERSION_INDEX_SCAN {
+            out.files.insert(fold_library(file));
+        }
+    }
+    if unreadable > 0 {
+        warnings.push(
+            ParseWarningCode::MalformedImports,
+            format!("{unreadable} symbol version record(s) unreadable; skipped"),
+        );
+    }
+    if examined >= VERSION_ENTRY_CAP {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!("symbol version table truncated at {VERSION_ENTRY_CAP} records examined"),
+        );
+    }
+    out
+}
+
+/// The first section of a type, as `(index, sh_link)`.
+fn find_section<Elf>(
+    sections: &SectionTable<'_, Elf>,
+    endian: Elf::Endian,
+    sh_type: u32,
+) -> Option<(usize, u32)>
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    sections
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.sh_type(endian) == sh_type)
+        .map(|(i, s)| (i, s.sh_link(endian)))
+}
+
+fn read_u16(bytes: &[u8], at: usize, little: bool) -> u16 {
+    let b = [bytes[at], bytes[at + 1]];
+    if little {
+        u16::from_le_bytes(b)
+    } else {
+        u16::from_be_bytes(b)
+    }
+}
+
+fn read_u32(bytes: &[u8], at: usize, little: bool) -> u32 {
+    let b = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+    if little {
+        u32::from_le_bytes(b)
+    } else {
+        u32::from_be_bytes(b)
     }
 }
 

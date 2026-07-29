@@ -85,6 +85,20 @@ pub enum WarningCode {
     FunctionRangeCapReached,
     /// The section table exceeded 4,096 entries and was truncated (§4.1).
     SectionCountCapReached,
+    /// The import list hit [`MAX_IMPORTS`](crate::features::limits::MAX_IMPORTS)
+    /// and was truncated in canonical order (§3.3).
+    ImportCountCapReached,
+    /// The export list hit [`MAX_EXPORTS`](crate::features::limits::MAX_EXPORTS)
+    /// and was truncated in canonical order (§3.3).
+    ExportCountCapReached,
+    /// The thunk list hit [`MAX_THUNKS`](crate::features::limits::MAX_THUNKS)
+    /// and was truncated in canonical order (§3.5). Thunks whose import was
+    /// dropped by [`ImportCountCapReached`] go with it.
+    ThunkCountCapReached,
+    /// The warning list itself hit
+    /// [`MAX_WARNINGS`](crate::features::limits::MAX_WARNINGS) and was
+    /// truncated in canonical order (§3.7).
+    WarningCountCapReached,
     /// Identity fell back to ByteOnly (§5.6).
     FingerprintByteOnly,
     /// Container identification was skipped: `--raw-salvage` (§4.10).

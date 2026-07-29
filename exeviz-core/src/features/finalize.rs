@@ -30,9 +30,10 @@ use std::collections::BTreeMap;
 
 use crate::features::codec::{self, CodecError};
 use crate::features::limits::{
-    DIGRAM_CELLS, ENTROPY_Q_MAX, FINGERPRINT_HEX_LEN, MAX_CALL_EDGES, MAX_FUNCTIONS,
-    MAX_FUNCTION_RANGES, MAX_RELOC_BUCKETS, MAX_SECTIONS, MAX_STRING_SAMPLE, NORM_HASH_HEX_LEN,
-    RELOC_BUCKET_MIN_BYTES, STRING_TEXT_MAX_BYTES, SYMBOL_NAME_MAX_BYTES, TEXTURE_SPAN_BYTES,
+    DIGRAM_CELLS, ENTROPY_Q_MAX, FINGERPRINT_HEX_LEN, MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS,
+    MAX_FUNCTION_RANGES, MAX_IMPORTS, MAX_RELOC_BUCKETS, MAX_SECTIONS, MAX_STRING_SAMPLE,
+    MAX_THUNKS, MAX_WARNINGS, NORM_HASH_HEX_LEN, RELOC_BUCKET_MIN_BYTES, STRING_TEXT_MAX_BYTES,
+    SYMBOL_NAME_MAX_BYTES, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
     truncate_middle, CallEdge, CallTarget, EntropyCurve, Export, Features, Function, Import,
@@ -491,7 +492,11 @@ impl Features {
         // `call_count` is recomputed from the edge list below, so the survivor
         // ends up with the merged call sites by construction.
         self.container.imports.sort_by(Import::canonical_cmp);
-        let (imports, merged_imports) = merge_imports(&mut self.container.imports)?;
+        let ImportMerge {
+            map: imports,
+            merged: merged_imports,
+            dropped: dropped_imports,
+        } = merge_imports(&mut self.container.imports)?;
         if merged_imports > 0 {
             let plural = if merged_imports == 1 { "" } else { "s" };
             self.warnings.push(Warning::new(
@@ -499,6 +504,12 @@ impl Features {
                 format!(
                     "{merged_imports} duplicate (library, symbol) import record{plural} merged"
                 ),
+            ));
+        }
+        if dropped_imports > 0 {
+            self.warnings.push(Warning::new(
+                WarningCode::ImportCountCapReached,
+                format!("{dropped_imports} imports past the cap of {MAX_IMPORTS} dropped"),
             ));
         }
 
@@ -516,9 +527,21 @@ impl Features {
         for run in &mut self.code.texture.runs {
             run.section = remap(&sections, run.section, "code.texture.runs[].section")?;
         }
-        for thunk in &mut self.code.thunks {
-            thunk.import = remap(&imports, thunk.import, "code.thunks[].import")?;
+        // A thunk whose import the cap dropped has nothing left to point at,
+        // so it goes with it; an edge to a dropped import becomes `Unknown`,
+        // which is the variant for a callee this analysis cannot name.
+        let mut orphaned_thunks = 0usize;
+        let mut kept_thunks = Vec::with_capacity(self.code.thunks.len());
+        for mut thunk in core::mem::take(&mut self.code.thunks) {
+            match remap_optional(&imports, thunk.import, "code.thunks[].import")? {
+                Some(index) => {
+                    thunk.import = index;
+                    kept_thunks.push(thunk);
+                }
+                None => orphaned_thunks += 1,
+            }
         }
+        self.code.thunks = kept_thunks;
         for edge in &mut self.code.call_edges {
             edge.from = remap(&functions, edge.from, "code.call_edges[].from")?;
             edge.to = match edge.to {
@@ -526,7 +549,10 @@ impl Features {
                     CallTarget::Function(remap(&functions, old, "code.call_edges[].to")?)
                 }
                 CallTarget::Import(old) => {
-                    CallTarget::Import(remap(&imports, old, "code.call_edges[].to")?)
+                    match remap_optional(&imports, old, "code.call_edges[].to")? {
+                        Some(index) => CallTarget::Import(index),
+                        None => CallTarget::Unknown,
+                    }
                 }
                 CallTarget::Unknown => CallTarget::Unknown,
             };
@@ -548,15 +574,53 @@ impl Features {
         // function — become one `(from, to)` pair. Coalescing them by summing
         // is not a patch over the merge: §4.5.3 defines a `CallEdge` as call
         // sites already aggregated into a `(from, to)` pair with a count, so
-        // the sum is what that pair means. This runs only when a merge fired,
-        // so a producer that ships genuinely duplicated edges is still a
-        // producer bug and `verify()` still says so.
-        if merged_imports > 0 {
+        // the sum is what that pair means. Dropping an import past the cap has
+        // the same effect one step later — every edge to a dropped import
+        // becomes `(from, Unknown)`, and one caller can reach several — so it
+        // takes the same treatment. This runs only when the tool itself
+        // collapsed targets, so a producer that ships genuinely duplicated
+        // edges is still a producer bug and `verify()` still says so.
+        if merged_imports > 0 || dropped_imports > 0 {
             coalesce_call_edges(&mut self.code.call_edges);
         }
         self.code.thunks.sort_by(Thunk::canonical_cmp);
         self.code.texture.runs.sort_by(TextureRun::canonical_cmp);
+
+        // The container's own tables scale with the input, so the three lists
+        // that mirror them are capped in canonical order (§3.3, §3.5) — the
+        // safety net under the producers' own selection, the same shape as the
+        // name cap at step 0.
+        if let Some(dropped) = truncate_to(&mut self.container.exports, MAX_EXPORTS) {
+            self.warnings.push(Warning::new(
+                WarningCode::ExportCountCapReached,
+                format!("{dropped} exports past the cap of {MAX_EXPORTS} dropped"),
+            ));
+        }
+        let capped_thunks = truncate_to(&mut self.code.thunks, MAX_THUNKS).unwrap_or(0);
+        let lost_thunks = capped_thunks + orphaned_thunks;
+        if lost_thunks > 0 {
+            self.warnings.push(Warning::new(
+                WarningCode::ThunkCountCapReached,
+                format!(
+                    "{lost_thunks} thunks dropped: {capped_thunks} past the cap of {MAX_THUNKS}, \
+                     {orphaned_thunks} whose import was capped"
+                ),
+            ));
+        }
+
         self.warnings.sort_by(Warning::canonical_cmp);
+        // Warnings are capped last, since every other step can add one. The
+        // marker replaces the last surviving record rather than being appended
+        // past the cap, so the bound holds including itself.
+        if self.warnings.len() > MAX_WARNINGS {
+            let dropped = self.warnings.len() - MAX_WARNINGS + 1;
+            self.warnings.truncate(MAX_WARNINGS - 1);
+            self.warnings.push(Warning::new(
+                WarningCode::WarningCountCapReached,
+                format!("{dropped} warnings past the cap of {MAX_WARNINGS} dropped"),
+            ));
+            self.warnings.sort_by(Warning::canonical_cmp);
+        }
         // `seeds_used` is a set of the seed sources that fired: sorting by
         // enum rank (§3.9) and deduplicating is what makes it canonical.
         let seeds = &mut self.identity.discovery.seeds_used;
@@ -631,6 +695,18 @@ impl Features {
             self.container.strings.sample.len(),
             MAX_STRING_SAMPLE,
         )?;
+        cap(
+            "container.imports",
+            self.container.imports.len(),
+            MAX_IMPORTS,
+        )?;
+        cap(
+            "container.exports",
+            self.container.exports.len(),
+            MAX_EXPORTS,
+        )?;
+        cap("code.thunks", self.code.thunks.len(), MAX_THUNKS)?;
+        cap("warnings", self.warnings.len(), MAX_WARNINGS)?;
         cap("code.functions", self.code.functions.len(), MAX_FUNCTIONS)?;
         cap(
             "code.call_edges",
@@ -1159,24 +1235,44 @@ fn cap_name(name: &mut String) {
 /// Returns the provisional → final map — which is many-to-one across a merge,
 /// so a `Thunk` or `CallEdge` naming either provisional index lands on the
 /// survivor — and how many records were merged away.
-fn merge_imports(imports: &mut Vec<Import>) -> Result<(BTreeMap<u32, u32>, usize), FinalizeError> {
-    let mut map = BTreeMap::new();
+/// What [`merge_imports`] did to the import list.
+#[derive(Debug)]
+struct ImportMerge {
+    /// Provisional → final index; `None` where the record did not survive the
+    /// §3.3 count cap, so its references have to go somewhere else.
+    map: BTreeMap<u32, Option<u32>>,
+    /// Records folded into an earlier one because they were indistinguishable.
+    merged: usize,
+    /// Records dropped past [`MAX_IMPORTS`].
+    dropped: usize,
+}
+
+fn merge_imports(imports: &mut Vec<Import>) -> Result<ImportMerge, FinalizeError> {
+    let mut map: BTreeMap<u32, Option<u32>> = BTreeMap::new();
     let mut kept: Vec<Import> = Vec::with_capacity(imports.len());
     let mut merged = 0usize;
+    let mut dropped = 0usize;
 
     for import in core::mem::take(imports) {
         let provisional = import.index;
         let position = match kept.last() {
             Some(last) if last.library == import.library && last.symbol == import.symbol => {
                 merged += 1;
-                kept.len() - 1
+                Some(kept.len() - 1)
+            }
+            // Past the cap the record does not survive, and neither do the
+            // references to it (§3.3): the canonical order *is* the selection
+            // rule, so this keeps the first `MAX_IMPORTS` of it.
+            _ if kept.len() >= MAX_IMPORTS => {
+                dropped += 1;
+                None
             }
             _ => {
                 kept.push(import);
-                kept.len() - 1
+                Some(kept.len() - 1)
             }
         };
-        let final_index = u32::try_from(position).unwrap_or(u32::MAX);
+        let final_index = position.map(|position| u32::try_from(position).unwrap_or(u32::MAX));
         if map.insert(provisional, final_index).is_some() {
             return Err(FinalizeError::DuplicateProvisionalIndex {
                 collection: "container.imports",
@@ -1189,7 +1285,22 @@ fn merge_imports(imports: &mut Vec<Import>) -> Result<(BTreeMap<u32, u32>, usize
         import.index = u32::try_from(position).unwrap_or(u32::MAX);
     }
     *imports = kept;
-    Ok((map, merged))
+    Ok(ImportMerge {
+        map,
+        merged,
+        dropped,
+    })
+}
+
+/// Truncate `items` to `cap`, reporting how many were dropped — `None` when the
+/// cap did not bind, so the caller only warns when something was lost.
+fn truncate_to<T>(items: &mut Vec<T>, cap: usize) -> Option<usize> {
+    let dropped = items
+        .len()
+        .checked_sub(cap)
+        .filter(|dropped| *dropped > 0)?;
+    items.truncate(cap);
+    Some(dropped)
 }
 
 /// Assign post-sort indices and return the provisional → final map.
@@ -1224,6 +1335,21 @@ fn remap(
     provisional: u32,
     reference: &'static str,
 ) -> Result<u32, FinalizeError> {
+    map.get(&provisional)
+        .copied()
+        .ok_or(FinalizeError::DanglingReference {
+            reference,
+            index: provisional,
+        })
+}
+
+/// [`remap`] against a map whose entries may be `None` — the target existed but
+/// did not survive a cap. A missing *key* is still a dangling reference.
+fn remap_optional(
+    map: &BTreeMap<u32, Option<u32>>,
+    provisional: u32,
+    reference: &'static str,
+) -> Result<Option<u32>, FinalizeError> {
     map.get(&provisional)
         .copied()
         .ok_or(FinalizeError::DanglingReference {

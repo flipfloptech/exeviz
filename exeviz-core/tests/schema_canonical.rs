@@ -511,6 +511,22 @@ fn enum_wire_forms_are_pinned() {
             "\"section_count_cap_reached\"",
         ),
         (
+            json(&WarningCode::ImportCountCapReached),
+            "\"import_count_cap_reached\"",
+        ),
+        (
+            json(&WarningCode::ExportCountCapReached),
+            "\"export_count_cap_reached\"",
+        ),
+        (
+            json(&WarningCode::ThunkCountCapReached),
+            "\"thunk_count_cap_reached\"",
+        ),
+        (
+            json(&WarningCode::WarningCountCapReached),
+            "\"warning_count_cap_reached\"",
+        ),
+        (
             json(&WarningCode::FingerprintByteOnly),
             "\"fingerprint_byte_only\"",
         ),

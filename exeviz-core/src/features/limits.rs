@@ -2,10 +2,12 @@
 //! (design §3, §4.1–§4.8, §10 mechanism 10).
 //!
 //! Every unbounded dimension in `Features` has a cap with a documented
-//! total-order selection rule (§10 mechanism 10); the caps themselves live
-//! here so that the producer (which applies the selection rule) and
-//! [`Features::verify`](crate::features::Features::verify) (which enforces the
-//! resulting bound) cannot drift apart. The quantization constants live here
+//! total-order selection rule (§10 mechanism 10) — sections, imports, exports,
+//! thunks, functions, function ranges, call edges, warnings, the string
+//! sample, and every name — and the caps live here so that the producer (which
+//! may select more cleverly), `finalize()` (which applies each cap as a safety
+//! net) and [`Features::verify`](crate::features::Features::verify) (which
+//! enforces the resulting bound) cannot drift apart. The quantization constants live here
 //! for the same reason: invariant B2 (§2.2) says every measured quantity is an
 //! integer, and the scale that made it one is part of the schema.
 
@@ -16,6 +18,33 @@ use crate::features::ByteClass;
 /// Maximum sections carried; the parser truncates to the first 4,096 in table
 /// order *before* the §3.9 sort and emits `SectionCountCapReached` (§4.1).
 pub const MAX_SECTIONS: usize = 4_096;
+
+/// Maximum imports carried (§3.3). The container's import table scales with
+/// the input, so without this the sidecar does too — at ~570 bytes per record
+/// once names reach [`SYMBOL_NAME_MAX_BYTES`], which is the largest per-record
+/// cost in the container tier. Selection is the canonical order itself:
+/// (library asc, symbol asc), keep the first `MAX_IMPORTS`, emit
+/// `ImportCountCapReached`.
+pub const MAX_IMPORTS: usize = 65_536;
+
+/// Maximum exports carried (§3.3); selection is (va asc, name asc), keep the
+/// first, emit `ExportCountCapReached`. Real export tables are the largest of
+/// the three container lists — `librustc_driver` defines ~19,600 symbols — so
+/// the cap sits well above measured reality.
+pub const MAX_EXPORTS: usize = 65_536;
+
+/// Maximum thunks carried (§3.5); selection is (va asc), keep the first, emit
+/// `ThunkCountCapReached`. Thunk count tracks import count in practice, so
+/// this shares [`MAX_IMPORTS`]'s bound.
+pub const MAX_THUNKS: usize = 65_536;
+
+/// Maximum warnings carried (§3.7); selection is canonical order (code rank,
+/// detail), keep the first, emit `WarningCountCapReached`.
+///
+/// Four times [`MAX_SECTIONS`], because the per-section warning classes of
+/// §4.1 are what make the list long in practice — a producer that would still
+/// exceed it should aggregate, as §4.4.2 already does for `DecodeErrors`.
+pub const MAX_WARNINGS: usize = 16_384;
 
 /// Maximum discovered functions; exceeding it sets `BudgetExhausted` and
 /// `DiscoveryProvenance::decode_budget_hit` (§4.4.2).

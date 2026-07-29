@@ -7,13 +7,14 @@ mod support;
 use core::cmp::Ordering;
 
 use exeviz_core::features::limits::{
-    MAX_FUNCTION_RANGES, MAX_STRING_SAMPLE, SYMBOL_NAME_MAX_BYTES,
+    MAX_EXPORTS, MAX_FUNCTION_RANGES, MAX_IMPORTS, MAX_STRING_SAMPLE, MAX_THUNKS, MAX_WARNINGS,
+    SYMBOL_NAME_MAX_BYTES,
 };
 use exeviz_core::features::truncate_middle;
 use exeviz_core::features::{
     ByteClass, CallEdge, CallTarget, ClassMap, ClassMapBuilder, ClassRun, EntropyCurve, Export,
-    Features, FinalizeError, Function, Import, Section, Segment, StringKind, StringRef, TextureRun,
-    Thunk, ThunkKind, TrigramCloud, Warning, WarningCode,
+    Features, FinalizeError, Function, Import, Section, SectionKind, Segment, StringKind,
+    StringRef, TextureRun, Thunk, ThunkKind, TrigramCloud, Warning, WarningCode,
 };
 use support::{minimal_features, rich_draft, rich_features};
 
@@ -591,7 +592,11 @@ fn names_are_capped_by_finalize_and_enforced_by_verify() {
     let capped = truncate_middle(&long, SYMBOL_NAME_MAX_BYTES).into_owned();
     assert_eq!(capped.len(), SYMBOL_NAME_MAX_BYTES);
 
-    let cases: [NameCase; 5] = [
+    // Every name §3.3 caps, all seven of them: two of these paths (an
+    // over-cap `library` and an over-cap warning `detail`) are reached in
+    // normal operation, because PR 2's parsing budget is 4,096 bytes and §4.1
+    // quotes section names into `SectionClamped` details.
+    let cases: [NameCase; 7] = [
         ("code.functions[].name", |f, name| {
             f.code.functions[0].name = Some(name);
         }),
@@ -601,10 +606,14 @@ fn names_are_capped_by_finalize_and_enforced_by_verify() {
         ("container.imports[].symbol", |f, name| {
             f.container.imports[0].symbol = name;
         }),
+        ("container.imports[].library", |f, name| {
+            f.container.imports[0].library = name;
+        }),
         ("container.exports[].name", |f, name| {
             f.container.exports[0].name = name;
         }),
         ("input.filename", |f, name| f.input.filename = name),
+        ("warnings[].detail", |f, name| f.warnings[0].detail = name),
     ];
 
     for (field, apply) in cases {
@@ -941,6 +950,149 @@ fn canonical_import_strings_do_not_depend_on_the_pipeline_stage() {
     );
 }
 
+/// §10 mechanism 10 promises every unbounded dimension a cap, and the three
+/// container lists scale with the input's own tables: without a cap the sidecar
+/// is O(input), not O(1) (§3.3, §12.4). `finalize()` applies them in canonical
+/// order — the safety net under the producers' selection, same shape as the
+/// name cap — and records each with its own warning code.
+#[test]
+fn container_collections_are_capped_in_canonical_order() {
+    // Exports: no cross-references, so the tail simply goes.
+    let mut draft = rich_draft();
+    let existing = draft.container.exports.len();
+    for index in 0..=MAX_EXPORTS {
+        draft.container.exports.push(Export {
+            name: format!("zz_export_{index:06}"),
+            va: 0x4000 + index as u64,
+        });
+    }
+    draft
+        .try_finalize()
+        .expect("an over-long export table degrades");
+    assert_eq!(draft.container.exports.len(), MAX_EXPORTS);
+    assert_eq!(
+        warning_detail(&draft, WarningCode::ExportCountCapReached),
+        Some(format!(
+            "{} exports past the cap of {MAX_EXPORTS} dropped",
+            existing + 1
+        ))
+    );
+    draft.verify().expect("the capped value is canonical");
+
+    // Thunks: same shape, and they keep pointing at live imports.
+    let mut draft = rich_draft();
+    for index in 0..=MAX_THUNKS {
+        draft.code.thunks.push(Thunk {
+            va: 0x10_0000 + index as u64,
+            import: 1,
+            kind: ThunkKind::Iat,
+        });
+    }
+    draft
+        .try_finalize()
+        .expect("an over-long thunk list degrades");
+    assert_eq!(draft.code.thunks.len(), MAX_THUNKS);
+    assert!(warning_detail(&draft, WarningCode::ThunkCountCapReached)
+        .is_some_and(|detail| detail.contains("past the cap")));
+    draft.verify().expect("the capped value is canonical");
+
+    // Warnings cap themselves, marker included — the bound holds counting the
+    // record that announces it.
+    let mut draft = rich_draft();
+    for index in 0..MAX_WARNINGS {
+        draft.warnings.push(Warning::new(
+            WarningCode::NoSymbols,
+            format!("filler {index:06}"),
+        ));
+    }
+    draft
+        .try_finalize()
+        .expect("an over-long warning list degrades");
+    assert_eq!(draft.warnings.len(), MAX_WARNINGS);
+    assert!(warning_detail(&draft, WarningCode::WarningCountCapReached)
+        .is_some_and(|detail| detail.contains("past the cap")));
+    draft.verify().expect("the capped value is canonical");
+}
+
+/// Dropping an import past the cap is the Issue-17 shape again: everything that
+/// referenced it has to go somewhere. A thunk whose import vanished vanishes
+/// with it, an edge to it becomes `Unknown` — and two such edges from one
+/// caller coalesce, exactly as they do behind a merge.
+#[test]
+fn imports_past_the_cap_take_their_references_with_them() {
+    let mut draft = rich_draft();
+    // Fillers sort after the three real imports, so the tail that gets dropped
+    // is the tail of *this* list and the real imports survive.
+    let filler = MAX_IMPORTS - draft.container.imports.len() + 3;
+    for index in 0..filler {
+        draft.container.imports.push(Import {
+            index: 100 + index as u32,
+            library: "zzz.so.1".to_owned(),
+            symbol: format!("sym{index:06}"),
+            call_count: 0,
+        });
+    }
+    let last = 100 + (filler - 1) as u32;
+    let second_last = last - 1;
+    // A thunk into the doomed tail, and two edges from *one* caller into it.
+    draft.code.thunks.push(Thunk {
+        va: 0x1070,
+        import: last,
+        kind: ThunkKind::Iat,
+    });
+    draft.code.call_edges.push(CallEdge {
+        from: 0,
+        to: CallTarget::Import(last),
+        count: 9,
+    });
+    draft.code.call_edges.push(CallEdge {
+        from: 0,
+        to: CallTarget::Import(second_last),
+        count: 5,
+    });
+    draft
+        .try_finalize()
+        .expect("an over-long import table degrades, it does not fail");
+
+    assert_eq!(draft.container.imports.len(), MAX_IMPORTS);
+    assert_eq!(
+        warning_detail(&draft, WarningCode::ImportCountCapReached),
+        Some(format!("3 imports past the cap of {MAX_IMPORTS} dropped"))
+    );
+    // The three real imports are the ones that survived.
+    assert!(draft
+        .container
+        .imports
+        .iter()
+        .any(|import| import.symbol == "puts"));
+
+    // The orphaned thunk is gone, and the warning says why.
+    assert!(!draft.code.thunks.iter().any(|thunk| thunk.va == 0x1070));
+    assert_eq!(
+        warning_detail(&draft, WarningCode::ThunkCountCapReached),
+        Some(format!(
+            "1 thunks dropped: 0 past the cap of {MAX_THUNKS}, 1 whose import was capped"
+        ))
+    );
+
+    // Both edges retargeted to `Unknown` and coalesced into one record — the
+    // trap Issue 17 was about, one collection over.
+    let main_index = draft.code.functions[2].index;
+    let unknown_from_main: Vec<&CallEdge> = draft
+        .code
+        .call_edges
+        .iter()
+        .filter(|edge| edge.from == main_index && edge.to == CallTarget::Unknown)
+        .collect();
+    assert_eq!(
+        unknown_from_main.len(),
+        1,
+        "one `(from, Unknown)` record, not two"
+    );
+    assert_eq!(unknown_from_main[0].count, 14, "9 + 5");
+    draft.verify().expect("the capped value is canonical");
+}
+
 /// §3.3 clamps a segment's file range exactly like a section's.
 #[test]
 fn segment_file_ranges_must_lie_inside_the_file() {
@@ -1212,6 +1364,41 @@ fn section_entropy_must_be_the_window_mean() {
     assert!(matches!(
         draft.try_finalize(),
         Err(FinalizeError::SectionEntropy { found: 1_234, .. })
+    ));
+
+    // A section with no file bytes — `.bss`, which is on essentially every ELF
+    // — carries 0, the value `mean_q` has no answer for. The rule is stated on
+    // the field and in §3.3; this is what enforces it.
+    let bss = Section {
+        index: 9,
+        name: ".bss".to_owned(),
+        kind: SectionKind::Bss,
+        va: 0x4000,
+        vsize: 4_096,
+        file_off: 1_024,
+        file_size: 0,
+        perms: exeviz_core::features::PERM_R | exeviz_core::features::PERM_W,
+        entropy_q: 0,
+        class_tally: [0; 13],
+    };
+    let mut draft = rich_draft();
+    draft.container.sections.push(bss.clone());
+    draft
+        .try_finalize()
+        .expect("a BSS section carries entropy_q 0");
+
+    let mut draft = rich_draft();
+    draft.container.sections.push(Section {
+        entropy_q: 96,
+        ..bss
+    });
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SectionEntropy {
+            found: 96,
+            expected: 0,
+            ..
+        })
     ));
 }
 
@@ -1498,6 +1685,14 @@ fn assert_total_order<T: PartialEq + core::fmt::Debug>(
             }
         }
     }
+}
+
+fn warning_detail(features: &Features, code: WarningCode) -> Option<String> {
+    features
+        .warnings
+        .iter()
+        .find(|warning| warning.code == code)
+        .map(|warning| warning.detail.clone())
 }
 
 fn thunk(va: u64, import: u32, kind: ThunkKind) -> Thunk {

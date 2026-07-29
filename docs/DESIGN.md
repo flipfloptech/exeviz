@@ -212,7 +212,10 @@ pub struct Section {
     pub perms: u8,             // bit 2 = R, bit 1 = W, bit 0 = X
     pub entropy_q: u16,        // bits × 512 (0..=4096): coverage-weighted mean of the
                                // EntropyCurve windows overlapping this section's file range,
-                               // round-half-up in u64 — same rule as §7.3.4; no second entropy pass
+                               // round-half-up in u64 — same rule as §7.3.4; no second entropy
+                               // pass. A section with no file bytes (.bss is SHT_NOBITS, so
+                               // every ELF has one) carries 0, the value the mean has no
+                               // answer for; finalize() checks it.
     pub class_tally: [u64; 13],// bytes per ByteClass (§3.6) within this section's file range
 }
 
@@ -282,6 +285,8 @@ cut at UTF-8 boundaries, head and tail sharing what the markers leave. The diges
 It digests the **whole name**, not the elided middle. Both are equally injective — two names that differ outside the middle already truncate apart — but hashing the whole name is budget-independent, so the same digest identifies the same symbol if the cap ever moves and is reusable as a name identity by `exeviz diff`; and it survives the degenerate case where head and tail meet and the elided middle is empty, which digest-of-middle would map to one value for every such name.
 
 Truncation cannot move identity in the other direction either: it is a pure function of the name, so a rebuild that produces the same symbol produces the same token (§11.6), and function names never feed the fingerprint at all (§5.4). How often it fires at all: across those same 594 objects, ten imported symbols exceed 256 bytes (the longest 475, all in one C++ library) and none collide even without the digest.
+
+**List lengths.** The three container lists mirror tables that scale with the input, so they are capped like everything else (§10 mechanism 10): **65,536 imports**, **65,536 exports**, **65,536 thunks**, and **16,384 warnings**. Selection is each list's own canonical order (§3.9) — keep the first N — and each emits its own `*CountCapReached` warning. `finalize()` applies them, as it applies the name cap, so a hostile import table cannot make the sidecar unbounded even if a producer forgets: dropping an import takes its references with it (a thunk into the dropped tail goes, an edge to it becomes `Unknown`, and edges that collapse onto one `(from, Unknown)` pair coalesce). Producers may of course select more cleverly — by call volume rather than alphabetically — before handing the list over. Real tables sit far below: the largest export table measured across 594 shared objects is ~19,600 symbols.
 
 `Import` records are one per imported symbol: `(library, symbol)` identifies the record. Two records can nonetheless arrive carrying the same pair — a malformed table that lists a symbol twice, or two symbols that the cap made indistinguishable — and `finalize()` **merges** them, emitting `Warning::ImportsMerged`. Merging rather than rejecting is §9.1's rule applied where it belongs: the input is malformed or the tool truncated, and neither is a reason to blame the user's binary for an internal error (§9.6).
 
@@ -444,7 +449,10 @@ pub enum WarningCode {
     EdgeCapReached,            // analysis-side call-edge cap (§4.5.3); distinct from the
                                // render-side chord cap, which is reported via the
                                // `exeviz:chords_capped` PNG tEXt key (§7.2.5)
-    FunctionRangeCapReached, SectionCountCapReached, FingerprintByteOnly,
+    FunctionRangeCapReached, SectionCountCapReached,
+    ImportCountCapReached, ExportCountCapReached,   // §3.3's list caps; the tail is dropped
+    ThunkCountCapReached, WarningCountCapReached,   // in canonical order
+    FingerprintByteOnly,
     RawSalvage,                // container identification skipped: --raw-salvage mode (§4.10)
 }
 ```
@@ -662,7 +670,7 @@ Each decoded instruction in a function (ranges walked in VA order) emits one tok
   - Displacement values that overlap any relocation → literal token `rel`.
   - Otherwise displacement d: exact if |d| ≤ 256, else bucketed by bit width: `d9_16`, `d17_32`, `d33_64`.
 - **Immediates:** exact if |imm| ≤ 256; else bucketed `i9_16` / `i17_32` / `i33_64`. Small immediates carry real semantics (indices, flags, syscall numbers); large ones are usually addresses or sizes that churn.
-- **Call targets:** calls resolving (directly or through a thunk) to an import → verbatim `lib!symbol` (library lowercased, symbol case preserved) in its **canonical** form — the §3.3 name cap applied, i.e. exactly the string the finished sidecar carries, never the raw one. Calls to known local functions → `call>fn`. Unresolvable → `call>?`.
+- **Call targets:** calls resolving (directly or through a thunk) to an import → verbatim `lib!symbol` (library lowercased, symbol case preserved) in its **canonical** form — the §3.3 name cap applied, i.e. exactly the string the finished sidecar carries, never the raw one. Any byte below 0x20 (and 0x7F) in the name is escaped `\xNN` **in the token only**, so §5.3's `'\n'` join stays unambiguous: `.dynstr` permits every byte but NUL, newline included, and an unescaped one would let two different token streams hash alike. Calls to known local functions → `call>fn`. Unresolvable → `call>?`.
 - **Branches:** intra-function conditional/unconditional branches reduce to mnemonic + direction: `jne>` (forward), `jne<` (backward). **Inter-function jumps** (tail calls): `jmp>fn` when the target is a known local function; `j>ext` when it resolves to an import or external.
 
 ### 5.3 Per-function hash
@@ -676,9 +684,12 @@ fingerprint = BLAKE3(
     "exeviz fingerprint v1\0"
   ‖ LE u32 NORMALIZATION_VERSION
   ‖ concat(sorted multiset of norm_hash bytes, fingerprint_member functions only, duplicates kept)
-  ‖ concat(sorted canonical "lib!symbol" import strings, deduplicated, '\n'-separated)
+  ‖ concat over sorted canonical "lib!symbol" import strings, deduplicated, of
+      (LE u32 byte length ‖ UTF-8 bytes)
 )
 ```
+
+The import list is **length-framed, not separator-joined**, because no separator is safe: an ELF `.dynstr` entry is NUL-terminated, so a symbol may legally contain any other byte — `\n` and `!` included — and `{("a","b"), ("c","d")}` and `{("a","b\nc!d")}` would otherwise hash identically. `exeviz-core` produces the exact bytes as `Container::canonical_import_blob`, so PR 8 hashes them rather than re-deriving the encoding.
 
 **The import strings are the canonical ones** — §3.3-capped and deduplicated, the exact list `Features.container.imports` carries after `finalize()` (`Container::canonical_import_strings`), never the container's raw names. This is normative, not an implementation note: the two readings give different fingerprints for the same binary whenever a name exceeds the cap, and `NORMALIZATION_VERSION` covers the difference. Canonical wins for three reasons. The sidecar stays a faithful record of its own identity, so two sidecars with byte-identical `container.imports` always carry the same fingerprint and `exeviz diff` (§8.2) can explain a fingerprint difference from the data it has. Every identity input is bounded by the same caps as everything else. And nothing is lost by it: the §3.3 truncation carries a 64-bit digest of the full name, so capped names discriminate as well as raw ones except where two names collapse — and where they collapse, the sidecar cannot tell them apart either, which is precisely the case identity should not pretend to resolve.
 
@@ -1151,11 +1162,13 @@ Byte-tier fields are input-size-independent after their caps: digram field 256 K
 
 Function and edge lists dominate the worst case, so here is the arithmetic done honestly. Every number below is measured, not estimated: `exeviz-core/tests/sidecar_sizing.rs` builds each shape and asserts its size, so these figures stay true or CI says so.
 
-A minimal `Function` record in compact JSON with declaration-order field names — one range, no symbol name, a 32-char `norm_hash`, an 88-char `opclass_mix_b64`, a 15-entry `len_hist` — measures **468 B**; a `CallEdge` measures **49 B**. At the caps on that shape: 65,536 functions ≈ **29 MiB** plus 262,144 edges ≈ **12 MiB**, giving **~43 MiB**. But the caps permit a much larger record than the minimal one: at the 64-range coalescing cap (§4.4.5) with a name at the 256-byte cap (§3.3), a `Function` measures **1,480 B**, which puts the true pathological ceiling near **~105 MiB**. Both numbers are ceilings only adversarial inputs approach.
+A minimal `Function` record in compact JSON with declaration-order field names — one range, no symbol name, a 32-char `norm_hash`, an 88-char `opclass_mix_b64`, a 15-entry `len_hist` — measures **468 B**; a `CallEdge` measures **49 B**. At the caps on that shape: 65,536 functions ≈ **29 MiB** plus 262,144 edges ≈ **12 MiB**, giving **~43 MiB**. But the caps permit a much larger record than the minimal one: at the 64-range coalescing cap (§4.4.5) with a name at the 256-byte cap (§3.3), a `Function` measures **1,480 B**, which puts the code tier's ceiling near **~105 MiB**.
+
+The container lists carry the rest. They mirror tables that scale with the input, so §3.3 caps them, and at those caps with every name at 256 bytes they measure: imports 566 B × 65,536 ≈ 35 MiB, exports 281 B × 65,536 ≈ 18 MiB, warnings 290 B × 16,384 ≈ 4.5 MiB, thunks 42 B × 65,536 ≈ 2.6 MiB — **~60 MiB** together. Whole-sidecar pathological ceiling, all caps saturated at once: **~166 MiB**. All of these are ceilings only adversarial inputs approach; the point of stating them is that they exist.
 
 **Typical mid-size binaries produce 2.5–7.5 MiB sidecars**: 2,000 functions with 6,000 edges measures 2.5 MiB and 10,000 functions with 30,000 edges measures 7.2 MiB, of which ~1.4 MiB is the input-independent byte tier in both cases (the trigram cloud saturates its cap for any input over ~256 KiB, so the byte tier is effectively a floor rather than a variable).
 
-We accept the pathological ceiling for v1: it is bounded by construction — the function, edge, range and name caps together — reached only by adversarial inputs, and a sidecar exists to be complete, not small. If it matters in practice, the sanctioned mitigation is short serde field names for `Function`/`CallEdge` (roughly halves those terms) behind a `FEATURES_FORMAT_VERSION` bump — deliberately not spent now, because readable field names are worth more than disk in the common case.
+We accept the pathological ceiling for v1: it is bounded by construction — the function, edge, range, import, export, thunk, warning and name caps together, every one of them enforced by `finalize()` — reached only by adversarial inputs, and a sidecar exists to be complete, not small. If it matters in practice, the sanctioned mitigation is short serde field names for `Function`/`CallEdge` (roughly halves those terms) behind a `FEATURES_FORMAT_VERSION` bump — deliberately not spent now, because readable field names are worth more than disk in the common case.
 
 ---
 

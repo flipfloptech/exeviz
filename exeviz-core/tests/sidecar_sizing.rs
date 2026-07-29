@@ -10,18 +10,21 @@
 //! 2. typical mid-size binaries produce 2.5–7.5 MiB sidecars;
 //! 3. the pathological ceiling is ~43 MiB on the minimal-record shape
 //!    (one range, no name);
-//! 4. and ~105 MiB once the 64-range cap (§4.4.5) and the 256-byte name cap
-//!    (§3.3) are counted — still bounded by construction, which is the
-//!    property §12.4 relies on.
+//! 4. ~105 MiB for the code tier once the 64-range cap (§4.4.5) and the
+//!    256-byte name cap (§3.3) are counted, plus ~60 MiB of container lists at
+//!    their §3.3 caps — ~166 MiB all told, still bounded by construction,
+//!    which is the property §12.4 relies on.
 //!
 //! The bands asserted here are deliberately wide: this is a documented-claim
 //! check, not a byte-level golden.
 
 mod support;
 
-use exeviz_core::features::limits::{MAX_CALL_EDGES, MAX_FUNCTIONS};
-use exeviz_core::features::Features;
-use support::{rich_features, sized_features, SizingShape};
+use exeviz_core::features::limits::{
+    MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS, MAX_IMPORTS, MAX_THUNKS, MAX_WARNINGS,
+};
+use exeviz_core::features::{Export, Features, Import, Thunk, ThunkKind, Warning, WarningCode};
+use support::{rich_draft, rich_features, sized_features, SizingShape};
 
 const MIB: usize = 1_024 * 1_024;
 
@@ -161,9 +164,76 @@ fn a_small_binarys_sidecar_is_small() {
     assert!(bytes < 400 * 1_024, "measured {bytes}");
 }
 
+/// §12.4's fourth claim, the one round 4 added: the three container lists
+/// mirror the input's own tables, so they are capped too (§3.3) and the
+/// ceiling counts them. Measured per record on 1,024-record samples and
+/// extrapolated, for the same reason the function ceiling is.
+#[test]
+fn container_lists_are_bounded_by_their_caps() {
+    const SAMPLE: usize = 1_024;
+    let long = "_ZN9framework7library".repeat(32); // over the 256-byte cap
+
+    // Cap-length everywhere: this is the ceiling, so both halves of an import,
+    // every export name and every warning detail sit at the 256-byte cap.
+    let mut draft = rich_draft();
+    for index in 0..SAMPLE {
+        draft.container.imports.push(Import {
+            index: 1_000 + index as u32,
+            library: format!("{long}lib{index}"),
+            symbol: format!("{long}{index}"),
+            call_count: 0,
+        });
+        draft.container.exports.push(Export {
+            name: format!("{long}export{index}"),
+            va: 0x40_0000 + index as u64,
+        });
+        draft.code.thunks.push(Thunk {
+            va: 0x50_0000 + index as u64,
+            import: 1,
+            kind: ThunkKind::Iat,
+        });
+        draft.warnings.push(Warning::new(
+            WarningCode::NoSymbols,
+            format!("{long}filler{index}"),
+        ));
+    }
+    draft.finalize();
+
+    let import_cost = record_cost(&draft, SAMPLE, Part::Imports);
+    let export_cost = record_cost(&draft, SAMPLE, Part::Exports);
+    let thunk_cost = record_cost(&draft, SAMPLE, Part::Thunks);
+    let warning_cost = record_cost(&draft, SAMPLE, Part::Warnings);
+    let container_ceiling = import_cost * MAX_IMPORTS
+        + export_cost * MAX_EXPORTS
+        + thunk_cost * MAX_THUNKS
+        + warning_cost * MAX_WARNINGS;
+    report(&[
+        ("bytes per Import, name at the cap", import_cost),
+        ("bytes per Export", export_cost),
+        ("bytes per Thunk", thunk_cost),
+        ("bytes per Warning", warning_cost),
+        ("container lists at their caps", container_ceiling),
+    ]);
+
+    assert!(
+        (50 * MIB..=70 * MIB).contains(&container_ceiling),
+        "§12.4's ~60 MiB container-tier ceiling; extrapolated {container_ceiling} bytes"
+    );
+    // …and the whole-sidecar figure §12.4 quotes, code tier included.
+    let whole = container_ceiling + 105 * MIB + 3 * MIB / 2;
+    assert!(
+        (150 * MIB..=180 * MIB).contains(&whole),
+        "§12.4's ~166 MiB pathological ceiling; {whole} bytes"
+    );
+}
+
 enum Part {
     Functions,
     Edges,
+    Imports,
+    Exports,
+    Thunks,
+    Warnings,
 }
 
 /// Average serialized bytes per record, measured by difference: serialize the
@@ -177,6 +247,10 @@ fn record_cost(features: &Features, count: usize, part: Part) -> usize {
     match part {
         Part::Functions => without.code.functions.clear(),
         Part::Edges => without.code.call_edges.clear(),
+        Part::Imports => without.container.imports.clear(),
+        Part::Exports => without.container.exports.clear(),
+        Part::Thunks => without.code.thunks.clear(),
+        Part::Warnings => without.warnings.clear(),
     }
     // Emptying `functions` leaves dangling edge references, so serialize
     // rather than finalize — this is a measurement, not a value that ships.

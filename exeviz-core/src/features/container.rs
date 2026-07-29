@@ -64,6 +64,36 @@ impl Container {
         strings
     }
 
+    /// The exact bytes §5.4 hashes for the import half of the fingerprint:
+    /// each canonical `lib!symbol` string, in order, as `LE u32 length ‖ UTF-8
+    /// bytes`.
+    ///
+    /// The framing is length-prefixed rather than separator-joined because no
+    /// separator is safe here. An ELF `.dynstr` entry is a NUL-terminated byte
+    /// string, so a symbol may legally contain **any** other byte — `\n` and
+    /// `!` included — and a `'\n'`-joined list is then not injective:
+    /// `{("a", "b"), ("c", "d")}` and `{("a", "b\nc!d")}` join to the same
+    /// bytes and would hash to the same fingerprint. Length prefixes are
+    /// unambiguous whatever the names contain, and cost four bytes per import
+    /// in a hash nobody stores.
+    ///
+    /// Like [`Container::canonical_import_strings`], this is byte-identical
+    /// before and after `finalize()`.
+    #[must_use]
+    pub fn canonical_import_blob(&self) -> Vec<u8> {
+        let names = self.canonical_import_strings();
+        let mut blob = Vec::with_capacity(names.iter().map(|name| name.len() + 4).sum());
+        for name in names {
+            // Both halves are capped at `SYMBOL_NAME_MAX_BYTES`, so a name is
+            // at most 513 bytes and the length always fits.
+            debug_assert!(name.len() <= 2 * SYMBOL_NAME_MAX_BYTES + 1);
+            let length = u32::try_from(name.len()).unwrap_or(u32::MAX);
+            blob.extend_from_slice(&length.to_le_bytes());
+            blob.extend_from_slice(name.as_bytes());
+        }
+        blob
+    }
+
     /// The empty container that `--raw-salvage` produces (§4.10): no sections,
     /// segments, imports or exports, and the vacuous relocation density.
     #[must_use]
@@ -109,6 +139,12 @@ pub struct Section {
     /// rule as §7.3.4, computed by
     /// [`EntropyCurve::mean_q`](crate::features::EntropyCurve::mean_q). There
     /// is no second entropy pass.
+    ///
+    /// **A section with no file bytes carries `0`.** `mean_q` has no answer
+    /// over an empty range and returns `None`; the schema resolves that to
+    /// zero, and `Features::verify` requires it. This is not an edge case —
+    /// `.bss` is `SHT_NOBITS` on essentially every ELF, so a producer meets it
+    /// on its first real binary.
     pub entropy_q: u16,
     /// Bytes per [`ByteClass`](crate::features::ByteClass) within this
     /// section's file range, indexed by class discriminant (§3.6).
@@ -676,6 +712,20 @@ mod tests {
         };
         let strings = container.canonical_import_strings();
         assert_eq!(strings.len(), 2, "duplicates collapse");
+        // Both halves are capped, not just the symbol: an over-cap *library*
+        // would otherwise reach `finalize()`'s post-condition as a
+        // `NameTooLong` panic, and §5.4 would hash a string the sidecar does
+        // not contain.
+        let long_library = Import {
+            index: 3,
+            library: "z".repeat(600),
+            symbol: "puts".to_owned(),
+            call_count: 0,
+        };
+        let capped = long_library.qualified_name();
+        assert_eq!(capped.len(), SYMBOL_NAME_MAX_BYTES + "!puts".len());
+        assert!(capped.ends_with("!puts"));
+        assert!(!capped.contains(&"z".repeat(600)));
         assert!(strings[0] < strings[1], "sorted bytewise");
         assert!(strings[0].starts_with("libc.so.6!"));
         assert_eq!(
@@ -688,6 +738,55 @@ mod tests {
             "the uncapped name is not hashed"
         );
         assert_eq!(strings[1], "libm.so.6!cos");
+    }
+
+    /// §5.4's hash input has to be injective, and a separator cannot be: any
+    /// byte but NUL is legal in a `.dynstr` symbol name.
+    #[test]
+    fn the_import_blob_is_unambiguous_where_a_separator_would_not_be() {
+        let split = Container {
+            imports: vec![
+                Import {
+                    index: 0,
+                    library: "a".to_owned(),
+                    symbol: "b".to_owned(),
+                    call_count: 0,
+                },
+                Import {
+                    index: 1,
+                    library: "c".to_owned(),
+                    symbol: "d".to_owned(),
+                    call_count: 0,
+                },
+            ],
+            ..Container::empty()
+        };
+        let joined = Container {
+            imports: vec![Import {
+                index: 0,
+                library: "a".to_owned(),
+                symbol: "b\nc!d".to_owned(),
+                call_count: 0,
+            }],
+            ..Container::empty()
+        };
+        // The '\n'-joined forms are equal …
+        assert_eq!(
+            split.canonical_import_strings().join("\n"),
+            joined.canonical_import_strings().join("\n")
+        );
+        // … and the framed ones are not.
+        assert_ne!(
+            split.canonical_import_blob(),
+            joined.canonical_import_blob()
+        );
+
+        // The framing is exactly `LE u32 length ‖ bytes`, in canonical order.
+        assert_eq!(
+            split.canonical_import_blob(),
+            b"\x03\x00\x00\x00a!b\x03\x00\x00\x00c!d".to_vec()
+        );
+        assert!(Container::empty().canonical_import_blob().is_empty());
     }
 
     #[test]

@@ -1,5 +1,9 @@
 [workspace]
-members = ["exeviz-core", "exeviz-render", "exeviz-cli"]
+# `fixtures/generator` synthesizes the committed test corpus (§11.1). It is a
+# workspace member so `cargo fmt`, clippy and the MSRV job cover it, and so
+# `cargo test --workspace` runs its "committed fixtures are byte-identical to a
+# fresh generation" check. It depends on nothing.
+members = ["exeviz-core", "exeviz-render", "exeviz-cli", "fixtures/generator"]
 resolver = "2"
 
 [workspace.package]

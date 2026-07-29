@@ -1,0 +1,18 @@
+[package]
+name = "exeviz-fixtures"
+description = "Deterministic synthesizer for the exeviz test corpus (docs/DESIGN.md §11.1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "exeviz-gen-fixtures"
+path = "src/main.rs"
+
+# No dependencies on purpose. The corpus must be reproducible from this tree
+# alone — no assembler, no linker, no mingw, no network — and the generator
+# must not share a parser with the code under test (docs/DESIGN.md §11.1).
+
+[lints]
+workspace = true

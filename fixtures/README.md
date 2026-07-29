@@ -1,0 +1,58 @@
+# exeviz fixture corpus
+
+Every file under `elf/`, `pe/` and `malformed/` is **generated**, never
+hand-edited and never copied from a system. The generator is
+[`generator/`](generator) (`exeviz-fixtures`), a workspace member with no
+dependencies: no assembler, no linker, no mingw, no network, no host
+toolchain. That is what makes the corpus reproducible on every CI triple and
+license-clean (`docs/DESIGN.md` §11.1).
+
+## Regenerating
+
+```sh
+cargo run -p exeviz-fixtures --bin exeviz-gen-fixtures
+```
+
+Writes the whole corpus into this directory. Pass a path to write elsewhere.
+`cargo test -p exeviz-fixtures` fails if the committed files differ from a
+fresh generation, or if a file exists here that the generator does not
+produce — so a forgotten regeneration cannot reach review.
+
+Nothing here is executable. The code sections hold plausible instruction
+bytes, not working programs; exeviz never runs its input (§1.5).
+
+## Well-formed
+
+| File | Shape |
+|---|---|
+| `elf/elf64-x86_64-dyn.elf` | ELF64 LSB executable: interpreter, 10 program headers (incl. `PT_TLS`, `PT_GNU_RELRO`, `PT_GNU_STACK`), versioned imports from two libraries, exports, `.rela.dyn` + `.rela.plt`, `.symtab` and `.dynsym` |
+| `elf/elf64-x86_64-so.elf` | ELF64 shared object: `DT_SONAME`, three exports, and a `SHT_RELR` section (the packed relative relocations modern glibc systems ship) |
+| `elf/elf64-x86_64-static-stripped.elf` | ELF64 static executable with no dynamic tables and no symbol tables — the `NoSymbols` path |
+| `elf/elf32-i386-dyn.elf` | ELF32 LSB executable using `SHT_REL` (no addends), the 32-bit symbol and relocation layouts |
+| `elf/elf64-aarch64-dyn.elf` | ELF64 AArch64 — Tier 2 is unsupported for this ISA (§9.2), container parsing is not |
+| `elf/elf64be-ppc64-exec.elf` | ELF64 **MSB** PowerPC64: the big-endian reader path |
+| `pe/pe64-x86_64.exe` | PE32+ console executable: imports by name and by ordinal from two DLLs, three exports (one a forwarder), `.reloc` with `DIR64` fixups, a debug section |
+| `pe/pe32-i386.dll` | PE32 DLL: the 32-bit optional header, 4-byte IAT slots, `HIGHLOW` fixups |
+
+## Malformed (the §4.1 degrade paths)
+
+| File | The lie it tells | Expected behavior |
+|---|---|---|
+| `malformed/empty.bin` | — | `ContainerError::Empty`, exit 3 |
+| `malformed/not-a-container.bin` | 4 KiB of deterministic pseudo-random bytes | `ContainerError::Unrecognized`, exit 3 (`--raw-salvage` is the opt-in, §4.10) |
+| `malformed/elf64-header-truncated.elf` | 24 bytes of a valid ELF | `ContainerError::HeaderMalformed`, exit 3 |
+| `malformed/elf64-truncated-shdr.elf` | file ends inside the section header table | `MalformedSectionTable` + `TruncatedFile`; segments survive |
+| `malformed/elf64-section-past-eof.elf` | a section starting past EOF, one crossing it, a segment claiming 4× the file | `SectionClamped` per entry + `TruncatedFile` |
+| `malformed/elf64-overlapping-sections.elf` | two sections claiming the same bytes | `OverlappingSections`; both claims kept (§4.1) |
+| `malformed/elf64-huge-sizes.elf` | `sh_size`/`p_memsz` at `u64::MAX` | clamped to 1 GiB, `MalformedSectionTable` |
+| `malformed/elf64-zero-vsize.elf` | zero-length sections and a zero-length load | legal, no warning, nothing downstream breaks |
+| `malformed/elf64-truncated-imports.elf` | `.dynsym` linked to a nonexistent string table, `.dynstr` truncated | `MalformedImports`, empty imports/exports, everything else intact |
+| `malformed/elf32-absurd-shnum.elf` | 4,200 section headers | truncated to 4,096 in table order, `SectionCountCapReached` |
+| `malformed/pe64-section-past-eof.exe` | `PointerToRawData` past EOF, `SizeOfRawData` crossing it | `SectionClamped` + `TruncatedFile`; imports degrade with the section holding them |
+| `malformed/pe64-huge-sizes.exe` | `VirtualSize` `0xffffffff`, an RVA whose end overflows `u32` | clamped to 1 GiB, no overflow |
+| `malformed/pe64-overlapping-sections.exe` | two sections sharing file bytes | `OverlappingSections` |
+| `malformed/pe64-bad-datadirs.exe` | import/export/reloc directories pointing outside every section | empty tables + `MalformedImports`/`MalformedRelocs`; sections intact |
+| `malformed/pe64-truncated.exe` | file ends inside the section table | `MalformedSectionTable` + `TruncatedFile`; format, image base and entry still identified |
+
+Fuzzing (PR 14) adds to this set: a crash becomes a fixture here, and the
+generator grows a function that reproduces it.

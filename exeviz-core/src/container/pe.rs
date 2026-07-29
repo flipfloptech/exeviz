@@ -1,0 +1,715 @@
+//! PE backend (§4.1).
+//!
+//! Like the ELF side this uses `object`'s low-level reader — `ImageNtHeaders`,
+//! `SectionTable`, `DataDirectories` — so that a broken import directory costs
+//! the imports and nothing else.
+//!
+//! Two PE-specific conventions, both recorded here because they shape every
+//! address in the output:
+//!
+//! * **Addresses are absolute.** PE tables store RVAs; everything this module
+//!   emits is `image_base + rva` (saturating), so ELF and PE feed the same
+//!   VA-space consumers without a per-format special case.
+//! * **Segments are sections.** PE has no program header table, so each
+//!   section also becomes a `Load` segment whose `raw_kind` is the section's
+//!   `Characteristics` word — exactly what §3.3 specifies for the field.
+
+use object::pe;
+use object::read::pe::{
+    optional_header_magic, DataDirectories, DelayLoadImportTable, ImageNtHeaders,
+    ImageOptionalHeader, ImageThunkData, ImportTable, SectionTable,
+};
+use object::{LittleEndian as LE, StringTable};
+
+use super::{
+    cap_count, clamp_file_range, clamp_vsize, decode_name, detect_overlaps, fold_library,
+    ContainerArch, ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint,
+    ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection, ParsedSegment,
+    SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W, PERM_X, RELOC_CAP,
+    SECTION_COUNT_CAP,
+};
+
+/// Parse a PE image, dispatching on the optional header magic.
+///
+/// `MZ` is a weaker claim than `\x7fELF`: DOS, NE, LE and LX executables all
+/// start with it, and this host has 50 of them (Wine's 16-bit `.fon` fonts).
+/// So the `PE\0\0` signature is checked first, and its absence is
+/// [`ContainerError::Unrecognized`] — "not a PE" — rather than a malformed
+/// header. Once the signature is there, the file is a PE and any later
+/// failure is a header defect.
+pub(super) fn parse(data: &[u8]) -> Result<ContainerParse, ContainerError> {
+    if !has_nt_signature(data) {
+        return Err(ContainerError::Unrecognized);
+    }
+    let magic = optional_header_magic(data).map_err(header_error)?;
+    match magic {
+        pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC => {
+            parse_pe::<pe::ImageNtHeaders64>(data, ContainerFormat::Pe32Plus)
+        }
+        pe::IMAGE_NT_OPTIONAL_HDR32_MAGIC => {
+            parse_pe::<pe::ImageNtHeaders32>(data, ContainerFormat::Pe32)
+        }
+        other => Err(ContainerError::HeaderMalformed {
+            format: FormatHint::Pe,
+            reason: format!("unsupported optional header magic {other:#06x}"),
+        }),
+    }
+}
+
+fn header_error(e: object::read::Error) -> ContainerError {
+    ContainerError::HeaderMalformed {
+        format: FormatHint::Pe,
+        reason: e.to_string(),
+    }
+}
+
+/// Does `e_lfanew` point at `PE\0\0`?
+fn has_nt_signature(data: &[u8]) -> bool {
+    let Ok(dos) = pe::ImageDosHeader::parse(data) else {
+        return false;
+    };
+    let offset = dos.nt_headers_offset() as usize;
+    let Some(end) = offset.checked_add(4) else {
+        return false;
+    };
+    data.get(offset..end) == Some(b"PE\0\0".as_slice())
+}
+
+fn parse_pe<Pe: ImageNtHeaders>(
+    data: &[u8],
+    format: ContainerFormat,
+) -> Result<ContainerParse, ContainerError> {
+    let dos = pe::ImageDosHeader::parse(data).map_err(header_error)?;
+    let mut offset = u64::from(dos.nt_headers_offset());
+    let (nt, dirs) = Pe::parse(data, &mut offset).map_err(header_error)?;
+    let file_len = data.len() as u64;
+    let mut warnings = Warnings::default();
+
+    let optional = nt.optional_header();
+    let image_base = optional.image_base();
+    let entry_rva = optional.address_of_entry_point();
+    // A zero entry RVA means "no entry point" (common for DLLs and resource
+    // images); reporting the image base as the entry would be a lie.
+    let entry_va = if entry_rva == 0 {
+        0
+    } else {
+        image_base.saturating_add(u64::from(entry_rva))
+    };
+
+    let sections = match nt.sections(data, offset) {
+        Ok(s) => s,
+        Err(e) => {
+            warnings.push(
+                ParseWarningCode::MalformedSectionTable,
+                format!("section table unreadable: {e}"),
+            );
+            warnings.truncated("section table extends past end of file");
+            SectionTable::default()
+        }
+    };
+    let strings = nt.symbols(data).map(|s| s.strings()).unwrap_or_default();
+
+    let header_ranges = header_ranges(optional.size_of_headers(), offset, &sections, file_len);
+    let (parsed_sections, segments) = parse_sections(
+        &sections,
+        strings,
+        image_base,
+        file_len,
+        &dirs,
+        &mut warnings,
+    );
+    detect_overlaps(&parsed_sections, &mut warnings);
+
+    let imports = parse_imports::<Pe>(data, &dirs, &sections, image_base, &mut warnings);
+    let exports = parse_exports(data, &dirs, &sections, image_base, &mut warnings);
+    let relocs = parse_relocations(data, &dirs, &sections, image_base, &mut warnings);
+
+    // A PE image carries no symbol table of its own (debug symbols live in an
+    // external PDB), so the export table is the only symbolic seed there is.
+    let coff_symbols = nt.file_header().number_of_symbols.get(LE) > 0;
+    let has_symbols = coff_symbols || !exports.is_empty();
+    if !has_symbols {
+        warnings.push(
+            ParseWarningCode::NoSymbols,
+            "no COFF symbols and no exports",
+        );
+    }
+
+    Ok(ContainerParse {
+        format,
+        arch: machine_arch(nt.file_header().machine.get(LE)),
+        // Every PE variant exeviz reads is little-endian; the format has no
+        // big-endian encoding in practice.
+        little_endian: true,
+        entry_va,
+        image_base,
+        sections: parsed_sections,
+        segments,
+        imports,
+        exports,
+        relocs,
+        header_ranges,
+        has_symbols,
+        warnings: warnings.into_vec(),
+    })
+}
+
+fn machine_arch(machine: u16) -> ContainerArch {
+    match machine {
+        pe::IMAGE_FILE_MACHINE_I386 => ContainerArch::X86,
+        pe::IMAGE_FILE_MACHINE_AMD64 => ContainerArch::X86_64,
+        pe::IMAGE_FILE_MACHINE_ARM64 | pe::IMAGE_FILE_MACHINE_ARM64EC => {
+            ContainerArch::Other("Aarch64".to_owned())
+        }
+        pe::IMAGE_FILE_MACHINE_ARMNT | pe::IMAGE_FILE_MACHINE_ARM => {
+            ContainerArch::Other("Arm".to_owned())
+        }
+        pe::IMAGE_FILE_MACHINE_RISCV32 => ContainerArch::Other("Riscv32".to_owned()),
+        pe::IMAGE_FILE_MACHINE_RISCV64 => ContainerArch::Other("Riscv64".to_owned()),
+        other => ContainerArch::Other(format!("PeMachine{other:#06x}")),
+    }
+}
+
+/// The DOS header, NT headers and section table (§4.6 class 0).
+///
+/// `SizeOfHeaders` is the loader's answer, but it is also a field a hostile
+/// file can zero, so the range is widened to at least the end of the section
+/// table that was actually read.
+fn header_ranges(
+    size_of_headers: u32,
+    section_table_offset: u64,
+    sections: &SectionTable<'_>,
+    file_len: u64,
+) -> Vec<FileRange> {
+    let table_end = section_table_offset.saturating_add((sections.len() as u64).saturating_mul(40));
+    let declared = u64::from(size_of_headers).max(table_end);
+    let c = clamp_file_range(0, declared, file_len);
+    if c.range.is_empty() {
+        Vec::new()
+    } else {
+        vec![c.range]
+    }
+}
+
+fn parse_sections(
+    sections: &SectionTable<'_>,
+    strings: StringTable<'_>,
+    image_base: u64,
+    file_len: u64,
+    dirs: &DataDirectories<'_>,
+    warnings: &mut Warnings,
+) -> (Vec<ParsedSection>, Vec<ParsedSegment>) {
+    let keep = cap_count(sections.len(), SECTION_COUNT_CAP, "sections", warnings);
+    let mut parsed = Vec::with_capacity(keep);
+    let mut segments = Vec::with_capacity(keep);
+
+    for (index, sec) in sections.iter().take(keep).enumerate() {
+        let name = match sec.name(strings) {
+            Ok(n) => decode_name(n),
+            Err(_) => decode_name(&sec.name),
+        };
+        let characteristics = sec.characteristics.get(LE);
+        let rva = sec.virtual_address.get(LE);
+        let raw_ptr = sec.pointer_to_raw_data.get(LE);
+        let raw_size = sec.size_of_raw_data.get(LE);
+        let virtual_size = sec.virtual_size.get(LE);
+
+        // `PointerToRawData == 0` means the section has no file bytes; some
+        // linkers leave `SizeOfRawData` non-zero anyway, and following it
+        // would attribute the file header to a `.bss`.
+        let file = if raw_ptr == 0 {
+            FileRange::default()
+        } else {
+            let c = clamp_file_range(u64::from(raw_ptr), u64::from(raw_size), file_len);
+            if c.clamped {
+                warnings.push(
+                    ParseWarningCode::SectionClamped,
+                    format!(
+                        "section {index} {name:?} file range [{raw_ptr:#x},+{raw_size:#x}) \
+                         clamped to [{:#x},+{:#x})",
+                        c.range.start, c.range.len
+                    ),
+                );
+                warnings.truncated(format!(
+                    "section {index} {name:?} file range extends past end of file"
+                ));
+            }
+            c.range
+        };
+
+        // A zero `VirtualSize` means "same as the raw size" to the loader.
+        let declared_vsize = if virtual_size == 0 {
+            u64::from(raw_size)
+        } else {
+            u64::from(virtual_size)
+        };
+        let (vsize, vclamped) = clamp_vsize(declared_vsize);
+        if vclamped {
+            warnings.vsize_clamped(format!(
+                "section {index} {name:?} virtual size {declared_vsize:#x} clamped to {vsize:#x}"
+            ));
+        }
+
+        let va = image_base.saturating_add(u64::from(rva));
+        let perms = pe_perms(characteristics);
+        let role = section_role(
+            &name,
+            characteristics,
+            rva,
+            virtual_size.max(raw_size),
+            dirs,
+        );
+
+        segments.push(ParsedSegment {
+            role: SegmentRole::Load,
+            raw_kind: characteristics,
+            va,
+            vsize,
+            file,
+            perms,
+        });
+        parsed.push(ParsedSection {
+            name,
+            role,
+            va,
+            vsize,
+            file,
+            perms,
+            raw_type: 0,
+            raw_flags: u64::from(characteristics),
+        });
+    }
+    (parsed, segments)
+}
+
+fn pe_perms(characteristics: u32) -> u8 {
+    let mut perms = 0;
+    if characteristics & pe::IMAGE_SCN_MEM_READ != 0 {
+        perms |= PERM_R;
+    }
+    if characteristics & pe::IMAGE_SCN_MEM_WRITE != 0 {
+        perms |= PERM_W;
+    }
+    if characteristics & pe::IMAGE_SCN_MEM_EXECUTE != 0 {
+        perms |= PERM_X;
+    }
+    perms
+}
+
+/// Classify a PE section.
+///
+/// Conventional names win over data-directory containment, and the reason is
+/// proportion rather than pedantry: mingw puts a 60-byte import directory
+/// inside a 200 KiB `.rdata`, and calling that whole section an import table
+/// would be a lie the picture would repeat. Directory containment is the
+/// fallback for sections whose name says nothing — which is exactly the
+/// packer/obfuscator case it is there for.
+fn section_role(
+    name: &str,
+    characteristics: u32,
+    rva: u32,
+    size: u32,
+    dirs: &DataDirectories<'_>,
+) -> SectionRole {
+    if characteristics & (pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE) != 0 {
+        return SectionRole::Code;
+    }
+    match name {
+        ".idata" => return SectionRole::ImportTable,
+        ".edata" => return SectionRole::ExportTable,
+        ".reloc" => return SectionRole::Relocations,
+        ".rsrc" => return SectionRole::Resources,
+        ".rdata" | ".pdata" | ".xdata" | ".eh_frame" | ".buildid" => return SectionRole::Rodata,
+        ".data" | ".tls" => return SectionRole::Data,
+        ".bss" => return SectionRole::Bss,
+        ".gnu_debuglink" | ".stab" | ".stabstr" => return SectionRole::DebugInfo,
+        _ => {}
+    }
+    if name.starts_with(".debug") || name.starts_with('/') {
+        // `/N` names are long names in the COFF string table; MSVC uses them
+        // for `.debug$S`-style sections in objects, and linkers keep them for
+        // debug data in images.
+        return SectionRole::DebugInfo;
+    }
+    let contains = |index: usize| -> bool {
+        dirs.get(index).is_some_and(|d| {
+            let dir_rva = d.virtual_address.get(LE);
+            let dir_size = d.size.get(LE);
+            dir_size != 0
+                && dir_rva >= rva
+                && u64::from(dir_rva) < u64::from(rva).saturating_add(u64::from(size))
+        })
+    };
+    if contains(pe::IMAGE_DIRECTORY_ENTRY_IMPORT) || contains(pe::IMAGE_DIRECTORY_ENTRY_IAT) {
+        return SectionRole::ImportTable;
+    }
+    if contains(pe::IMAGE_DIRECTORY_ENTRY_EXPORT) {
+        return SectionRole::ExportTable;
+    }
+    if contains(pe::IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+        return SectionRole::Relocations;
+    }
+    if contains(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE) {
+        return SectionRole::Resources;
+    }
+    if characteristics & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0
+        && characteristics & pe::IMAGE_SCN_CNT_INITIALIZED_DATA == 0
+    {
+        return SectionRole::Bss;
+    }
+    if characteristics & pe::IMAGE_SCN_MEM_WRITE != 0 {
+        return SectionRole::Data;
+    }
+    if characteristics & pe::IMAGE_SCN_CNT_INITIALIZED_DATA != 0 {
+        return SectionRole::Rodata;
+    }
+    SectionRole::Other
+}
+
+fn parse_imports<Pe: ImageNtHeaders>(
+    data: &[u8],
+    dirs: &DataDirectories<'_>,
+    sections: &SectionTable<'_>,
+    image_base: u64,
+    warnings: &mut Warnings,
+) -> Vec<ParsedImport> {
+    let mut out = Vec::new();
+    let mut capped = false;
+
+    match dirs.import_table(data, sections) {
+        Ok(Some(table)) => {
+            collect_imports::<Pe>(&table, image_base, &mut out, &mut capped, warnings);
+        }
+        Ok(None) => {}
+        Err(e) => warnings.push(
+            ParseWarningCode::MalformedImports,
+            format!("import directory unreadable: {e}"),
+        ),
+    }
+
+    // Delay-load imports are imports: a program that calls `printf` through a
+    // delay-load stub still depends on `msvcrt`.
+    match dirs.delay_load_import_table(data, sections) {
+        Ok(Some(table)) => {
+            collect_delay_load_imports::<Pe>(&table, image_base, &mut out, &mut capped, warnings);
+        }
+        Ok(None) => {}
+        Err(e) => warnings.push(
+            ParseWarningCode::MalformedImports,
+            format!("delay-load import directory unreadable: {e}"),
+        ),
+    }
+
+    if capped {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!("imports truncated at {IMPORT_CAP}"),
+        );
+    }
+    out
+}
+
+fn collect_imports<Pe: ImageNtHeaders>(
+    table: &ImportTable<'_>,
+    image_base: u64,
+    out: &mut Vec<ParsedImport>,
+    capped: &mut bool,
+    warnings: &mut Warnings,
+) {
+    let mut descriptors = match table.descriptors() {
+        Ok(d) => d,
+        Err(e) => {
+            warnings.push(
+                ParseWarningCode::MalformedImports,
+                format!("import descriptors unreadable: {e}"),
+            );
+            return;
+        }
+    };
+    loop {
+        let descriptor = match descriptors.next() {
+            Ok(Some(d)) => d,
+            Ok(None) => return,
+            Err(e) => {
+                warnings.push(
+                    ParseWarningCode::MalformedImports,
+                    format!("import descriptor unreadable: {e}"),
+                );
+                return;
+            }
+        };
+        let library = match table.name(descriptor.name.get(LE)) {
+            Ok(n) => fold_library(n),
+            Err(_) => String::new(),
+        };
+        // The lookup table holds the names; the address table holds the slots
+        // the loader patches. Both have the same shape, and a bound image has
+        // only the address table left, so fall back to it.
+        let name_rva = descriptor.original_first_thunk.get(LE);
+        let iat_rva = descriptor.first_thunk.get(LE);
+        let thunk_rva = if name_rva == 0 { iat_rva } else { name_rva };
+        let thunks = match table.thunks(thunk_rva) {
+            Ok(t) => t,
+            Err(e) => {
+                warnings.push(
+                    ParseWarningCode::MalformedImports,
+                    format!("import thunks for {library:?} unreadable: {e}"),
+                );
+                continue;
+            }
+        };
+        collect_thunks::<Pe>(
+            &library,
+            thunks,
+            iat_rva,
+            image_base,
+            |address| table.hint_name(address).map(|(_, name)| name),
+            out,
+            capped,
+            warnings,
+        );
+    }
+}
+
+fn collect_delay_load_imports<Pe: ImageNtHeaders>(
+    table: &DelayLoadImportTable<'_>,
+    image_base: u64,
+    out: &mut Vec<ParsedImport>,
+    capped: &mut bool,
+    warnings: &mut Warnings,
+) {
+    let mut descriptors = match table.descriptors() {
+        Ok(d) => d,
+        Err(e) => {
+            warnings.push(
+                ParseWarningCode::MalformedImports,
+                format!("delay-load descriptors unreadable: {e}"),
+            );
+            return;
+        }
+    };
+    loop {
+        let descriptor = match descriptors.next() {
+            Ok(Some(d)) => d,
+            Ok(None) => return,
+            Err(e) => {
+                warnings.push(
+                    ParseWarningCode::MalformedImports,
+                    format!("delay-load descriptor unreadable: {e}"),
+                );
+                return;
+            }
+        };
+        let library = match table.name(descriptor.dll_name_rva.get(LE)) {
+            Ok(n) => fold_library(n),
+            Err(_) => String::new(),
+        };
+        let thunks = match table.thunks(descriptor.import_name_table_rva.get(LE)) {
+            Ok(t) => t,
+            Err(e) => {
+                warnings.push(
+                    ParseWarningCode::MalformedImports,
+                    format!("delay-load thunks for {library:?} unreadable: {e}"),
+                );
+                continue;
+            }
+        };
+        collect_thunks::<Pe>(
+            &library,
+            thunks,
+            descriptor.import_address_table_rva.get(LE),
+            image_base,
+            |address| table.hint_name(address).map(|(_, name)| name),
+            out,
+            capped,
+            warnings,
+        );
+    }
+}
+
+/// Walk one DLL's thunk list, recording a name (or `#ordinal`) per slot.
+#[allow(clippy::too_many_arguments)]
+fn collect_thunks<'data, Pe: ImageNtHeaders>(
+    library: &str,
+    mut thunks: object::read::pe::ImportThunkList<'data>,
+    iat_rva: u32,
+    image_base: u64,
+    hint_name: impl Fn(u32) -> object::read::Result<&'data [u8]>,
+    out: &mut Vec<ParsedImport>,
+    capped: &mut bool,
+    warnings: &mut Warnings,
+) {
+    // One IAT slot is one thunk: 4 bytes in PE32, 8 in PE32+.
+    let slot_size = core::mem::size_of::<Pe::ImageThunkData>() as u64;
+    let mut slot = 0u64;
+    loop {
+        let thunk = match thunks.next::<Pe>() {
+            Ok(Some(t)) => t,
+            Ok(None) => return,
+            Err(e) => {
+                warnings.push(
+                    ParseWarningCode::MalformedImports,
+                    format!("import thunk for {library:?} unreadable: {e}"),
+                );
+                return;
+            }
+        };
+        if out.len() >= IMPORT_CAP {
+            *capped = true;
+            return;
+        }
+        let symbol = if thunk.is_ordinal() {
+            format!("#{}", thunk.ordinal())
+        } else {
+            match hint_name(thunk.address()) {
+                Ok(name) => decode_name(name),
+                Err(_) => {
+                    warnings.push(
+                        ParseWarningCode::MalformedImports,
+                        format!("import name for {library:?} unreadable"),
+                    );
+                    slot = slot.saturating_add(1);
+                    continue;
+                }
+            }
+        };
+        let iat_va = if iat_rva == 0 {
+            None
+        } else {
+            Some(
+                image_base
+                    .saturating_add(u64::from(iat_rva))
+                    .saturating_add(slot.saturating_mul(slot_size)),
+            )
+        };
+        out.push(ParsedImport {
+            library: library.to_owned(),
+            symbol,
+            iat_va,
+        });
+        slot = slot.saturating_add(1);
+    }
+}
+
+fn parse_exports(
+    data: &[u8],
+    dirs: &DataDirectories<'_>,
+    sections: &SectionTable<'_>,
+    image_base: u64,
+    warnings: &mut Warnings,
+) -> Vec<ParsedExport> {
+    let table = match dirs.export_table(data, sections) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            // §3.7 has no `MalformedExports`; the export table is import-table
+            // machinery from the schema's point of view.
+            warnings.push(
+                ParseWarningCode::MalformedImports,
+                format!("export directory unreadable: {e}"),
+            );
+            return Vec::new();
+        }
+    };
+    let exports = match table.exports() {
+        Ok(e) => e,
+        Err(e) => {
+            warnings.push(
+                ParseWarningCode::MalformedImports,
+                format!("export table unreadable: {e}"),
+            );
+            return Vec::new();
+        }
+    };
+    if exports.len() > EXPORT_CAP {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!("exports truncated at {EXPORT_CAP}"),
+        );
+    }
+    exports
+        .into_iter()
+        .take(EXPORT_CAP)
+        .map(|e| {
+            let name = match e.name {
+                Some(n) => decode_name(n),
+                None => format!("#{}", e.ordinal),
+            };
+            match e.target {
+                object::read::pe::ExportTarget::Address(rva) => ParsedExport {
+                    name,
+                    va: image_base.saturating_add(u64::from(rva)),
+                    forwarded: false,
+                },
+                // A forwarder resolves in another image, so it has no address
+                // here; §3.3's `Export.va` gets 0 and the flag says why.
+                _ => ParsedExport {
+                    name,
+                    va: 0,
+                    forwarded: true,
+                },
+            }
+        })
+        .collect()
+}
+
+fn parse_relocations(
+    data: &[u8],
+    dirs: &DataDirectories<'_>,
+    sections: &SectionTable<'_>,
+    image_base: u64,
+    warnings: &mut Warnings,
+) -> Vec<ParsedReloc> {
+    let mut blocks = match dirs.relocation_blocks(data, sections) {
+        Ok(Some(b)) => b,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            warnings.push(
+                ParseWarningCode::MalformedRelocs,
+                format!("base relocation directory unreadable: {e}"),
+            );
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    let mut capped = false;
+    loop {
+        match blocks.next() {
+            Ok(Some(block)) => {
+                for reloc in block {
+                    if out.len() >= RELOC_CAP {
+                        capped = true;
+                        break;
+                    }
+                    // `IMAGE_REL_BASED_ABSOLUTE` is block padding, not a
+                    // relocation; counting it would inflate the density map.
+                    if reloc.typ == pe::IMAGE_REL_BASED_ABSOLUTE {
+                        continue;
+                    }
+                    out.push(ParsedReloc {
+                        va: image_base.saturating_add(u64::from(reloc.virtual_address)),
+                        raw_type: u32::from(reloc.typ),
+                    });
+                }
+                if capped {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                warnings.push(
+                    ParseWarningCode::MalformedRelocs,
+                    format!("base relocation block unreadable: {e}"),
+                );
+                break;
+            }
+        }
+    }
+    if capped {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!("relocations truncated at {RELOC_CAP}"),
+        );
+    }
+    out
+}

@@ -1,15 +1,30 @@
 //! Schema caps, quantization scales, and the deterministic size rules
 //! (design §3, §4.1–§4.8, §10 mechanism 10).
 //!
-//! Every unbounded dimension in `Features` has a cap with a documented
-//! total-order selection rule (§10 mechanism 10) — sections, imports, exports,
-//! thunks, functions, function ranges, call edges, warnings, the string
-//! sample, and every name — and the caps live here so that the producer (which
-//! may select more cleverly), `finalize()` (which applies each cap as a safety
-//! net) and [`Features::verify`](crate::features::Features::verify) (which
-//! enforces the resulting bound) cannot drift apart. The quantization constants live here
-//! for the same reason: invariant B2 (§2.2) says every measured quantity is an
-//! integer, and the scale that made it one is part of the schema.
+//! These dimensions are bounded by a **constant** here, each with a documented
+//! total-order selection rule (§10 mechanism 10): sections, imports, exports,
+//! thunks, segments, functions, function ranges, call edges, warnings, the
+//! string sample, and every name. The constants live here so that the producer
+//! (which may select more cleverly), `finalize()` (which applies each cap as a
+//! safety net) and [`Features::verify`](crate::features::Features::verify)
+//! (which enforces the resulting bound) cannot drift apart.
+//!
+//! Two dimensions are bounded by something other than a constant, and saying
+//! so is more useful than a blanket claim:
+//!
+//! * **Segments** are bounded by the container format — ELF `e_phnum` and PE
+//!   `NumberOfSections` are both `u16` — so [`MAX_SEGMENTS`] restates that
+//!   bound rather than imposing one; no real container can reach it, and the
+//!   check exists for sidecars that did not come from one.
+//! * **Class-map runs** are bounded by `file_size` alone: the map is gap-free
+//!   (§3.4), so a pathological input whose byte class alternates every byte
+//!   yields one run per byte at ~6.7 encoded bytes each. No cap can be applied
+//!   without breaking coverage, so this is the one sidecar term that scales
+//!   with the input (§12.4).
+//!
+//! The quantization constants live here for the same reason the caps do:
+//! invariant B2 (§2.2) says every measured quantity is an integer, and the
+//! scale that made it one is part of the schema.
 
 use crate::features::ByteClass;
 
@@ -18,6 +33,12 @@ use crate::features::ByteClass;
 /// Maximum sections carried; the parser truncates to the first 4,096 in table
 /// order *before* the §3.9 sort and emits `SectionCountCapReached` (§4.1).
 pub const MAX_SECTIONS: usize = 4_096;
+
+/// Maximum segments carried (§3.3) — the container format's own bound
+/// restated: ELF `e_phnum` and PE `NumberOfSections` are `u16`, so a real
+/// container tops out at 65,535 and no producer selection rule is needed. The
+/// check is for sidecars that arrived from somewhere else.
+pub const MAX_SEGMENTS: usize = 65_536;
 
 /// Maximum imports carried (§3.3). The container's import table scales with
 /// the input, so without this the sidecar does too — at ~570 bytes per record

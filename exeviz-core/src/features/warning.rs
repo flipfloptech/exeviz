@@ -93,7 +93,7 @@ pub enum WarningCode {
     ExportCountCapReached,
     /// The thunk list hit [`MAX_THUNKS`](crate::features::limits::MAX_THUNKS)
     /// and was truncated in canonical order (§3.5). Thunks whose import was
-    /// dropped by [`ImportCountCapReached`] go with it.
+    /// dropped by [`WarningCode::ImportCountCapReached`] go with it.
     ThunkCountCapReached,
     /// The warning list itself hit
     /// [`MAX_WARNINGS`](crate::features::limits::MAX_WARNINGS) and was

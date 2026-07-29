@@ -31,9 +31,9 @@ use std::collections::BTreeMap;
 use crate::features::codec::{self, CodecError};
 use crate::features::limits::{
     DIGRAM_CELLS, ENTROPY_Q_MAX, FINGERPRINT_HEX_LEN, MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS,
-    MAX_FUNCTION_RANGES, MAX_IMPORTS, MAX_RELOC_BUCKETS, MAX_SECTIONS, MAX_STRING_SAMPLE,
-    MAX_THUNKS, MAX_WARNINGS, NORM_HASH_HEX_LEN, RELOC_BUCKET_MIN_BYTES, STRING_TEXT_MAX_BYTES,
-    SYMBOL_NAME_MAX_BYTES, TEXTURE_SPAN_BYTES,
+    MAX_FUNCTION_RANGES, MAX_IMPORTS, MAX_RELOC_BUCKETS, MAX_SECTIONS, MAX_SEGMENTS,
+    MAX_STRING_SAMPLE, MAX_THUNKS, MAX_WARNINGS, NORM_HASH_HEX_LEN, RELOC_BUCKET_MIN_BYTES,
+    STRING_TEXT_MAX_BYTES, SYMBOL_NAME_MAX_BYTES, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
     truncate_middle, CallEdge, CallTarget, EntropyCurve, Export, Features, Function, Import,
@@ -696,6 +696,11 @@ impl Features {
             MAX_STRING_SAMPLE,
         )?;
         cap(
+            "container.segments",
+            self.container.segments.len(),
+            MAX_SEGMENTS,
+        )?;
+        cap(
             "container.imports",
             self.container.imports.len(),
             MAX_IMPORTS,
@@ -1229,12 +1234,6 @@ fn cap_name(name: &mut String) {
     }
 }
 
-/// Collapse imports that share a `(library, symbol)` into one record, and
-/// assign post-merge indices.
-///
-/// Returns the provisional → final map — which is many-to-one across a merge,
-/// so a `Thunk` or `CallEdge` naming either provisional index lands on the
-/// survivor — and how many records were merged away.
 /// What [`merge_imports`] did to the import list.
 #[derive(Debug)]
 struct ImportMerge {
@@ -1247,6 +1246,14 @@ struct ImportMerge {
     dropped: usize,
 }
 
+/// Collapse imports that share a `(library, symbol)` into one record, drop
+/// everything past [`MAX_IMPORTS`], and assign post-merge indices.
+///
+/// The returned map is many-to-one across a merge — a `Thunk` or `CallEdge`
+/// naming either provisional index lands on the survivor — and maps a dropped
+/// import to `None`, which is how the caller knows to drop its thunks and
+/// retarget its edges to `CallTarget::Unknown`. The two counts are what
+/// `finalize()` warns about (§3.3).
 fn merge_imports(imports: &mut Vec<Import>) -> Result<ImportMerge, FinalizeError> {
     let mut map: BTreeMap<u32, Option<u32>> = BTreeMap::new();
     let mut kept: Vec<Import> = Vec::with_capacity(imports.len());

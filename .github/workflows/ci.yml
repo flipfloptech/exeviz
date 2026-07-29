@@ -68,6 +68,15 @@ jobs:
       # while ordinary code passes (§10, mechanisms 2, 3, 11).
       - name: lint wall fires
         run: ./scripts/lint-wall.sh
+      # The schema's contract with PRs 2–17 is largely written in doc comments,
+      # and a stale intra-doc link is how that contract rots quietly: rustdoc
+      # reports one as a plain warning, which nothing here upgraded until a
+      # reviewer caught one by hand. `-D warnings` makes rustdoc's own lints —
+      # broken links, invalid HTML, unescaped brackets — fail the job.
+      - name: rustdoc (warnings are errors)
+        run: cargo doc --locked --no-deps --workspace
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   boundary:
     name: boundary invariants (B1, palette features)

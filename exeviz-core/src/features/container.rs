@@ -13,7 +13,9 @@ use core::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
 use crate::features::codec::{self, CodecError};
-use crate::features::limits::{MAX_RELOC_BUCKETS, RELOC_BUCKET_MIN_BYTES, SYMBOL_NAME_MAX_BYTES};
+use crate::features::limits::{
+    MAX_IMPORTS, MAX_RELOC_BUCKETS, RELOC_BUCKET_MIN_BYTES, SYMBOL_NAME_MAX_BYTES,
+};
 use crate::features::truncate_middle;
 
 /// `Section::perms` / `Segment::perms` bit 2 — readable (§3.3).
@@ -54,42 +56,88 @@ impl Container {
     /// would not explain the difference. Calling this instead makes the two
     /// agree by construction: names are capped exactly as
     /// [`Import::qualified_name`] caps them, records that the cap made
-    /// indistinguishable collapse, and the result is byte-identical before and
-    /// after `finalize()`.
+    /// indistinguishable collapse, records past `MAX_IMPORTS` are dropped
+    /// exactly as `finalize()` drops them, and the result is byte-identical
+    /// before and after `finalize()`.
+    ///
+    /// The `lib!symbol` join is the *display* form — §5.2's tokens, §7.2.7's
+    /// labels, §8.2's diff — and is knowingly lossy for a name containing `!`.
+    /// [`Container::canonical_import_blob`] is what identity hashes, and it
+    /// frames the two halves separately so it inherits no such ambiguity.
     #[must_use]
     pub fn canonical_import_strings(&self) -> Vec<String> {
-        let mut strings: Vec<String> = self.imports.iter().map(Import::qualified_name).collect();
-        strings.sort_unstable();
-        strings.dedup();
-        strings
+        self.canonical_import_pairs()
+            .into_iter()
+            .map(|(library, symbol)| format!("{library}!{symbol}"))
+            .collect()
     }
 
-    /// The exact bytes §5.4 hashes for the import half of the fingerprint:
-    /// each canonical `lib!symbol` string, in order, as `LE u32 length ‖ UTF-8
-    /// bytes`.
+    /// The canonical `(library, symbol)` pairs behind
+    /// [`Container::canonical_import_strings`] and
+    /// [`Container::canonical_import_blob`], as the finished sidecar carries
+    /// them.
+    ///
+    /// This mirrors `finalize()`'s import pipeline step for step — cap the
+    /// names (§3.3), sort by `Import::canonical_cmp`, collapse records the cap
+    /// made indistinguishable, then drop everything past `MAX_IMPORTS` — which
+    /// is what makes the result the same before and after. Restating half of
+    /// that pipeline is exactly how the count cap came to invalidate the
+    /// guarantee once already.
+    #[must_use]
+    pub fn canonical_import_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = self
+            .imports
+            .iter()
+            .map(|import| {
+                (
+                    truncate_middle(&import.library, SYMBOL_NAME_MAX_BYTES).into_owned(),
+                    truncate_middle(&import.symbol, SYMBOL_NAME_MAX_BYTES).into_owned(),
+                )
+            })
+            .collect();
+        // Tuple order over the capped halves *is* `Import::canonical_cmp`
+        // post-cap: (library asc, symbol asc), bytewise.
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs.truncate(MAX_IMPORTS);
+        pairs
+    }
+
+    /// The exact bytes §5.4 hashes for the import half of the fingerprint: for
+    /// each canonical import in order, `LE u32 length ‖ library` followed by
+    /// `LE u32 length ‖ symbol`.
     ///
     /// The framing is length-prefixed rather than separator-joined because no
     /// separator is safe here. An ELF `.dynstr` entry is a NUL-terminated byte
     /// string, so a symbol may legally contain **any** other byte — `\n` and
     /// `!` included — and a `'\n'`-joined list is then not injective:
     /// `{("a", "b"), ("c", "d")}` and `{("a", "b\nc!d")}` join to the same
-    /// bytes and would hash to the same fingerprint. Length prefixes are
-    /// unambiguous whatever the names contain, and cost four bytes per import
+    /// bytes and would hash to the same fingerprint. The two halves are framed
+    /// separately for the same reason one level down: `lib!symbol` cannot tell
+    /// `("a!b", "c")` from `("a", "b!c")`, and the fingerprint should not
+    /// inherit an ambiguity the display form accepts. Eight bytes per import,
     /// in a hash nobody stores.
     ///
     /// Like [`Container::canonical_import_strings`], this is byte-identical
-    /// before and after `finalize()`.
+    /// before and after `finalize()`, cap included.
     #[must_use]
     pub fn canonical_import_blob(&self) -> Vec<u8> {
-        let names = self.canonical_import_strings();
-        let mut blob = Vec::with_capacity(names.iter().map(|name| name.len() + 4).sum());
-        for name in names {
-            // Both halves are capped at `SYMBOL_NAME_MAX_BYTES`, so a name is
-            // at most 513 bytes and the length always fits.
-            debug_assert!(name.len() <= 2 * SYMBOL_NAME_MAX_BYTES + 1);
-            let length = u32::try_from(name.len()).unwrap_or(u32::MAX);
-            blob.extend_from_slice(&length.to_le_bytes());
-            blob.extend_from_slice(name.as_bytes());
+        let pairs = self.canonical_import_pairs();
+        let mut blob = Vec::with_capacity(
+            pairs
+                .iter()
+                .map(|(library, symbol)| library.len() + symbol.len() + 8)
+                .sum(),
+        );
+        for (library, symbol) in pairs {
+            for half in [library, symbol] {
+                // Both halves are capped at `SYMBOL_NAME_MAX_BYTES`, so the
+                // length always fits.
+                debug_assert!(half.len() <= SYMBOL_NAME_MAX_BYTES);
+                let length = u32::try_from(half.len()).unwrap_or(u32::MAX);
+                blob.extend_from_slice(&length.to_le_bytes());
+                blob.extend_from_slice(half.as_bytes());
+            }
         }
         blob
     }
@@ -781,12 +829,41 @@ mod tests {
             joined.canonical_import_blob()
         );
 
-        // The framing is exactly `LE u32 length ‖ bytes`, in canonical order.
+        // The framing is exactly `LE u32 length ‖ library ‖ LE u32 length ‖
+        // symbol`, in canonical order.
         assert_eq!(
             split.canonical_import_blob(),
-            b"\x03\x00\x00\x00a!b\x03\x00\x00\x00c!d".to_vec()
+            b"\x01\x00\x00\x00a\x01\x00\x00\x00b\x01\x00\x00\x00c\x01\x00\x00\x00d".to_vec()
         );
         assert!(Container::empty().canonical_import_blob().is_empty());
+
+        // Framing the halves separately also settles the `!` ambiguity one
+        // level down, which the `lib!symbol` display form cannot: these two
+        // are one import each, with the same joined string and different
+        // blobs.
+        let left = Container {
+            imports: vec![Import {
+                index: 0,
+                library: "a!b".to_owned(),
+                symbol: "c".to_owned(),
+                call_count: 0,
+            }],
+            ..Container::empty()
+        };
+        let right = Container {
+            imports: vec![Import {
+                index: 0,
+                library: "a".to_owned(),
+                symbol: "b!c".to_owned(),
+                call_count: 0,
+            }],
+            ..Container::empty()
+        };
+        assert_eq!(
+            left.canonical_import_strings(),
+            right.canonical_import_strings()
+        );
+        assert_ne!(left.canonical_import_blob(), right.canonical_import_blob());
     }
 
     #[test]

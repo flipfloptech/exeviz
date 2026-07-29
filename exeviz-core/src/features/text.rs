@@ -109,6 +109,39 @@ fn char_boundary_at_or_below(text: &str, at: usize) -> usize {
     boundary
 }
 
+/// Escape a name for quoting into a fingerprint token (§5.2).
+///
+/// `\` becomes `\\`, and every byte below 0x20 plus 0x7F becomes `\xNN` in
+/// lower-case hex. Everything else passes through, so an ordinary mangled
+/// symbol is returned untouched and unallocated.
+///
+/// **The escape of the escape is what makes this injective**, and injectivity
+/// is the whole point: §5.3 joins tokens with `'\n'`, and `.dynstr` permits
+/// every byte but NUL inside a symbol name, so an unescaped newline would let
+/// two different token streams hash alike. Escaping the newline alone does not
+/// fix it — then the literal four characters `\x0a` and a real newline both
+/// produce `\x0a`, and the collision comes back one layer down. This looks
+/// like §4.7's `\xNN` escaping of `StringRef::text` and is not the same rule:
+/// that one is for display, where a collision costs nothing.
+#[must_use]
+pub fn escape_name_for_token(name: &str) -> Cow<'_, str> {
+    let needs_escape = |byte: u8| byte < 0x20 || byte == 0x7f || byte == b'\\';
+    if !name.bytes().any(needs_escape) {
+        return Cow::Borrowed(name);
+    }
+    let mut out = String::with_capacity(name.len() + 8);
+    for character in name.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            control if (control as u32) < 0x20 || control == '\u{7f}' => {
+                out.push_str(&format!("\\x{:02x}", control as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +228,54 @@ mod tests {
         // A name of multi-byte characters that fits is still untouched.
         let tiny = "🭇🭇";
         assert_eq!(truncate_middle(tiny, 32), tiny);
+    }
+
+    /// §5.2's escape has to be injective or §5.3's `'\n'` join is not, and the
+    /// only way to get there is to escape the escape.
+    #[test]
+    fn token_escaping_is_injective() {
+        // The two names that collide when `\\` is left alone.
+        assert_eq!(escape_name_for_token("b\nc"), "b\\x0ac");
+        assert_eq!(escape_name_for_token("b\\x0ac"), "b\\\\x0ac");
+        assert_ne!(
+            escape_name_for_token("b\nc"),
+            escape_name_for_token("b\\x0ac")
+        );
+
+        // Ordinary names are untouched, and unallocated.
+        let plain = "_ZN4core3fmt9Formatter3pad17h0123456789abcdefE";
+        assert!(matches!(escape_name_for_token(plain), Cow::Borrowed(_)));
+        assert_eq!(escape_name_for_token("\u{7f}"), "\\x7f");
+        assert_eq!(escape_name_for_token("a\tb"), "a\\x09b");
+        // No escaped token can contain a raw newline, which is what §5.3's
+        // join needs.
+        assert!(!escape_name_for_token("a\nb\nc").contains('\n'));
+
+        // Exhaustive sweep over the alphabet that makes collisions possible:
+        // every name of length 1..=6 over {a, \, x, 0, \n, 1}.
+        let alphabet = ['a', '\\', 'x', '0', '\n', '1'];
+        let mut names: Vec<String> = alphabet.iter().map(|c| c.to_string()).collect();
+        let mut frontier = names.clone();
+        for _ in 1..6 {
+            let mut next = Vec::with_capacity(frontier.len() * alphabet.len());
+            for name in &frontier {
+                for character in alphabet {
+                    next.push(format!("{name}{character}"));
+                }
+            }
+            names.extend(next.iter().cloned());
+            frontier = next;
+        }
+        assert_eq!(names.len(), 55_986, "6 + 6² + … + 6⁶");
+        let tokens: std::collections::BTreeSet<String> = names
+            .iter()
+            .map(|name| escape_name_for_token(name).into_owned())
+            .collect();
+        assert_eq!(
+            tokens.len(),
+            names.len(),
+            "escaping must be injective; without escaping `\\` this is 55,865"
+        );
     }
 
     #[test]

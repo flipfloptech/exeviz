@@ -7,8 +7,8 @@ mod support;
 use core::cmp::Ordering;
 
 use exeviz_core::features::limits::{
-    MAX_EXPORTS, MAX_FUNCTION_RANGES, MAX_IMPORTS, MAX_STRING_SAMPLE, MAX_THUNKS, MAX_WARNINGS,
-    SYMBOL_NAME_MAX_BYTES,
+    MAX_EXPORTS, MAX_FUNCTION_RANGES, MAX_IMPORTS, MAX_SEGMENTS, MAX_STRING_SAMPLE, MAX_THUNKS,
+    MAX_WARNINGS, SYMBOL_NAME_MAX_BYTES,
 };
 use exeviz_core::features::truncate_middle;
 use exeviz_core::features::{
@@ -926,12 +926,18 @@ fn canonical_import_strings_do_not_depend_on_the_pipeline_stage() {
 
     // What the fingerprint stage would hash, before anything is canonicalized.
     let before = draft.container.canonical_import_strings();
+    let blob_before = draft.container.canonical_import_blob();
     draft.try_finalize().expect("the duplicate merges");
     let after = draft.container.canonical_import_strings();
 
     assert_eq!(
         before, after,
         "identity input must not move across finalize()"
+    );
+    assert_eq!(
+        draft.container.canonical_import_blob(),
+        blob_before,
+        "the hashed bytes must not move across finalize() either"
     );
     // And it really is the list the sidecar carries: same strings, same order.
     let stored: Vec<String> = draft
@@ -948,6 +954,35 @@ fn canonical_import_strings_do_not_depend_on_the_pipeline_stage() {
         after.iter().all(|name| !name.contains(&long)),
         "identity hashes capped names, never raw ones"
     );
+
+    // The count cap is part of the same pipeline, and the helper has to know
+    // it: an import list past `MAX_IMPORTS` is truncated by `finalize()`, so a
+    // cap-unaware helper would hash a list the sidecar does not carry — with
+    // no error, and no way to tell after the fact.
+    let mut draft = rich_draft();
+    for index in 0..=MAX_IMPORTS {
+        draft.container.imports.push(Import {
+            index: 1_000 + index as u32,
+            library: "zzz.so.1".to_owned(),
+            symbol: format!("sym{index:06}"),
+            call_count: 0,
+        });
+    }
+    let before = draft.container.canonical_import_strings();
+    let blob_before = draft.container.canonical_import_blob();
+    assert_eq!(
+        before.len(),
+        MAX_IMPORTS,
+        "the helper applies the cap itself"
+    );
+    draft.try_finalize().expect("the over-cap list degrades");
+    assert_eq!(draft.container.imports.len(), MAX_IMPORTS);
+    assert_eq!(
+        before,
+        draft.container.canonical_import_strings(),
+        "identity input must not move across the count cap either"
+    );
+    assert_eq!(blob_before, draft.container.canonical_import_blob());
 }
 
 /// §10 mechanism 10 promises every unbounded dimension a cap, and the three
@@ -1012,6 +1047,76 @@ fn container_collections_are_capped_in_canonical_order() {
     assert!(warning_detail(&draft, WarningCode::WarningCountCapReached)
         .is_some_and(|detail| detail.contains("past the cap")));
     draft.verify().expect("the capped value is canonical");
+}
+
+/// `finalize()` guarantees the four list caps, which makes `verify()`'s checks
+/// unreachable from anything the other tests build — but `verify()` is public
+/// so that a sidecar which arrived from somewhere else can be checked before it
+/// is trusted (§8.2's `render --features`), and a hostile ten-million-import
+/// sidecar is exactly what it is for.
+#[test]
+fn verify_rejects_a_sidecar_whose_lists_exceed_their_caps() {
+    let template = rich_features();
+
+    let mut features = template.clone();
+    let import = features.container.imports[0].clone();
+    features.container.imports.resize(MAX_IMPORTS + 1, import);
+    assert!(matches!(
+        features.verify(),
+        Err(FinalizeError::CapExceeded {
+            collection: "container.imports",
+            ..
+        })
+    ));
+
+    let mut features = template.clone();
+    let export = features.container.exports[0].clone();
+    features.container.exports.resize(MAX_EXPORTS + 1, export);
+    assert!(matches!(
+        features.verify(),
+        Err(FinalizeError::CapExceeded {
+            collection: "container.exports",
+            ..
+        })
+    ));
+
+    let mut features = template.clone();
+    let existing = features.code.thunks[0];
+    features.code.thunks.resize(MAX_THUNKS + 1, existing);
+    assert!(matches!(
+        features.verify(),
+        Err(FinalizeError::CapExceeded {
+            collection: "code.thunks",
+            ..
+        })
+    ));
+
+    // Segments are bounded by the format (`e_phnum` is `u16`), so this one has
+    // no producer path at all — only a hand-edited sidecar can reach it.
+    let mut features = template.clone();
+    let segment = features.container.segments[0].clone();
+    features
+        .container
+        .segments
+        .resize(MAX_SEGMENTS + 1, segment);
+    assert!(matches!(
+        features.verify(),
+        Err(FinalizeError::CapExceeded {
+            collection: "container.segments",
+            ..
+        })
+    ));
+
+    let mut features = template;
+    let warning = features.warnings[0].clone();
+    features.warnings.resize(MAX_WARNINGS + 1, warning);
+    assert!(matches!(
+        features.verify(),
+        Err(FinalizeError::CapExceeded {
+            collection: "warnings",
+            ..
+        })
+    ));
 }
 
 /// Dropping an import past the cap is the Issue-17 shape again: everything that

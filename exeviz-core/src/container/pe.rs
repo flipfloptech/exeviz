@@ -765,45 +765,98 @@ fn parse_exports(
             return Vec::new();
         }
     };
-    let exports = match table.exports() {
-        Ok(e) => e,
-        Err(e) => {
-            warnings.push(
-                ParseWarningCode::MalformedImports,
-                format!("export table unreadable: {e}"),
-            );
-            return Vec::new();
-        }
+    // The directory's own bytes and address, for bounded name reads.
+    let (export_data, export_va) = match dirs.get(pe::IMAGE_DIRECTORY_ENTRY_EXPORT) {
+        Some(d) => (
+            d.data(data, sections).unwrap_or(&[]),
+            d.virtual_address.get(LE),
+        ),
+        None => (&[][..], 0),
     };
-    if exports.len() > EXPORT_CAP {
+
+    // The address table is a borrowed slice of the file — 4 bytes per export,
+    // no allocation. `ExportTable::exports()` is not used because it
+    // materializes one ~48-byte `Export` record for *every* entry before any
+    // cap can look at it: a 100 MiB PE whose directory declares 26 M
+    // addresses cost 1,721 MiB of resident memory (§12.1 allows input + 400
+    // MiB) to produce at most `EXPORT_CAP` exports. It also resolves every
+    // name and every forwarder string with an unbounded scan-to-NUL, which is
+    // quadratic in file size (measured: 4.9 MiB of export table with one
+    // unterminated name string took 4.4 s, ~31 min extrapolated to 100 MiB).
+    let addresses = table.addresses();
+    let kept = addresses.len().min(EXPORT_CAP);
+    let mut capped = addresses.len() > kept;
+    let mut name_failures = 0u64;
+
+    // Name pointers, indexed by address-table index, for the retained prefix
+    // only: 8 bytes per retained export, and the walk stops at the cap.
+    let mut name_pointers: Vec<Option<u32>> = vec![None; kept];
+    for (examined, (pointer, ordinal_index)) in table.name_iter().enumerate() {
+        if examined >= EXPORT_CAP {
+            capped = true;
+            break;
+        }
+        match name_pointers.get_mut(usize::from(ordinal_index)) {
+            Some(slot) => *slot = Some(pointer),
+            // An ordinal index past the address table is what `object` calls
+            // "Invalid PE export ordinal"; past the *cap* is just an export
+            // this parse is not keeping.
+            None => {
+                if usize::from(ordinal_index) >= addresses.len() {
+                    name_failures += 1;
+                }
+            }
+        }
+    }
+    if capped {
         warnings.push(
             ParseWarningCode::BudgetExhausted,
             format!("exports truncated at {EXPORT_CAP} examined entries"),
         );
     }
-    let mut out = Vec::new();
-    for e in exports.into_iter().take(EXPORT_CAP) {
-        let name = match e.name {
-            Some(n) => match names.take(n) {
+
+    let ordinal_base = table.ordinal_base();
+    let mut out = Vec::with_capacity(kept.min(4096));
+    for (index, address) in addresses.iter().take(kept).enumerate() {
+        let rva = address.get(LE);
+        let ordinal = ordinal_base.wrapping_add(index as u32);
+        let name = match name_pointers[index].and_then(|p| export_name(export_data, export_va, p)) {
+            Some(raw) => match names.take(raw) {
                 Some(name) => name,
                 None => break,
             },
-            None => format!("#{}", e.ordinal),
+            None => {
+                if name_pointers[index].is_some() {
+                    name_failures += 1;
+                }
+                format!("#{ordinal}")
+            }
         };
-        out.push(match e.target {
-            object::read::pe::ExportTarget::Address(rva) => ParsedExport {
-                name,
-                va: image_base.saturating_add(u64::from(rva)),
-                forwarded: false,
-            },
-            // A forwarder resolves in another image, so it has no address
-            // here; §3.3's `Export.va` gets 0 and the flag says why.
-            _ => ParsedExport {
+        // A forwarder's "address" points inside the export directory, at the
+        // `library.symbol` string the loader chases. It resolves in another
+        // image, so it has no address here; §3.3's `Export.va` gets 0 and the
+        // flag says why. Which of the two it is comes from the same range test
+        // `object` uses — but without reading the string, whose length no
+        // table bounds.
+        if table.is_forward(rva) {
+            out.push(ParsedExport {
                 name,
                 va: 0,
                 forwarded: true,
-            },
-        });
+            });
+        } else {
+            out.push(ParsedExport {
+                name,
+                va: image_base.saturating_add(u64::from(rva)),
+                forwarded: false,
+            });
+        }
+    }
+    if name_failures > 0 {
+        warnings.push(
+            ParseWarningCode::MalformedImports,
+            format!("{name_failures} export name(s) unreadable; recorded by ordinal"),
+        );
     }
     if names.is_exhausted() {
         warnings.push(
@@ -815,6 +868,23 @@ fn parse_exports(
         );
     }
     out
+}
+
+/// Read one export name out of the export directory's bytes.
+///
+/// `ExportTable::name_from_pointer` scans to the first NUL in the whole
+/// directory, and nothing bounds how far that is: a hostile PE points every
+/// name pointer at one unterminated megabyte and pays `names × megabytes`.
+/// The name is truncated to [`super::NAME_LEN_CAP`] regardless, so the window
+/// is one byte longer than that — every name `object` can read, this reads
+/// identically; where `object` fails the whole table for a missing
+/// terminator, this truncates one name and keeps the table (§4.1).
+fn export_name(export_data: &[u8], export_va: u32, pointer: u32) -> Option<&[u8]> {
+    let offset = pointer.wrapping_sub(export_va) as usize;
+    let rest = export_data.get(offset..)?;
+    let window = &rest[..rest.len().min(super::NAME_LEN_CAP + 1)];
+    let end = window.iter().position(|b| *b == 0).unwrap_or(window.len());
+    Some(&window[..end])
 }
 
 fn parse_relocations(

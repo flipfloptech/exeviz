@@ -20,31 +20,44 @@ pub(crate) fn fixture(relative: &str) -> Vec<u8> {
 }
 
 /// Every committed fixture, as `(relative path, bytes)`, in sorted order.
+///
+/// The tree is walked recursively rather than by a fixed list of
+/// subdirectories, so a fixture added in a new directory is swept by the
+/// hostile tests without anyone remembering to widen a list. The generator
+/// crate (source, plus whatever `target/` it has been built into) and the
+/// README are skipped by name.
 pub(crate) fn all_fixtures() -> Vec<(String, Vec<u8>)> {
     let root = fixtures_dir();
     let mut out = Vec::new();
-    for dir in ["elf", "pe", "malformed"] {
-        let full = root.join(dir);
-        let mut names: Vec<String> = std::fs::read_dir(&full)
-            .unwrap_or_else(|e| panic!("listing {}: {e}", full.display()))
-            .map(|e| {
-                e.expect("directory entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        names.sort();
-        for name in names {
-            let rel = format!("{dir}/{name}");
-            let bytes = fixture(&rel);
-            out.push((rel, bytes));
-        }
-    }
+    collect(&root, &root, &mut out);
     assert!(
         out.len() >= 20,
         "the committed corpus looks too small: {}",
         out.len()
     );
     out
+}
+
+fn collect(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("listing {}: {e}", dir.display()))
+        .map(|e| e.expect("directory entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let rel = path
+            .strip_prefix(root)
+            .expect("under the fixtures root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "generator" || rel == "README.md" {
+            continue;
+        }
+        if path.is_dir() {
+            collect(&path, root, out);
+        } else {
+            let bytes = fixture(&rel);
+            out.push((rel, bytes));
+        }
+    }
 }

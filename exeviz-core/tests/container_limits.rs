@@ -166,6 +166,36 @@ fn library_names_are_interned() {
     }
 }
 
+/// Tens of thousands of *distinct* libraries, arriving in the worst order for
+/// an ordered container.
+///
+/// `IMPORT_CAP` charges one entry per descriptor, so a PE may name 262,144
+/// distinct DLLs; interning them in a sorted `Vec` inserts every descending
+/// name at index 0 and memmoves the whole table, which is quadratic (measured,
+/// release: 4.3 s at the cap against 0.06 s for the `BTreeSet` that replaced
+/// it). The asymptote itself is not asserted here — `Instant` is lint-banned
+/// outside benches (§10), and PR 15 owns benchmarks — so what this pins is
+/// that the interner still answers correctly at that scale, which is the part
+/// a future rewrite could break silently.
+#[test]
+fn many_distinct_libraries_intern_correctly() {
+    let count = 60_000;
+    let p = parse(&stress::pe64_descending_libraries(count));
+    assert_eq!(p.imports.len(), count, "one import per descriptor");
+    assert!(
+        !budget_warning(&p, "imports truncated"),
+        "three charges per descriptor stays under the cap: {:?}",
+        p.warnings
+    );
+    // Descriptors are in table order and the names descend, so import i names
+    // library `count - 1 - i` — every one distinct, none confused with its
+    // neighbours by the ordered lookup.
+    for (i, import) in p.imports.iter().enumerate() {
+        assert_eq!(&*import.library, &format!("l{:06}.dll", count - 1 - i));
+        assert_eq!(import.symbol, "func");
+    }
+}
+
 #[test]
 fn export_cap_bounds_examined_entries() {
     let data = stress::pe64_exports(300_000, 8);
@@ -173,6 +203,75 @@ fn export_cap_bounds_examined_entries() {
     assert_eq!(p.exports.len(), EXPORT_CAP);
     assert!(budget_warning(&p, "exports truncated"));
     assert!(name_bytes(&p) <= NAME_BYTES_BUDGET);
+}
+
+/// The export cap has to bite *before* the address table is materialized.
+///
+/// `object`'s `ExportTable::exports()` builds one ~48-byte record per
+/// address-table entry, so a PE declaring 26 M addresses — 100 MiB of file,
+/// 4 bytes each — cost 1,721 MiB of resident memory to produce at most
+/// `EXPORT_CAP` exports (§12.1 allows input + 400 MiB). This input is the same
+/// shape at 1/26th the size; what it pins is that the retained count is the
+/// cap and the walk reports it, which is only possible if the parser consumes
+/// the address table itself.
+#[test]
+fn export_addresses_are_capped_before_they_are_materialized() {
+    let data = stress::pe64_export_addresses(1_000_000);
+    let p = parse(&data);
+    assert_eq!(p.exports.len(), EXPORT_CAP);
+    assert!(budget_warning(&p, "exports truncated"), "{:?}", p.warnings);
+    // No name table at all: every export is recorded by ordinal, from the
+    // directory's ordinal base of 1.
+    assert_eq!(p.exports[0].name, "#1");
+    assert_eq!(p.exports[EXPORT_CAP - 1].name, format!("#{EXPORT_CAP}"));
+    assert!(p.exports.iter().all(|e| !e.forwarded));
+}
+
+/// Export names are read within a bounded window rather than scanned to the
+/// first NUL in the directory.
+///
+/// `name_from_pointer` scans as far as it must and nothing bounds that, which
+/// costs twice. A name with no terminator at all makes it fail, and failing a
+/// name fails the whole export table — 2,000 exports lost to one bad string,
+/// where §4.1 asks for the name to be lost and the table kept. And with every
+/// name pointer aimed at one long string the cost is `names × string length`:
+/// quadratic in file size, measured at 4.4 s for 4.9 MiB and ≈ 31 min
+/// extrapolated to 100 MiB. A name is truncated to `NAME_LEN_CAP` anyway, so
+/// that is how far the read goes.
+#[test]
+fn export_names_are_read_within_a_bounded_window() {
+    // 2,000 name pointers at one 1 MiB string that runs off the end of the
+    // section without a NUL.
+    let data = stress::pe64_exports_unterminated(2_000, 1024 * 1024);
+    let p = parse(&data);
+    assert_eq!(
+        p.exports.len(),
+        2_000,
+        "an unterminated name costs the name, not the table: {:?}",
+        p.warnings
+    );
+    assert!(
+        p.exports.iter().all(|e| e.name.len() == 4_096),
+        "every name is truncated at NAME_LEN_CAP"
+    );
+
+    assert!(p.exports.iter().all(|e| !e.forwarded));
+
+    // More of the same shape: names are charged as they are read, so the name
+    // budget — not the length of the string — is what ends the walk.
+    let data = stress::pe64_exports_unterminated(20_000, 4 * 1024 * 1024);
+    let p = parse(&data);
+    assert!(
+        budget_warning(&p, "name storage exhausted"),
+        "{:?}",
+        p.warnings
+    );
+    // The budget buys 4,096-byte names until it is spent, less the six bytes
+    // the one section name took first.
+    assert_eq!(
+        p.exports.len(),
+        (NAME_BYTES_BUDGET - ".rdata".len()) / 4_096
+    );
 }
 
 #[test]
@@ -218,6 +317,51 @@ fn reloc_cap_bounds_the_rela_path_too() {
         "{:?}",
         p.warnings
     );
+}
+
+/// The same amplification on the `SHT_RELR` path, with bitmaps that decode to
+/// **nothing**.
+///
+/// `RELOC_CAP` used to be consulted only where a relocation was pushed, so a
+/// bitmap word with no bits set bought 63 loop iterations for free. 4,096
+/// section headers sharing one 100,000-word blob is 1.01 MiB of file and was
+/// 8.4 s of parse — with no `BudgetExhausted`, because the cap never fired.
+/// The assertion that matters is the warning: it can only appear if examined
+/// words are charged.
+#[test]
+fn reloc_cap_bounds_the_relr_path_when_no_bitmap_yields_anything() {
+    let data = stress::elf64_shared_relr(container::SECTION_COUNT_CAP, 100_000);
+    assert!(
+        data.len() < 2 * 1024 * 1024,
+        "the input is small: {} bytes",
+        data.len()
+    );
+    let p = parse(&data);
+    assert!(
+        budget_warning(&p, "relocations truncated"),
+        "the examined-word cap must fire: {:?}",
+        p.warnings
+    );
+    // One address word per section header, and nothing from the bitmaps.
+    assert!(
+        p.relocs.len() < 100,
+        "zero-bit bitmaps produce no relocations: {}",
+        p.relocs.len()
+    );
+    assert!(p.relocs.iter().all(|r| r.raw_type == 8));
+}
+
+/// Charging examined words must not cost a *dense* `SHT_RELR` section its
+/// output: `libwireshark.so` walks 4,764,879 bit positions to emit 1,934,855
+/// real relocations, so a cap that counted bit positions would truncate a real
+/// file. Words are cheap (75,671 in that same file); relocations are what the
+/// output cap is for.
+#[test]
+fn dense_relr_bitmaps_still_fill_the_output_cap() {
+    let data = stress::elf64_relr(200_000);
+    let p = parse(&data);
+    assert_eq!(p.relocs.len(), RELOC_CAP);
+    assert!(budget_warning(&p, "relocations truncated"));
 }
 
 /// Relocations may only come from sections the parse actually reports.

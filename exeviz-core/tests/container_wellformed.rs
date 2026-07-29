@@ -205,11 +205,16 @@ fn elf64_shared_object_decodes_relr() {
 
 #[test]
 fn unversioned_imports_need_an_unambiguous_dt_needed() {
-    use exeviz_fixtures::stress;
+    use exeviz_fixtures::stress::{self, NeededStress};
 
-    // One needed library and no version table: every unversioned import must
-    // have come from it, and §3.3's "DT_NEEDED match" says to record that.
-    let one = stress::elf64_needed(&["libonly.so.1"], &["alpha", "beta"]);
+    // A program with one needed library and no version table: a non-weak
+    // unversioned import must have come from it, and §3.3's "DT_NEEDED match"
+    // says to record that.
+    let one = stress::elf64_needed(&NeededStress {
+        libs: &["libonly.so.1"],
+        symbols: &[("alpha", false), ("beta", false)],
+        program: true,
+    });
     let p = container::parse(&one).expect("parses");
     assert_eq!(p.needed_libraries, vec!["libonly.so.1"]);
     assert!(
@@ -220,7 +225,11 @@ fn unversioned_imports_need_an_unambiguous_dt_needed() {
 
     // Two candidates: there is nothing to deduce, so the imports stay
     // unattributed rather than being guessed at.
-    let two = stress::elf64_needed(&["liba.so.1", "libb.so.2"], &["alpha", "beta"]);
+    let two = stress::elf64_needed(&NeededStress {
+        libs: &["liba.so.1", "libb.so.2"],
+        symbols: &[("alpha", false), ("beta", false)],
+        program: true,
+    });
     let p = container::parse(&two).expect("parses");
     assert_eq!(p.needed_libraries, vec!["liba.so.1", "libb.so.2"]);
     assert!(
@@ -230,10 +239,63 @@ fn unversioned_imports_need_an_unambiguous_dt_needed() {
     );
 
     // No `DT_NEEDED` at all is the same non-answer.
-    let none = stress::elf64_needed(&[], &["alpha"]);
+    let none = stress::elf64_needed(&NeededStress {
+        libs: &[],
+        symbols: &[("alpha", false)],
+        program: true,
+    });
     let p = container::parse(&none).expect("parses");
     assert!(p.needed_libraries.is_empty());
     assert!(p.imports.iter().all(|i| i.library.is_empty()));
+}
+
+/// The deduction's premise is "this symbol *must* resolve out of one of my
+/// needed libraries". Two classes of import make that false, and the parser
+/// used to state it about them anyway (18.4% of its fallback attributions were
+/// wrong; measured against the libraries on the host).
+#[test]
+fn the_dt_needed_deduction_is_withheld_where_its_premise_fails() {
+    use exeviz_fixtures::stress::{self, NeededStress};
+
+    // (a) A weak undefined symbol is *permitted* to stay unresolved — nothing
+    // has to define `__gmon_start__`, and nothing does. The global symbol
+    // beside it in the same table is still attributed, so this pins the
+    // distinction rather than the feature being off.
+    let weak = stress::elf64_needed(&NeededStress {
+        libs: &["libonly.so.1"],
+        symbols: &[("__gmon_start__", true), ("alpha", false)],
+        program: true,
+    });
+    let p = container::parse(&weak).expect("parses");
+    let attributed: Vec<(&str, &str)> = p
+        .imports
+        .iter()
+        .map(|i| (i.symbol.as_str(), &*i.library))
+        .collect();
+    assert_eq!(
+        attributed,
+        vec![("__gmon_start__", ""), ("alpha", "libonly.so.1")],
+        "a weak undefined symbol carries no claim about the needed list"
+    );
+
+    // (b) A shared object need not resolve its undefined symbols out of its
+    // own `DT_NEEDED`: `dlopen`ed modules resolve against the host process
+    // (a PHP extension's `zend_*` symbols come from the PHP binary, which is
+    // in no `DT_NEEDED`). Same bytes as the attributed case above, minus the
+    // `PT_INTERP` that would make it a program.
+    let module = stress::elf64_needed(&NeededStress {
+        libs: &["libonly.so.1"],
+        symbols: &[("alpha", false), ("beta", false)],
+        program: false,
+    });
+    let p = container::parse(&module).expect("parses");
+    assert_eq!(p.needed_libraries, vec!["libonly.so.1"]);
+    assert!(
+        p.imports.iter().all(|i| i.library.is_empty()),
+        "a non-program cannot deduce its imports' libraries: {:?}",
+        p.imports
+    );
+    assert_eq!(p.imports.len(), 2, "the imports themselves are still there");
 }
 
 #[test]

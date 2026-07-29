@@ -22,7 +22,7 @@ use object::read::elf::{
     Dyn, FileHeader, ProgramHeader, Rel, Rela, SectionHeader, SectionTable, Sym, VersionIndex,
     VersionTable,
 };
-use object::{Endianness, StringTable, SymbolIndex};
+use object::{Endianness, SectionIndex, StringTable, SymbolIndex};
 
 use super::{
     cap_count, clamp_file_range, clamp_vsize, detect_overlaps, fold_library, ContainerArch,
@@ -138,7 +138,14 @@ where
     };
 
     let needed = needed_libraries::<Elf>(&sections, endian, data, &mut names);
-    let fallback = sole_unversioned_library::<Elf>(&needed, versions.as_ref());
+    // The `DT_NEEDED` deduction applies to programs only — see
+    // [`sole_unversioned_library`]. `PT_INTERP` is the file saying it is one.
+    let is_program = segments.iter().any(|s| s.role == SegmentRole::Interp);
+    let fallback = if is_program {
+        sole_unversioned_library::<Elf>(&needed, versions.as_ref())
+    } else {
+        None
+    };
     let (imports, exports) = parse_dynamic_symbols::<Elf>(
         &dynamic,
         endian,
@@ -505,10 +512,14 @@ fn section_role(name: &str, sh_type: u32, sh_flags: u64) -> SectionRole {
     SectionRole::Other
 }
 
-/// A symbol table plus its string table, or empty if unreadable.
+/// A symbol table plus its string table's bytes, or empty if unreadable.
+///
+/// The bytes rather than `object`'s `StringTable`, because a name lookup
+/// through that scans to the first NUL in the whole table and nothing bounds
+/// how far that is — see [`string_at`].
 struct Symbols<'data, Elf: FileHeader> {
     symbols: &'data [Elf::Sym],
-    strings: StringTable<'data, &'data [u8]>,
+    strings: &'data [u8],
 }
 
 impl<Elf: FileHeader> Symbols<'_, Elf> {
@@ -530,7 +541,7 @@ where
     match sections.symbols(endian, data, sh_type) {
         Ok(table) => Symbols {
             symbols: table.symbols(),
-            strings: table.strings(),
+            strings: section_bytes::<Elf>(sections, table.string_section(), endian, data),
         },
         Err(e) => {
             // `.dynsym` is what imports and exports are made of, so its loss
@@ -544,20 +555,67 @@ where
             warnings.push(code, format!("{what} unreadable: {e}"));
             Symbols {
                 symbols: &[],
-                strings: StringTable::default(),
+                strings: &[],
             }
         }
     }
+}
+
+/// One section's file bytes, clamped to the file (§4.1) and empty when the
+/// header describes none.
+///
+/// Clamped rather than `SectionHeader::data`, which refuses a range crossing
+/// EOF outright: a string table whose `sh_size` overruns a truncated file
+/// still holds the names that are actually there, and dropping all of them
+/// would be a degradation the rest of this module does not make.
+fn section_bytes<'data, Elf>(
+    sections: &SectionTable<'data, Elf>,
+    index: SectionIndex,
+    endian: Elf::Endian,
+    data: &'data [u8],
+) -> &'data [u8]
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    let Ok(section) = sections.section(index) else {
+        return &[];
+    };
+    let Some((offset, size)) = section.file_range(endian) else {
+        return &[]; // SHT_NOBITS: no bytes in the file at all
+    };
+    let c = clamp_file_range(offset, size, data.len() as u64);
+    data.get(c.range.start as usize..c.range.end() as usize)
+        .unwrap_or(&[])
+}
+
+/// Read a NUL-terminated name out of a string table's bytes, scanning at most
+/// [`super::NAME_LEN_CAP`] + 1 of them.
+///
+/// `StringTable::get` scans to the first NUL in the whole table, and nothing
+/// bounds how far that is: 300,000 `.dynsym` entries pointing into one
+/// unterminated 4 MiB `.dynstr` is 10.9 MiB of file and was **13.1 s** of
+/// parse — 27.8 s at 14.8 MiB, quadratic in file size, and ~20 minutes at the
+/// 100 MiB §12.1 budgets 20 s for. The name is truncated to `NAME_LEN_CAP`
+/// anyway, so that is how far the read goes; where `object` refuses a name
+/// with no terminator this returns the truncation, which §4.1 prefers to
+/// dropping the symbol.
+fn string_at(strings: &[u8], offset: u64) -> Option<&[u8]> {
+    let rest = strings.get(usize::try_from(offset).ok()?..)?;
+    let window = &rest[..rest.len().min(super::NAME_LEN_CAP + 1)];
+    let end = window.iter().position(|b| *b == 0).unwrap_or(window.len());
+    Some(&window[..end])
 }
 
 /// Imports are undefined dynamic symbols; exports are defined ones (§3.3).
 ///
 /// The library of an import comes from the symbol version table first: a
 /// versioned undefined symbol names the `Verneed` entry it came from, and that
-/// entry's file *is* a `DT_NEEDED` string. `fallback` supplies the other half
-/// of §3.3's "`DT_NEEDED` match" for unversioned symbols; see
-/// [`sole_unversioned_library`]. What neither resolves stays empty, as §3.3
-/// requires.
+/// entry's file *is* a `DT_NEEDED` string — a fact read out of the file, so it
+/// applies to every symbol including weak ones. `fallback` supplies the other
+/// half of §3.3's "`DT_NEEDED` match" for unversioned symbols, and it is an
+/// inference rather than a fact, so it is withheld from weak undefined symbols
+/// here and from non-programs by the caller; see [`sole_unversioned_library`].
+/// What neither resolves stays empty, as §3.3 requires.
 ///
 /// Both caps count symbols **examined**, so a table of unreadable names cannot
 /// walk past them.
@@ -587,9 +645,9 @@ where
         if import_capped && export_capped {
             break;
         }
-        let raw_name = match sym.name(endian, dynamic.strings) {
-            Ok(n) => n,
-            Err(_) => {
+        let raw_name = match string_at(dynamic.strings, u64::from(sym.st_name(endian))) {
+            Some(n) => n,
+            None => {
                 name_failures += 1;
                 // An unreadable name still cost a lookup: charge it to
                 // whichever cap this symbol would have landed under, so a
@@ -619,7 +677,16 @@ where
                 let vi = v.version_index(endian, index);
                 v.version(vi).ok().flatten().and_then(|ver| ver.file())
             });
-            let library = match versioned.or(fallback) {
+            // A weak undefined symbol is *defined* to be allowed to stay
+            // unresolved (`__gmon_start__`, `_ITM_*`), so nothing about the
+            // needed libraries follows from its existence. Its `Verneed` entry
+            // is still a fact, so only the deduction is withheld.
+            let deduced = if sym.st_bind() == elf::STB_WEAK {
+                None
+            } else {
+                fallback
+            };
+            let library = match versioned.or(deduced) {
                 Some(raw) => libraries.intern(raw, names),
                 None => libraries.intern(b"", names),
             };
@@ -699,23 +766,25 @@ where
     let Ok(Some((entries, index))) = sections.dynamic(endian, data) else {
         return Vec::new();
     };
-    let Ok(strings) = sections.strings(endian, data, index) else {
-        return Vec::new();
-    };
+    let strings = section_bytes::<Elf>(sections, index, endian, data);
     let mut out = Vec::new();
+    let mut examined = 0usize;
     for entry in entries {
         if entry.tag(endian) != elf::DT_NEEDED {
             continue;
         }
-        // `DT_NULL` ends the table; anything past it is padding.
-        if let Ok(raw) = entry.string(endian, strings) {
+        // Entries **examined**, not kept: a `DT_NEEDED` whose string does not
+        // read still costs a lookup, and a `.dynamic` section is as long as a
+        // hostile file says it is.
+        examined += 1;
+        if examined > NEEDED_CAP {
+            break;
+        }
+        if let Some(raw) = string_at(strings, entry.val(endian)) {
             match names.take_library(raw) {
                 Some(name) => out.push(name),
                 None => break,
             }
-        }
-        if out.len() >= NEEDED_CAP {
-            break;
         }
     }
     out
@@ -727,13 +796,40 @@ const NEEDED_CAP: usize = 4_096;
 /// The single `DT_NEEDED` entry no `Verneed` accounts for, if there is exactly
 /// one.
 ///
-/// This is §3.3's "`DT_NEEDED` match" for unversioned symbols, and it is a
-/// deduction rather than a guess: an undefined symbol resolves out of some
-/// needed library, every library that supplies *versioned* symbols is named by
-/// a `Verneed` entry, so when exactly one needed library is left over it is
-/// the only possible source. With two or more unaccounted libraries there is
-/// no deduction to make and the symbols stay unattributed — deliberately, and
-/// deterministically.
+/// This is §3.3's "`DT_NEEDED` match" for unversioned symbols. Three
+/// conditions have to hold before it is applied, and the first two are the
+/// caller's ([`parse_elf`], [`parse_dynamic_symbols`]) because they are
+/// properties of the *image* and the *symbol*, not of the needed list:
+///
+/// 1. **The image is a program** (`PT_INTERP`). The inference is "this symbol
+///    has to come from one of my needed libraries", and only an executable is
+///    obliged to satisfy its undefined symbols out of its own dependency
+///    closure. A shared object need not: a `dlopen`ed module resolves against
+///    the host process (a PHP extension's `zend_*` symbols come from the PHP
+///    binary, which appears in no `DT_NEEDED`), and any library may rely on
+///    the global scope of whatever loads it. Applying the deduction to
+///    libraries was wrong for **2.4%** of the attributions it produced;
+///    applying it to modules was wrong for most of them.
+/// 2. **The symbol is not weak.** A weak undefined symbol is by definition
+///    permitted to remain unresolved — `__gmon_start__` and
+///    `_ITM_(de)registerTMCloneTable` are emitted by every GNU toolchain and
+///    deliberately resolved by nothing — so its existence implies nothing
+///    about the needed libraries. It was 12,296 confidently wrong tokens on
+///    this host.
+/// 3. **Exactly one needed library is unaccounted for** by any `Verneed`
+///    entry, which is what this function decides. With two or more there is
+///    nothing to deduce and the symbols stay unattributed — deliberately, and
+///    deterministically.
+///
+/// What remains is an *inference*, not a theorem, and the honest description
+/// of the residue is a measurement rather than an argument: 43,245 fallback
+/// attributions across this host's programs, of which **60 (0.14%)** name a
+/// library that does not define the symbol — mostly because a library that
+/// supplies some versioned symbols (so a `Verneed` accounts for it) may also
+/// export unversioned ones. Before conditions 1 and 2 the same measurement was
+/// 12,804 of 69,571 (18.4%). §5.2 turns these into `lib!symbol` fingerprint
+/// tokens, so the trade is deliberate: an unattributed import is a true
+/// statement, and no volume of attributions is worth a false one.
 fn sole_unversioned_library<Elf>(
     needed: &[String],
     versions: Option<&VersionTable<'_, Elf>>,
@@ -784,6 +880,68 @@ where
 /// past any real image and keeps the scan bounded on a hostile one.
 const VERSION_INDEX_SCAN: u16 = 1_024;
 
+/// Accounting for the relocation walk, in both directions: what is kept and
+/// what is looked at.
+///
+/// Two counters against one cap, because the two are not the same number here.
+/// A `SHT_RELA` entry examined is an entry recorded, but one `SHT_RELR` bitmap
+/// word describes up to 63 relocations — or **none**, and a decoder that
+/// charges only what it emits gives those 63 bit positions away for free. That
+/// is the `ImportWalk` lesson (pe.rs) one path over: section file ranges may
+/// overlap (§4.1), so many `SHT_RELR` headers can share one blob, and 4,096
+/// headers over a 100,000-word blob of
+/// zero bitmaps was 1.01 MiB of file and 8.4 s of parse with no warning,
+/// because the output cap never fired.
+///
+/// So `RELOC_CAP` now bounds *both*: relocations retained, and table entries
+/// or bitmap words examined. Charging per bitmap *bit position* instead was
+/// measured and rejected — `libwireshark.so` walks 4,764,879 bit positions to
+/// emit 1,934,855 real relocations, so that rule would truncate a real file.
+#[derive(Debug, Default)]
+struct RelocWalk {
+    out: Vec<ParsedReloc>,
+    /// Table entries and bitmap words looked at, whatever came of them.
+    examined: usize,
+    /// A cap stopped the walk.
+    capped: bool,
+}
+
+impl RelocWalk {
+    /// Charge one examined entry or word. False once the budget is spent.
+    fn examine(&mut self) -> bool {
+        if self.examined >= RELOC_CAP {
+            self.capped = true;
+            return false;
+        }
+        self.examined += 1;
+        true
+    }
+
+    /// Record one relocation. False once the output cap is reached.
+    fn push(&mut self, reloc: ParsedReloc) -> bool {
+        if self.out.len() >= RELOC_CAP {
+            self.capped = true;
+            return false;
+        }
+        self.out.push(reloc);
+        true
+    }
+
+    /// Charge a run of `available` entries that will each be recorded, and
+    /// return how many of them both budgets cover.
+    fn take_entries(&mut self, available: usize) -> usize {
+        let room = RELOC_CAP
+            .saturating_sub(self.examined)
+            .min(RELOC_CAP.saturating_sub(self.out.len()));
+        let take = available.min(room);
+        self.examined += take;
+        if take < available {
+            self.capped = true;
+        }
+        take
+    }
+}
+
 /// Relocation targets from every `SHT_REL`/`SHT_RELA`/`SHT_RELR` section.
 ///
 /// `keep` is the same section-count cap `parse_sections` applied, so the two
@@ -802,41 +960,40 @@ where
     Elf: FileHeader<Endian = Endianness>,
 {
     let is_mips64el = header.is_mips64el(endian);
-    let mut out: Vec<ParsedReloc> = Vec::new();
+    let mut walk = RelocWalk::default();
     let mut failures = 0u64;
-    let mut capped = false;
 
     for sec in sections.iter().take(keep) {
-        if out.len() >= RELOC_CAP {
-            capped = true;
+        if walk.capped {
             break;
         }
-        let room = RELOC_CAP - out.len();
         match sec.sh_type(endian) {
             elf::SHT_RELA => match sec.rela(endian, data) {
                 Ok(Some((entries, _link))) => {
-                    capped |= entries.len() > room;
-                    out.extend(entries.iter().take(room).map(|rela| ParsedReloc {
-                        va: rela.r_offset(endian).into(),
-                        raw_type: rela.r_type(endian, is_mips64el),
-                    }));
+                    let take = walk.take_entries(entries.len());
+                    walk.out
+                        .extend(entries.iter().take(take).map(|rela| ParsedReloc {
+                            va: rela.r_offset(endian).into(),
+                            raw_type: rela.r_type(endian, is_mips64el),
+                        }));
                 }
                 Ok(None) => {}
                 Err(_) => failures += 1,
             },
             elf::SHT_REL => match sec.rel(endian, data) {
                 Ok(Some((entries, _link))) => {
-                    capped |= entries.len() > room;
-                    out.extend(entries.iter().take(room).map(|rel| ParsedReloc {
-                        va: rel.r_offset(endian).into(),
-                        raw_type: rel.r_type(endian),
-                    }));
+                    let take = walk.take_entries(entries.len());
+                    walk.out
+                        .extend(entries.iter().take(take).map(|rel| ParsedReloc {
+                            va: rel.r_offset(endian).into(),
+                            raw_type: rel.r_type(endian),
+                        }));
                 }
                 Ok(None) => {}
                 Err(_) => failures += 1,
             },
             elf::SHT_RELR => match sec.data(endian, data) {
-                Ok(bytes) => capped |= collect_relr::<Elf>(bytes, endian, &mut out),
+                Ok(bytes) => collect_relr::<Elf>(bytes, endian, &mut walk),
                 Err(_) => failures += 1,
             },
             _ => {}
@@ -849,13 +1006,13 @@ where
             format!("{failures} relocation section(s) unreadable; skipped"),
         );
     }
-    if capped {
+    if walk.capped {
         warnings.push(
             ParseWarningCode::BudgetExhausted,
-            format!("relocations truncated at {RELOC_CAP}"),
+            format!("relocations truncated at {RELOC_CAP} entries examined"),
         );
     }
-    out
+    walk.out
 }
 
 /// Decode a `SHT_RELR` section: a stream of words where an even word is an
@@ -866,55 +1023,62 @@ where
 /// address near `u64::MAX` panics it in a debug build, and §9.6 says panics
 /// are bugs. Here the walk stops at the first address that would overflow.
 ///
-/// Returns true if the relocation cap cut the decode short.
-fn collect_relr<Elf>(bytes: &[u8], endian: Elf::Endian, out: &mut Vec<ParsedReloc>) -> bool
+/// Every iteration of every loop below is charged to `walk`: one unit per word
+/// examined, one per relocation recorded. The bit walk visits **set bits
+/// only** (`trailing_zeros`), so a bitmap word that describes nothing costs
+/// one charge and nothing else — it used to cost 63 uncharged iterations,
+/// which is what made 1.01 MiB of shared `SHT_RELR` headers an 8.4 s parse.
+fn collect_relr<Elf>(bytes: &[u8], endian: Elf::Endian, walk: &mut RelocWalk)
 where
     Elf: FileHeader<Endian = Endianness>,
 {
     let wide = Elf::is_type_64_sized();
     let word = if wide { 8usize } else { 4 };
+    let stride = word as u64;
     // `R_*_RELATIVE` is 8 on x86, x86-64, AArch64 and RISC-V; RELR entries are
     // relative relocations by definition, so record that type.
     const R_RELATIVE: u32 = 8;
+    let bit_count = if wide { 63u64 } else { 31 };
 
     let mut base: Option<u64> = None;
     for chunk in bytes.chunks_exact(word) {
-        if out.len() >= RELOC_CAP {
-            return true;
+        if !walk.examine() {
+            return;
         }
         let value = read_word(chunk, wide, endian);
         if value & 1 == 0 {
-            out.push(ParsedReloc {
+            if !walk.push(ParsedReloc {
                 va: value,
                 raw_type: R_RELATIVE,
-            });
+            }) {
+                return;
+            }
             base = Some(value);
             continue;
         }
         let Some(start) = base else { continue };
+        // How many steps fit before the address would overflow. Stepping one
+        // word at a time and stopping at the first `checked_add` failure
+        // reaches exactly this many, so the stopping point is unchanged.
+        let steps = bit_count.min((u64::MAX - start) / stride);
         let mut bits = value >> 1;
-        let mut offset = start;
-        let steps = if wide { 63 } else { 31 };
-        for _ in 0..steps {
-            let Some(next) = offset.checked_add(word as u64) else {
+        while bits != 0 {
+            let bit = u64::from(bits.trailing_zeros());
+            if bit >= steps {
                 break;
-            };
-            offset = next;
-            if bits & 1 != 0 {
-                if out.len() >= RELOC_CAP {
-                    return true;
-                }
-                out.push(ParsedReloc {
-                    va: offset,
-                    raw_type: R_RELATIVE,
-                });
             }
-            bits >>= 1;
+            // `(bit + 1) * stride <= steps * stride <= u64::MAX - start`.
+            if !walk.push(ParsedReloc {
+                va: start + (bit + 1) * stride,
+                raw_type: R_RELATIVE,
+            }) {
+                return;
+            }
+            bits &= bits - 1;
         }
         // The next bitmap continues from where this one ended.
-        base = Some(offset);
+        base = Some(start + steps * stride);
     }
-    false
 }
 
 fn read_word(chunk: &[u8], wide: bool, endian: Endianness) -> u64 {

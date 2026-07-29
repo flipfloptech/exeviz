@@ -41,9 +41,21 @@
 //! * [`IMPORT_CAP`] and [`EXPORT_CAP`] bound entries **examined**, not entries
 //!   kept. An entry whose name cannot be read still costs the parser a lookup,
 //!   so it still pays.
+//! * [`RELOC_CAP`] bounds both: relocations kept, and table entries or
+//!   `SHT_RELR` bitmap words looked at. One bitmap word can describe 63
+//!   relocations or none, and the ones describing none used to be free.
 //! * [`NAME_BYTES_BUDGET`] bounds the total bytes of names retained by one
 //!   parse, across sections, imports and exports together. Per-name limits
 //!   alone do not bound anything: `IMPORT_CAP × NAME_LEN_CAP` is a gigabyte.
+//! * [`LIBRARY_NAME_CAP`] bounds a library name to 256 bytes, which is what
+//!   keeps the schema mapping cheap as well: §3.3's `Import.library` is an
+//!   owned `String`, so its length is paid once per import downstream, where
+//!   this module's interning cannot help.
+//!
+//! The same discipline applies to work this module hands to `object`: a call
+//! that materializes a table (`ExportTable::exports()`) or scans an unbounded
+//! string (`name_from_pointer`) is not made, because a cap applied to its
+//! result is a cap applied too late.
 //!
 //! Both are reported as [`ParseWarningCode::BudgetExhausted`] (§9.5) and both
 //! are consumed in table order, so which entries survive is deterministic.
@@ -103,8 +115,18 @@ pub const IMPORT_CAP: usize = 262_144;
 /// Maximum export-table entries examined per parse; same reasoning.
 pub const EXPORT_CAP: usize = 262_144;
 
-/// Maximum relocation entries retained. `RelocDensity` (§3.3) only ever needs
-/// a bucketed count, so a truncated tail costs density accuracy, nothing else.
+/// Maximum relocation entries retained **and** table entries examined.
+/// `RelocDensity` (§3.3) only ever needs a bucketed count, so a truncated tail
+/// costs density accuracy, nothing else.
+///
+/// Two counters against one number, because the two differ here: a `SHT_RELR`
+/// bitmap word describes up to 63 relocations, or none, and section file
+/// ranges may overlap (§4.1) so many `SHT_RELR` headers can share one blob.
+/// Charging only what is emitted let 4,096 headers over 100,000 words of empty
+/// bitmaps buy 258 million loop iterations for 1.01 MiB of file — 8.4 s, no
+/// warning. Charging per bitmap *bit* instead would truncate real files
+/// (`libwireshark.so` walks 4,764,879 bit positions to emit 1,934,855
+/// relocations), so words are what the examined counter counts.
 ///
 /// Sized against reality: the largest relocation count in 19,449 containers on
 /// a developer workstation was 1,952,790 (`libwireshark.so`), so the cap is
@@ -124,6 +146,19 @@ pub const RELOC_CAP: usize = 4_194_304;
 /// which matters because a truncated symbol is a wrong symbol — and the
 /// *aggregate* is bounded by [`NAME_BYTES_BUDGET`] rather than by this.
 pub const NAME_LEN_CAP: usize = 4_096;
+
+/// Maximum length in bytes of a **library** name, separately from
+/// [`NAME_LEN_CAP`].
+///
+/// A library name is a file name, not a mangled symbol: the longest one in
+/// 19,449 real containers is 63 bytes (`NAME_LEN_CAP`'s 4,096 exists for
+/// 465-byte C++ manglings, which libraries never are). Bounding it here is
+/// what keeps the schema seam cheap: §3.3's `Import.library` is an owned
+/// `String`, so whatever this module hands over is materialized once *per
+/// import* downstream — at 4,096 bytes that is 1 GiB at [`IMPORT_CAP`], and at
+/// 256 it is 67 MiB, inside §12.1's budget however naive the mapping is
+/// (interning bounds this module's own memory but cannot bound its consumer's).
+pub const LIBRARY_NAME_CAP: usize = 256;
 
 /// Maximum total bytes of names one parse may retain, across section, import,
 /// export and library names together.
@@ -311,19 +346,33 @@ pub struct ParsedSegment {
 /// One imported symbol.
 ///
 /// Schema mapping (§3.3 `Import`): `library` and `symbol` pass through
-/// (`library` needs a `.to_string()`); `call_count` is filled from the call
-/// graph, and `index` by `finalize()`. `iat_va` is dropped by the mapping but
-/// is what PE thunk resolution (§4.4.2 seed kind 4) needs, so it is recorded
-/// here where the tables are already in hand.
+/// (`library` needs a `.to_string()`, which is bounded — see the field);
+/// `call_count` is filled from the call graph, and `index` by `finalize()`.
+/// `iat_va` is dropped by the mapping but is what PE thunk resolution (§4.4.2
+/// seed kind 4) needs, so it is recorded here where the tables are already in
+/// hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedImport {
-    /// Library name, lowercased (§3.3). Empty when unresolvable.
+    /// Library name, lowercased (§3.3) and at most [`LIBRARY_NAME_CAP`] bytes.
+    /// Empty when unresolvable.
     ///
     /// Interned: every import from one DLL or `DT_NEEDED` entry shares one
     /// allocation. Cloning a `String` per import is how a 2.4 MiB file reached
     /// 2 GiB of resident memory (a 4,000-byte DLL name × 262,144 imports), and
     /// libraries repeat by construction — `kernel32.dll` names 932 of
     /// `kernel32.dll`'s imports.
+    ///
+    /// **For the schema mapping:** interning bounds *this* module's memory,
+    /// not its consumer's. §3.3's `Import.library` is an owned `String`, so
+    /// the mapping materializes one string per import no matter what this
+    /// field is — `Arc<str>` only makes the clone cheap here, and a hostile
+    /// file with 262,143 imports of one 4,000-byte DLL name cost 1,050 MiB on
+    /// the far side of a `.to_string()` while this module held 30 MiB.
+    /// [`LIBRARY_NAME_CAP`] is why that trap is closed rather than documented:
+    /// the value is ≤ 256 bytes, so the obvious mapping (`.to_string()` per
+    /// import) is also the bounded one — 67 MiB of library bytes at
+    /// [`IMPORT_CAP`], and 114 MiB of peak RSS for that same hostile file,
+    /// measured. No index indirection, no cache, nothing for PR 4 to remember.
     pub library: Arc<str>,
     /// Symbol name, case preserved. PE ordinal-only imports are recorded as
     /// `#<ordinal>`.
@@ -645,19 +694,24 @@ pub(crate) fn clamp_vsize(vsize: u64) -> (u64, bool) {
 /// Callers that retain the result in a per-entry collection must charge it to
 /// a [`NameBudget`] instead of calling this directly (§9.6).
 pub(crate) fn decode_name(raw: &[u8]) -> String {
-    let cut = raw.len().min(NAME_LEN_CAP);
+    decode_capped(raw, NAME_LEN_CAP)
+}
+
+fn decode_capped(raw: &[u8], cap: usize) -> String {
+    let cut = raw.len().min(cap);
     // `from_utf8_lossy` on a byte prefix can split a multi-byte sequence; the
     // replacement character it emits is harmless and the length stays bounded.
     String::from_utf8_lossy(&raw[..cut]).into_owned()
 }
 
 /// Lowercase a library name (§3.3: PE DLL names and ELF `DT_NEEDED` matches
-/// are compared case-insensitively, so they are stored folded).
+/// are compared case-insensitively, so they are stored folded), truncated to
+/// [`LIBRARY_NAME_CAP`] rather than [`NAME_LEN_CAP`].
 ///
 /// ASCII-only folding on purpose: Unicode case folding is locale-adjacent and
 /// library names are ASCII in every real image.
 pub(crate) fn fold_library(raw: &[u8]) -> String {
-    let mut s = decode_name(raw);
+    let mut s = decode_capped(raw, LIBRARY_NAME_CAP);
     s.make_ascii_lowercase();
     s
 }
@@ -720,12 +774,16 @@ impl NameBudget {
 /// Interns library names so that one DLL costs one allocation, not one per
 /// import (§9.6: the per-import clone was a 2 GiB amplification).
 ///
-/// A sorted `Vec` rather than a hash map: `HashMap` is lint-banned in this
-/// crate (§10 mechanism 3), and the table is tiny — the most libraries any of
-/// 19,449 real containers named was under a hundred.
+/// A `BTreeSet` rather than a hash map — `HashMap` is lint-banned in this
+/// crate (§10 mechanism 3) — and rather than the sorted `Vec` this started
+/// as: `IMPORT_CAP` lets a PE present 262,144 *distinct* DLL names, and a
+/// sorted `Vec` fed them in descending order memmoves the whole table on every
+/// insert (measured: 4.3 s for 262,144 names, 1.0 s for 130,000 — cleanly
+/// quadratic). A set rather than a map because `Arc<str>: Borrow<str>`, so
+/// lookups take a `&str` and each name is stored exactly once.
 #[derive(Debug, Default)]
 pub(crate) struct LibraryInterner {
-    entries: Vec<Arc<str>>,
+    entries: std::collections::BTreeSet<Arc<str>>,
 }
 
 impl LibraryInterner {
@@ -735,14 +793,12 @@ impl LibraryInterner {
     }
 
     fn intern_str(&mut self, name: &str) -> Arc<str> {
-        match self.entries.binary_search_by(|e| (**e).cmp(name)) {
-            Ok(i) => Arc::clone(&self.entries[i]),
-            Err(i) => {
-                let arc: Arc<str> = Arc::from(name);
-                self.entries.insert(i, Arc::clone(&arc));
-                arc
-            }
+        if let Some(found) = self.entries.get(name) {
+            return Arc::clone(found);
         }
+        let arc: Arc<str> = Arc::from(name);
+        self.entries.insert(Arc::clone(&arc));
+        arc
     }
 
     /// Fold, charge and intern a raw library name. Returns the empty name when
@@ -752,11 +808,8 @@ impl LibraryInterner {
         // Charge only names not already interned: the second import from
         // `kernel32.dll` costs nothing.
         let folded = fold_library(raw);
-        if let Ok(i) = self
-            .entries
-            .binary_search_by(|e| (**e).cmp(folded.as_str()))
-        {
-            return Arc::clone(&self.entries[i]);
+        if let Some(found) = self.entries.get(folded.as_str()) {
+            return Arc::clone(found);
         }
         match budget.charge(folded.len()) {
             Some(()) => self.intern_str(&folded),

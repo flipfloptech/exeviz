@@ -119,9 +119,13 @@ fn interned_libraries_are_charged_once() {
     let first = interner.intern(&name, &mut budget);
     let second = interner.intern(&name, &mut budget);
     assert!(Arc::ptr_eq(&first, &second), "one library, one allocation");
-    assert_eq!(&*first, "l".repeat(1024), "and it is folded to lowercase");
-    // 1,024 bytes charged once, not twice.
-    assert_eq!(budget.remaining, NAME_BYTES_BUDGET - 1024);
+    assert_eq!(
+        &*first,
+        "l".repeat(LIBRARY_NAME_CAP),
+        "folded to lowercase and cut at the library cap, not the symbol one"
+    );
+    // Charged once, not twice, and charged what was kept.
+    assert_eq!(budget.remaining, NAME_BYTES_BUDGET - LIBRARY_NAME_CAP);
 
     // A library the budget cannot afford degrades to the empty name rather
     // than to a partial one.

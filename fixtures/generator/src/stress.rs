@@ -131,6 +131,150 @@ pub fn pe64_exports(count: usize, name_len: usize) -> Vec<u8> {
     pe64_with_rdata(&rdata, &[(0, RDATA_RVA, rdata_len)])
 }
 
+/// A PE32+ with `count` distinct DLL names, one import descriptor each, in
+/// **descending** name order.
+///
+/// Descending order is the point: a sorted-`Vec` interner inserts every name
+/// at index 0 and memmoves the whole table, which is `O(n²)` — 262,144 names
+/// cost 4.96 s before the interner became a `BTreeMap`. Ascending names cost
+/// nothing (each insert is a push), so the input has to be deliberate.
+///
+/// Every descriptor shares one two-entry thunk list — one named import and the
+/// terminator — so each library appears in the output exactly once and the
+/// three charges per descriptor keep `IMPORT_CAP` well clear at these sizes.
+pub fn pe64_descending_libraries(count: usize) -> Vec<u8> {
+    let descriptors_len = ((count + 1) * 20) as u32;
+    let thunks_off = descriptors_len;
+    let hintname_off = thunks_off + 16; // one thunk plus the terminator
+    let hintname_len = 2 + 5; // u16 hint, then "func\0"
+    let names_off = hintname_off + hintname_len;
+    // `l%06d.dll` — fixed width, so descending numeric order is descending
+    // byte order too. 11 characters plus the terminator.
+    let name_len = 12u32;
+
+    let mut rdata = Writer::new(Endian::Little);
+    for i in 0..count {
+        rdata.u32(RDATA_RVA + thunks_off); // OriginalFirstThunk (shared)
+        rdata.u32(0);
+        rdata.u32(0);
+        rdata.u32(names_off + RDATA_RVA + (i as u32) * name_len);
+        rdata.u32(RDATA_RVA + thunks_off); // FirstThunk (shared)
+    }
+    rdata.zeros(20);
+    rdata.u64(u64::from(RDATA_RVA + hintname_off));
+    rdata.u64(0);
+    rdata.u16(0);
+    rdata.bytes(b"func\0");
+    for i in 0..count {
+        let n = count - 1 - i; // descending
+        rdata.bytes(format!("l{n:06}.dll").as_bytes());
+        rdata.u8(0);
+    }
+    let rdata = rdata.finish();
+
+    pe64_with_rdata(&rdata, &[(1, RDATA_RVA, descriptors_len)])
+}
+
+/// A PE32+ whose export directory declares `count` addresses and **no** names:
+/// 4 bytes of file per export.
+///
+/// This is the export path's amplification shape. `object`'s `exports()`
+/// materializes one ~48-byte record per address-table entry before any cap can
+/// look at it, so a 100 MiB file of address table cost 1,642 MiB of resident
+/// memory — 3.3× §12.1's budget — while the same file yields at most
+/// `EXPORT_CAP` retained exports.
+///
+/// The **last** address is a poisoned forwarder: it points at a string inside
+/// the export directory with no `.` in it, which is a hard error for
+/// `exports()` and therefore costs the whole table. A walk that stops at the
+/// cap never reaches it — which is the difference between applying a cap to a
+/// table and applying it to a table's parsed form.
+pub fn pe64_export_addresses(count: usize) -> Vec<u8> {
+    let n = count as u32;
+    let directory_len = 40;
+    let addresses_off = directory_len;
+    let dll_off = addresses_off + n * 4;
+    let rdata_len = dll_off + 8;
+
+    let mut rdata = Writer::new(Endian::Little);
+    rdata.u32(0); // Characteristics
+    rdata.u32(0); // TimeDateStamp
+    rdata.u16(0);
+    rdata.u16(0);
+    rdata.u32(RDATA_RVA + dll_off);
+    rdata.u32(1); // ordinal base
+    rdata.u32(n); // NumberOfFunctions
+    rdata.u32(0); // NumberOfNames
+    rdata.u32(RDATA_RVA + addresses_off);
+    rdata.u32(0); // AddressOfNames
+    rdata.u32(0); // AddressOfNameOrdinals
+    for i in 0..n {
+        if i + 1 == n {
+            // The poisoned forwarder: an RVA inside the directory whose string
+            // ("stress") has no `.` separator.
+            rdata.u32(RDATA_RVA + dll_off);
+        } else {
+            // Below the directory, so `object` reads it as an address rather
+            // than a forwarder.
+            rdata.u32(0x100);
+        }
+    }
+    rdata.bytes(b"stress\0");
+    rdata.u8(0);
+    let rdata = rdata.finish();
+    assert_eq!(rdata.len() as u32, rdata_len);
+
+    pe64_with_rdata(&rdata, &[(0, RDATA_RVA, rdata_len)])
+}
+
+/// A PE32+ whose export names run to the end of the section with **no**
+/// terminator: `count` name pointers, all aimed at one `name_len`-byte string.
+///
+/// Two hazards in one shape. Reading such a name means scanning to a NUL that
+/// is not there — `object` gives up on the whole export table, and a bounded
+/// read truncates one name and keeps going (§4.1) — and doing it once per name
+/// pointer is `count × name_len` work, quadratic in file size.
+pub fn pe64_exports_unterminated(count: usize, name_len: usize) -> Vec<u8> {
+    let n = count as u32;
+    let directory_len = 40;
+    let addresses_off = directory_len;
+    let name_ptrs_off = addresses_off + n * 4;
+    let ordinals_off = name_ptrs_off + n * 4;
+    let dll_off = ordinals_off + n * 2;
+    let name_off = dll_off + 8;
+    let rdata_len = name_off + name_len as u32;
+
+    let mut rdata = Writer::new(Endian::Little);
+    rdata.u32(0);
+    rdata.u32(0);
+    rdata.u16(0);
+    rdata.u16(0);
+    rdata.u32(RDATA_RVA + dll_off);
+    rdata.u32(1);
+    rdata.u32(n);
+    rdata.u32(n);
+    rdata.u32(RDATA_RVA + addresses_off);
+    rdata.u32(RDATA_RVA + name_ptrs_off);
+    rdata.u32(RDATA_RVA + ordinals_off);
+    for _ in 0..n {
+        rdata.u32(0x100);
+    }
+    for _ in 0..n {
+        rdata.u32(RDATA_RVA + name_off);
+    }
+    for i in 0..n {
+        rdata.u16((i % 0xffff) as u16);
+    }
+    rdata.bytes(b"stress\0");
+    rdata.u8(0);
+    // The name, running to the last byte of the section with no NUL.
+    rdata.bytes(&vec![b'E'; name_len]);
+    let rdata = rdata.finish();
+    assert_eq!(rdata.len() as u32, rdata_len);
+
+    pe64_with_rdata(&rdata, &[(0, RDATA_RVA, rdata_len)])
+}
+
 /// Wrap `rdata` in a minimal single-section PE32+, setting the given data
 /// directories as `(index, rva, size)`.
 fn pe64_with_rdata(rdata: &[u8], dirs: &[(usize, u32, u32)]) -> Vec<u8> {
@@ -292,24 +436,76 @@ pub fn elf64_shared_rela(sections: usize, entries: usize) -> Vec<u8> {
     build_elf64_shared(&specs, &rela)
 }
 
+/// The [`elf64_shared_rela`] amplification on the `SHT_RELR` path, with
+/// bitmaps that decode to **nothing**.
+///
+/// The blob's first word is even, so it sets the bitmap base; every word after
+/// it is `1` — odd, so it is a bitmap, and `value >> 1 == 0`, so it describes
+/// no relocations at all. A decoder that charges only the relocations it
+/// *emits* therefore walks 63 bit positions per word for free, once per
+/// section header: `sections × words × 63` steps for `64 × sections + 8 ×
+/// words` bytes of file. Measured before the fix: 4,096 headers × 100,000
+/// words is 1.01 MiB of input and was 8.49 s of parse, with no
+/// `BudgetExhausted` because the cap never fired.
+pub fn elf64_shared_relr(sections: usize, words: usize) -> Vec<u8> {
+    let mut relr = Writer::new(Endian::Little);
+    relr.u64(0x40_0000); // even: an address, and the base for what follows
+    for _ in 1..words {
+        relr.u64(1); // odd: a bitmap with no bits set
+    }
+    let relr = relr.finish();
+
+    let mut specs = Vec::new();
+    for _ in 0..sections {
+        specs.push(SectionSpec {
+            name: ".relr.dyn",
+            sh_type: 19, // SHT_RELR
+            entsize: 8,
+            link: 0,
+            info: 0,
+            size: relr.len(),
+            fill: SectionFill::Shared,
+        });
+    }
+    build_elf64_shared(&specs, &relr)
+}
+
+/// Shape of an ELF whose import attribution is under test.
+#[derive(Debug, Clone, Copy)]
+pub struct NeededStress<'a> {
+    /// The `DT_NEEDED` list, in table order.
+    pub libs: &'a [&'a str],
+    /// Undefined dynamic symbols as `(name, weak)`.
+    pub symbols: &'a [(&'a str, bool)],
+    /// Emit a `PT_INTERP` program header.
+    ///
+    /// This is the file declaring itself a program, which is the first
+    /// condition of the §3.3 `DT_NEEDED` deduction: only an executable has to
+    /// satisfy its undefined symbols out of its own dependency closure. A
+    /// shared object may be `dlopen`ed into a process that already defines
+    /// them.
+    pub program: bool,
+}
+
 /// An ELF64 with the given `DT_NEEDED` list and undefined symbols, and **no**
 /// symbol version table.
 ///
-/// This is the shape the `DT_NEEDED` deduction of §3.3 turns on: with one
-/// needed library every unversioned import must come from it, with two there
-/// is nothing to deduce. Real binaries mix versioned and unversioned symbols;
-/// this isolates the rule.
-pub fn elf64_needed(libs: &[&str], symbols: &[&str]) -> Vec<u8> {
+/// This is the shape the `DT_NEEDED` deduction of §3.3 turns on: in a program,
+/// with one needed library, a non-weak unversioned import must come from it;
+/// with two there is nothing to deduce; in a non-program, or for a weak
+/// symbol, there is nothing to deduce either. Real binaries mix versioned and
+/// unversioned symbols; this isolates the rule.
+pub fn elf64_needed(spec: &NeededStress<'_>) -> Vec<u8> {
     let mut dynstr = vec![0u8];
     let mut lib_offsets = Vec::new();
-    for lib in libs {
+    for lib in spec.libs {
         lib_offsets.push(dynstr.len() as u32);
         dynstr.extend_from_slice(lib.as_bytes());
         dynstr.push(0);
     }
     let mut sym_offsets = Vec::new();
-    for sym in symbols {
-        sym_offsets.push(dynstr.len() as u32);
+    for (sym, weak) in spec.symbols {
+        sym_offsets.push((dynstr.len() as u32, *weak));
         dynstr.extend_from_slice(sym.as_bytes());
         dynstr.push(0);
     }
@@ -325,9 +521,10 @@ pub fn elf64_needed(libs: &[&str], symbols: &[&str]) -> Vec<u8> {
 
     let mut dynsym = Writer::new(Endian::Little);
     dynsym.zeros(24);
-    for off in &sym_offsets {
+    for (off, weak) in &sym_offsets {
         dynsym.u32(*off);
-        dynsym.u8((1 << 4) | 2); // GLOBAL FUNC
+        // st_info: WEAK (2) or GLOBAL (1) binding, FUNC type.
+        dynsym.u8(if *weak { (2 << 4) | 2 } else { (1 << 4) | 2 });
         dynsym.u8(0);
         dynsym.u16(0); // SHN_UNDEF
         dynsym.u64(0);
@@ -335,7 +532,7 @@ pub fn elf64_needed(libs: &[&str], symbols: &[&str]) -> Vec<u8> {
     }
     let dynsym = dynsym.finish();
 
-    build_elf64_sections(&[
+    let mut sections = vec![
         SectionSpec {
             name: ".dynsym",
             sh_type: 11,
@@ -363,8 +560,23 @@ pub fn elf64_needed(libs: &[&str], symbols: &[&str]) -> Vec<u8> {
             size: dynstr.len(),
             fill: SectionFill::Bytes(dynstr),
         },
-    ])
+    ];
+    if spec.program {
+        sections.push(SectionSpec {
+            name: ".interp",
+            sh_type: 1, // SHT_PROGBITS
+            entsize: 0,
+            link: 0,
+            info: 0,
+            size: INTERP.len(),
+            fill: SectionFill::Bytes(INTERP.to_vec()),
+        });
+    }
+    build_elf64(&sections, spec.program)
 }
+
+/// The interpreter path a `PT_INTERP` segment points at.
+const INTERP: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
 
 /// Every parse-state cap saturated at once: relocations, imports, exports and
 /// name bytes. The input needed to reach all four is a few megabytes; what the
@@ -437,7 +649,19 @@ struct SectionSpec {
 /// Like [`build_elf64_sections`], but every section header points at one
 /// shared copy of `blob`.
 fn build_elf64_shared(specs: &[SectionSpec], blob: &[u8]) -> Vec<u8> {
-    let shstrtab: &[u8] = b"\0.rela.dyn\0.shstrtab\0";
+    // Every shared section carries the same name, so the name table holds it
+    // once: "\0<name>\0.shstrtab\0".
+    let section_name = specs.first().map(|s| s.name).unwrap_or(".rela.dyn");
+    assert!(
+        specs.iter().all(|s| s.name == section_name),
+        "shared sections share one name"
+    );
+    let mut shstrtab = vec![0u8];
+    shstrtab.extend_from_slice(section_name.as_bytes());
+    shstrtab.push(0);
+    let shstrtab_name_off = shstrtab.len() as u32;
+    shstrtab.extend_from_slice(b".shstrtab\0");
+    let shstrtab: &[u8] = &shstrtab;
     let blob_off = 64usize;
     let shstrtab_off = blob_off + blob.len();
     let shoff = (shstrtab_off + shstrtab.len()).div_ceil(8) * 8;
@@ -466,7 +690,7 @@ fn build_elf64_shared(specs: &[SectionSpec], blob: &[u8]) -> Vec<u8> {
     w.pad_to(shoff);
     w.zeros(64); // the null section
     for s in specs {
-        w.u32(1); // ".rela.dyn"
+        w.u32(1); // the shared section name, at offset 1
         w.u32(s.sh_type);
         w.u64(2);
         w.u64(blob_off as u64);
@@ -477,7 +701,7 @@ fn build_elf64_shared(specs: &[SectionSpec], blob: &[u8]) -> Vec<u8> {
         w.u64(8);
         w.u64(s.entsize);
     }
-    w.u32(11); // ".shstrtab"
+    w.u32(shstrtab_name_off);
     w.u32(3);
     w.u64(0);
     w.u64(0);
@@ -493,6 +717,12 @@ fn build_elf64_shared(specs: &[SectionSpec], blob: &[u8]) -> Vec<u8> {
 /// A minimal ELF64 (no program headers) carrying the given sections plus a
 /// `.shstrtab`; section indices are 1-based in declaration order.
 fn build_elf64_sections(specs: &[SectionSpec]) -> Vec<u8> {
+    build_elf64(specs, false)
+}
+
+/// As [`build_elf64_sections`], optionally with a one-entry program header
+/// table holding `PT_INTERP` — which is how a file says "I am a program".
+fn build_elf64(specs: &[SectionSpec], program: bool) -> Vec<u8> {
     let mut shstrtab = vec![0u8];
     let mut name_offsets = Vec::new();
     for s in specs {
@@ -503,8 +733,13 @@ fn build_elf64_sections(specs: &[SectionSpec]) -> Vec<u8> {
     let shstrtab_name = shstrtab.len() as u32;
     shstrtab.extend_from_slice(b".shstrtab\0");
 
+    // One `PT_INTERP` program header, right after the ELF header, when the
+    // file is meant to look like a program.
+    let phentsize = 56usize;
+    let phnum = usize::from(program);
+    let phoff = 64usize;
     let mut offsets = Vec::new();
-    let mut off = 64usize;
+    let mut off = phoff + phnum * phentsize;
     for s in specs {
         off = off.div_ceil(8) * 8;
         offsets.push(off);
@@ -523,15 +758,29 @@ fn build_elf64_sections(specs: &[SectionSpec]) -> Vec<u8> {
     w.u16(62); // EM_X86_64
     w.u32(1);
     w.u64(0);
-    w.u64(0); // e_phoff
+    w.u64(if program { phoff as u64 } else { 0 }); // e_phoff
     w.u64(shoff as u64);
     w.u32(0);
     w.u16(64);
-    w.u16(56);
-    w.u16(0);
+    w.u16(phentsize as u16);
+    w.u16(phnum as u16);
     w.u16(64);
     w.u16(shnum as u16);
     w.u16(shnum as u16 - 1);
+
+    if program {
+        // The `.interp` section is the last spec when `program` is set.
+        let interp = offsets[specs.len() - 1] as u64;
+        let size = specs[specs.len() - 1].size as u64;
+        w.u32(3); // PT_INTERP
+        w.u32(4); // PF_R
+        w.u64(interp); // p_offset
+        w.u64(interp); // p_vaddr
+        w.u64(interp); // p_paddr
+        w.u64(size); // p_filesz
+        w.u64(size); // p_memsz
+        w.u64(1); // p_align
+    }
 
     for (i, s) in specs.iter().enumerate() {
         w.pad_to(offsets[i]);

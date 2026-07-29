@@ -58,6 +58,14 @@ pub enum WarningCode {
     OverlappingSections,
     /// The import table could not be parsed; imports are empty (§4.1).
     MalformedImports,
+    /// Two or more import records carried the same `(library, symbol)` and
+    /// were merged into one (§3.3, §3.9).
+    ///
+    /// Reachable two ways, both of them the input's doing rather than a bug: a
+    /// malformed table that lists one symbol twice, and two symbols long
+    /// enough that the §3.3 name cap makes them indistinguishable. `detail`
+    /// carries how many records were merged away.
+    ImportsMerged,
     /// The relocation table could not be parsed; relocs are empty (§4.1).
     MalformedRelocs,
     /// No symbol table was present.

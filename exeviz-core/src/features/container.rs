@@ -231,6 +231,14 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// End of this segment's file range, `file_off + file_size`, or `None` if
+    /// that overflows — §3.3 clamps a segment's file range exactly like a
+    /// section's, and `Features::verify` holds it to that.
+    #[must_use]
+    pub fn file_range_end(&self) -> Option<u64> {
+        self.file_off.checked_add(self.file_size)
+    }
+
     /// Canonical sort key (§3.9): (va asc, file_off asc, raw_kind asc), with
     /// the remaining **value** fields as the totality tie-break — see
     /// [`Section::canonical_cmp`] for why the tie-break is values and never

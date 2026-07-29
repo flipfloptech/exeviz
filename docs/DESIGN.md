@@ -269,9 +269,19 @@ pub struct StringRef {
 }
 ```
 
-**Name lengths.** Strings are the one dimension that does not scale with a counted collection, and they come verbatim from the input: mangled C++/Rust symbols routinely reach tens of KB and a hostile `.strtab` or `.shstrtab` is unbounded, so 65,536 functions each carrying a 64 KiB name would be a 4 GiB sidecar and §12.4's "bounded by construction" would stop being true. Every name the schema carries — `Section.name`, `Import.library`, `Import.symbol`, `Export.name`, `Function.name`, `InputInfo.filename`, `Warning.detail` — is therefore capped at **256 bytes**, middle-truncated (`head ‖ "..." ‖ tail`, cut at UTF-8 boundaries) exactly as §7.2.7 truncates labels. Producers apply the cap; the shared implementation lives with the schema so two producers cannot truncate two ways. Truncation cannot move identity: function names never feed the fingerprint (§5.4), and import names do (§5.2, §5.4) but at a length no real symbol reaches.
+**Name lengths.** Strings are the one dimension that does not scale with a counted collection, and they come verbatim from the input: mangled C++/Rust symbols routinely reach tens of KB and a hostile `.strtab` or `.shstrtab` is unbounded, so 65,536 functions each carrying a 64 KiB name would be a 4 GiB sidecar and §12.4's "bounded by construction" would stop being true. Every name the schema carries — `Section.name`, `Import.library`, `Import.symbol`, `Export.name`, `Function.name`, `InputInfo.filename`, `Warning.detail` — is therefore capped at **256 bytes**. The cap is applied by `finalize()` (§3.9), not by each producer: one truncation in the tree means one sidecar per binary. A producer may bound names earlier and more loosely for its own memory reasons — the container parser does, since it must hold a whole symbol table — but that is a parsing budget, not the schema's cap, and the two are independent.
 
-`Import` records are one per imported symbol: `(library, symbol)` identifies the record, and `finalize()` rejects a repeat rather than splitting one symbol's in-degree across two rows.
+The truncation is middle truncation with a digest, the §7.2.7 label shape plus eight bytes:
+
+```
+head ‖ "..." ‖ <16 hex chars of BLAKE3(name)> ‖ "..." ‖ tail
+```
+
+cut at UTF-8 boundaries, head and tail sharing what the markers leave. The digest is not decoration: plain middle truncation is **not injective**, and measured on 594 real shared objects it maps `librustc_driver`'s 19,639 symbols onto 19,545 — 38 collision groups. Two imports that collapse to one string are two call targets the sidecar can no longer tell apart, and §5.2's fingerprint tokens quote `lib!symbol` verbatim, so a collision would blur two distinct calls in the identity. With the digest, a collision needs a BLAKE3 collision on 64 bits.
+
+Truncation cannot move identity in the other direction either: it is a pure function of the name, so a rebuild that produces the same symbol produces the same token (§11.6), and function names never feed the fingerprint at all (§5.4). How often it fires at all: across those same 594 objects, ten imported symbols exceed 256 bytes (the longest 475, all in one C++ library) and none collide even without the digest.
+
+`Import` records are one per imported symbol: `(library, symbol)` identifies the record. Two records can nonetheless arrive carrying the same pair — a malformed table that lists a symbol twice, or two symbols that the cap made indistinguishable — and `finalize()` **merges** them, emitting `Warning::ImportsMerged`. Merging rather than rejecting is §9.1's rule applied where it belongs: the input is malformed or the tool truncated, and neither is a reason to blame the user's binary for an internal error (§9.6).
 
 ### 3.4 Byte-tier features
 
@@ -427,7 +437,7 @@ pub struct Warning { pub code: WarningCode, pub detail: String }
 
 pub enum WarningCode {
     TruncatedFile, MalformedSectionTable, SectionClamped, OverlappingSections,
-    MalformedImports, MalformedRelocs, NoSymbols, SuspectedPacker,
+    MalformedImports, ImportsMerged, MalformedRelocs, NoSymbols, SuspectedPacker,
     UnsupportedIsaTier2, DecodeErrors, BudgetExhausted,
     EdgeCapReached,            // analysis-side call-edge cap (§4.5.3); distinct from the
                                // render-side chord cap, which is reported via the
@@ -446,6 +456,8 @@ Packed base64 codecs (RFC 4648 standard alphabet, with padding, LE integers) are
 ### 3.9 Canonical ordering and `finalize()`
 
 `Features` construction ends with a single normative `finalize()` step. It is the **only** place indices are assigned, and it runs exactly once (debug-asserted). `finalize()`:
+
+0. Applies the §3.3 name cap, with the one shared truncation, before anything is sorted — names are sort keys, so a name truncated afterwards would order by a string the sidecar does not contain.
 
 1. Sorts every collection by its documented key:
 
@@ -466,9 +478,11 @@ Packed base64 codecs (RFC 4648 standard alphabet, with padding, LE integers) are
 
 Several of those keys are partial on their own — hostile containers do declare two sections at one VA, offset and name (§11.1's malformed corpus is built from exactly that) — so each is extended to a total order by the element's **remaining value fields**, never by its position or provisional index. The canonical form is then a function of the content alone: two elements that still tie are identical apart from `index`, so their relative order cannot reach the serialized bytes, and `finalize()`'s verification can reject a shuffled sidecar rather than re-blessing it. Four keys do identify exactly one record, and a repeat is rejected rather than ordered: `imports` on (library, symbol), `functions` on entry_va (first-claim ownership, §4.4.2), `call_edges` on (from, to) (§4.5.3 aggregates them), and `texture.runs` on section.
 
+Imports that share a `(library, symbol)` after step 0 are merged here into one record, with `Warning::ImportsMerged` (§3.3); every other collection keeps repeated records, since two identical rows are interchangeable and hostile containers do produce them.
+
 2. Assigns `index` fields **after** sorting: `sections[i].index = i`, likewise segments, imports, functions. All cross-references (`CallEdge.from`, `CallEdge.to`, `Thunk.import`, `TextureRun.section`) are rewritten to post-sort indices inside `finalize()`. No pre-sort index ever escapes.
 3. Recomputes aggregates that depend on final indices (`Import.call_count`, `Function.callers_in/callees_out`).
-4. Verifies invariants and panics on violation — such a panic is a bug, exit code 4 (§9.6). Structural: class map covers the file and its runs are maximal, ranges sorted/coalesced, no index out of bounds, no cap exceeded, hashes canonical lower-case hex, packed fields the length the schema fixes. Derived geometry, checked rather than trusted because a producer that gets it wrong draws wrong pixels rather than failing: the entropy curve's `window` and window count follow §3.4's rule for `input.file_size`; every `Section.entropy_q` equals the coverage-weighted window mean over that section's file range (§3.3), and its file range lies inside the file (§4.1's clamp); every `TextureRun` covers an executable section, starts at that section's VA, and carries `ceil(min(vsize, file_size) / 256)` spans (§3.5).
+4. Verifies invariants and panics on violation — such a panic is a bug, exit code 4 (§9.6). Structural: class map covers the file and its runs are maximal, ranges sorted/coalesced, no index out of bounds, no cap exceeded, hashes canonical lower-case hex, packed fields the length the schema fixes. Derived geometry, checked rather than trusted because a producer that gets it wrong draws wrong pixels rather than failing: the entropy curve's `window` and window count follow §3.4's rule for `input.file_size`; every `Section.entropy_q` equals the coverage-weighted window mean over that section's file range (§3.3), and its file range lies inside the file (§4.1's clamp); every `TextureRun` covers an executable section, starts at that section's VA, and carries `ceil(min(vsize, file_size) / 256)` spans (§3.5); every segment's file range lies inside the file, like a section's; and every `Function.cyclomatic` equals §4.5.1's `max(1, cfg_edges − basic_blocks + 2)`.
 
 ### 3.10 Canonical serialization
 

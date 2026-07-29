@@ -577,55 +577,70 @@ fn caps_are_enforced() {
     ));
 }
 
-/// §3.3 caps every name the schema carries at 256 bytes, middle-truncated by
-/// the producer — strings are the one dimension that does not scale with a
-/// counted collection, and an uncapped one makes §12.4's "bounded by
-/// construction" false on its own.
+/// §3.3 caps every name the schema carries at 256 bytes, and `finalize()`
+/// applies the cap itself with the one shared truncation — a producer that
+/// hands over a 40 KiB mangled symbol gets a correct sidecar, not an exit-4
+/// panic. `verify()` still enforces the cap, because a sidecar can arrive from
+/// anywhere.
 #[test]
-fn names_are_capped_and_truncation_is_shared() {
-    /// Where a name lands and what `verify()` calls that field.
+fn names_are_capped_by_finalize_and_enforced_by_verify() {
+    /// Where a name lands, and what `verify()` calls that field.
     type NameCase = (&'static str, fn(&mut Features, String));
 
     let long = "_ZN6exeviz".repeat(64); // 640 bytes
+    let capped = truncate_middle(&long, SYMBOL_NAME_MAX_BYTES).into_owned();
+    assert_eq!(capped.len(), SYMBOL_NAME_MAX_BYTES);
+
     let cases: [NameCase; 5] = [
         ("code.functions[].name", |f, name| {
-            f.code.functions[0].name = Some(name)
+            f.code.functions[0].name = Some(name);
         }),
         ("container.sections[].name", |f, name| {
-            f.container.sections[0].name = name
+            f.container.sections[0].name = name;
         }),
         ("container.imports[].symbol", |f, name| {
-            f.container.imports[0].symbol = name
+            f.container.imports[0].symbol = name;
         }),
         ("container.exports[].name", |f, name| {
-            f.container.exports[0].name = name
+            f.container.exports[0].name = name;
         }),
         ("input.filename", |f, name| f.input.filename = name),
     ];
+
     for (field, apply) in cases {
         let mut draft = rich_draft();
         apply(&mut draft, long.clone());
+        draft
+            .try_finalize()
+            .unwrap_or_else(|error| panic!("{field}: an over-long name must not fail: {error}"));
+
+        // The capped form is what the sidecar carries, and the original is
+        // nowhere in it.
+        let json = draft.to_canonical_json();
+        assert!(
+            json.contains(&capped),
+            "{field}: finalize() applies the cap"
+        );
+        assert!(!json.contains(&long), "{field}: the uncapped name escaped");
+        draft.verify().expect("the canonicalized value verifies");
+
+        // A sidecar that arrived with the cap already broken is still rejected:
+        // the check is a post-condition, not dead code.
+        let mut hand_edited = rich_features();
+        apply(&mut hand_edited, long.clone());
         assert_eq!(
-            draft.try_finalize(),
+            hand_edited.verify(),
             Err(FinalizeError::NameTooLong {
                 field,
                 len: 640,
                 cap: SYMBOL_NAME_MAX_BYTES
             })
         );
-
-        // The producer's remedy is the shared truncation, and it is enough.
-        let mut draft = rich_draft();
-        apply(
-            &mut draft,
-            truncate_middle(&long, SYMBOL_NAME_MAX_BYTES).into_owned(),
-        );
-        draft
-            .try_finalize()
-            .expect("a truncated name is within the cap");
     }
 
-    // `StringRef::text` keeps its own, tighter cap (§3.3, §4.7).
+    // `StringRef::text` keeps its own, tighter cap and its own producer rule
+    // (§4.7 truncates it while escaping), so finalize() leaves it alone and
+    // verify() rejects an over-long one.
     let mut draft = rich_draft();
     draft.container.strings.sample[0].text = "x".repeat(65);
     assert!(matches!(
@@ -636,6 +651,163 @@ fn names_are_capped_and_truncation_is_shared() {
             ..
         })
     ));
+}
+
+/// Truncation is collision-resistant but not injective, and a malformed import
+/// table can list one symbol twice. Either way two records can carry the same
+/// `(library, symbol)` — indistinguishable in the sidecar, and therefore one
+/// import. §9.1 says degrade, warn and continue, so they are merged and a
+/// `WarningCode::ImportsMerged` records it, rather than exit 4 blaming the
+/// user's binary for a truncation this tool performed.
+#[test]
+fn indistinguishable_imports_are_merged_not_rejected() {
+    let mut draft = rich_draft();
+    // A second record for libc!puts (provisional index 0), reached from a
+    // different call site and a different thunk.
+    draft.container.imports.push(Import {
+        index: 9,
+        library: "libc.so.6".to_owned(),
+        symbol: "puts".to_owned(),
+        call_count: 0,
+    });
+    draft.code.call_edges.push(CallEdge {
+        from: 1,
+        to: CallTarget::Import(9),
+        count: 5,
+    });
+    draft.code.thunks.push(Thunk {
+        va: 0x1060,
+        import: 9,
+        kind: ThunkKind::Plt,
+    });
+    draft
+        .try_finalize()
+        .expect("a duplicate import degrades, it does not fail");
+
+    // One record survives, and it is the one both call sites point at.
+    let puts: Vec<&Import> = draft
+        .container
+        .imports
+        .iter()
+        .filter(|import| import.symbol == "puts")
+        .collect();
+    assert_eq!(
+        puts.len(),
+        1,
+        "the indistinguishable pair became one import"
+    );
+    let puts_index = puts[0].index;
+    // call_count is recomputed from the edges, so the survivor carries both
+    // call sites: 7 from the original edge plus 5 from the new one.
+    assert_eq!(puts[0].call_count, 12);
+    assert!(draft
+        .code
+        .thunks
+        .iter()
+        .filter(|thunk| thunk.va == 0x1030 || thunk.va == 0x1060)
+        .all(|thunk| thunk.import == puts_index));
+    assert_eq!(
+        draft
+            .code
+            .call_edges
+            .iter()
+            .filter(|edge| edge.to == CallTarget::Import(puts_index))
+            .count(),
+        2
+    );
+
+    // The degradation is data, not silence (§3.7).
+    let merged: Vec<&Warning> = draft
+        .warnings
+        .iter()
+        .filter(|warning| warning.code == WarningCode::ImportsMerged)
+        .collect();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(
+        merged[0].detail,
+        "1 duplicate (library, symbol) import records merged"
+    );
+    draft.verify().expect("the merged value is canonical");
+}
+
+/// The case the merge exists for, end to end: two distinct imported symbols
+/// over the cap that share a head and a tail. The digest in the truncation
+/// keeps them apart, so nothing is merged and no identity is blurred — and had
+/// they collided, the previous test's path would have caught them.
+#[test]
+fn long_similar_import_symbols_survive_truncation_distinctly() {
+    let head = "_ZN4core3fmt".repeat(20);
+    let tail = "17h9f1c2d3e4b5a6978E";
+    let mut draft = rich_draft();
+    draft.container.imports[0].symbol = format!("{head}LEFT{tail}");
+    draft.container.imports[1].symbol = format!("{head}RIGHT{tail}");
+    draft
+        .try_finalize()
+        .expect("two long symbols are two imports");
+
+    assert_eq!(draft.container.imports.len(), 3);
+    let capped: Vec<&String> = draft
+        .container
+        .imports
+        .iter()
+        .map(|import| &import.symbol)
+        .collect();
+    assert_eq!(capped[0].len(), SYMBOL_NAME_MAX_BYTES);
+    assert_eq!(capped[1].len(), SYMBOL_NAME_MAX_BYTES);
+    assert_ne!(capped[0], capped[1], "the digest separates them");
+    assert!(!draft
+        .warnings
+        .iter()
+        .any(|warning| warning.code == WarningCode::ImportsMerged));
+}
+
+/// §3.3 clamps a segment's file range exactly like a section's.
+#[test]
+fn segment_file_ranges_must_lie_inside_the_file() {
+    let mut draft = rich_draft();
+    draft.container.segments[1].file_size = 4_096;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SegmentFileRange { end: 4_160, .. })
+    ));
+
+    let mut draft = rich_draft();
+    draft.container.segments[1].file_off = u64::MAX - 8;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SegmentFileRange { end: u64::MAX, .. })
+    ));
+}
+
+/// §4.5.1 gives `cyclomatic` a closed form, which puts it in the same class as
+/// `Section::entropy_q` and `TextureRun::count`: derived, so checked.
+#[test]
+fn cyclomatic_must_be_the_closed_form() {
+    let features = rich_features();
+    for function in &features.code.functions {
+        let expected =
+            (i64::from(function.cfg_edges) - i64::from(function.basic_blocks) + 2).max(1);
+        assert_eq!(i64::from(function.cyclomatic), expected);
+    }
+
+    let mut draft = rich_draft();
+    draft.code.functions[0].cyclomatic = 999_999;
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::Cyclomatic {
+            function: 2,
+            found: 999_999,
+            expected: 3
+        })
+    );
+
+    // The floor is part of the formula: a single-block function with no edges
+    // is cyclomatic 1, not −1 + 2 arithmetic gone wrong.
+    let mut draft = rich_draft();
+    draft.code.functions[1].basic_blocks = 40;
+    draft.code.functions[1].cfg_edges = 0;
+    draft.code.functions[1].cyclomatic = 1;
+    draft.try_finalize().expect("max(1, …) is the formula");
 }
 
 /// Hash fields are lower-case hex of a fixed width; `exeviz diff` and the PNG
@@ -920,10 +1092,11 @@ fn texture_runs_must_match_their_section() {
     );
 }
 
-/// Four keys identify exactly one record each, and a repeat is arithmetically
+/// Three keys identify exactly one record each, and a repeat is arithmetically
 /// wrong rather than merely redundant — a duplicate call edge is counted twice
-/// by §3.9 step 3's aggregates, and a duplicate import splits one symbol's
-/// in-degree across two records.
+/// by §3.9 step 3's aggregates. (Imports are the fourth such key, but a repeat
+/// there is *merged* rather than rejected; see
+/// `indistinguishable_imports_are_merged_not_rejected`.)
 #[test]
 fn duplicate_records_are_rejected_where_a_key_identifies_one_record() {
     let mut draft = rich_draft();
@@ -940,21 +1113,6 @@ fn duplicate_records_are_rejected_where_a_key_identifies_one_record() {
             position: 2
         })
     );
-
-    let mut draft = rich_draft();
-    draft.container.imports.push(Import {
-        index: 9,
-        library: "libc.so.6".to_owned(),
-        symbol: "puts".to_owned(),
-        call_count: 0,
-    });
-    assert!(matches!(
-        draft.try_finalize(),
-        Err(FinalizeError::Duplicate {
-            collection: "container.imports",
-            ..
-        })
-    ));
 
     let mut draft = rich_draft();
     let mut twin = draft.code.functions[1].clone();

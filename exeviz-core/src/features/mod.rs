@@ -66,7 +66,10 @@ pub use container::{
 };
 pub use finalize::FinalizeError;
 pub use identity::{DiscoveryProvenance, FingerprintKind, Identity, SeedKind};
-pub use text::{truncate_middle, TRUNCATION_MARKER};
+pub use text::{
+    truncate_middle, TRUNCATION_DIGEST_HEX, TRUNCATION_MARKER, TRUNCATION_MIN_BUDGET,
+    TRUNCATION_OVERHEAD,
+};
 pub use version::{ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION};
 pub use warning::{Warning, WarningCode};
 

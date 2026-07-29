@@ -2,23 +2,29 @@
 //!
 //! `Features` construction ends here, exactly once. `finalize()`:
 //!
-//! 1. sorts every collection by its documented total-order key (§3.9's table,
-//!    restated on each type's `canonical_cmp`);
-//! 2. assigns `index` fields **after** sorting and rewrites every
+//! 1. canonicalizes every name to the §3.3 cap with the one shared truncation
+//!    ([`truncate_middle`](crate::features::truncate_middle)) — before
+//!    anything is sorted, because names are sort keys;
+//! 2. sorts every collection by its documented total-order key (§3.9's table,
+//!    restated on each type's `canonical_cmp`), merging imports that the
+//!    truncation made indistinguishable;
+//! 3. assigns `index` fields **after** sorting and rewrites every
 //!    cross-reference — `CallEdge::from`, `CallEdge::to`, `Thunk::import`,
 //!    `TextureRun::section` — to the post-sort indices, so no pre-sort index
 //!    ever escapes;
-//! 3. recomputes the aggregates that depend on final indices
+//! 4. recomputes the aggregates that depend on final indices
 //!    (`Import::call_count`, `Function::callers_in` / `callees_out`);
-//! 4. verifies the structural invariants and panics on violation — such a
+//! 5. verifies the structural invariants and panics on violation — such a
 //!    panic is a bug, exit code 4 (§9.6).
 //!
 //! Every sort key here is **total**: no comparator can leave two distinct
 //! elements ambiguously ordered, so the result does not depend on the sort
 //! algorithm's stability or on producer insertion order (§10 mechanism 3).
 //! Where the design's key could tie (two sections at the same VA and offset
-//! with the same name, say), the element's provisional index breaks it — see
-//! each `canonical_cmp`.
+//! with the same name, say), the element's remaining **value** fields break
+//! it — never its index, which would make the canonical form a function of the
+//! producer's labelling rather than of the content (§3.9). See each
+//! `canonical_cmp`.
 
 use std::collections::BTreeMap;
 
@@ -29,8 +35,8 @@ use crate::features::limits::{
     RELOC_BUCKET_MIN_BYTES, STRING_TEXT_MAX_BYTES, SYMBOL_NAME_MAX_BYTES, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
-    CallEdge, CallTarget, EntropyCurve, Export, Features, Function, Import, Section, Segment,
-    StringRef, TextureRun, Thunk, TrigramCloud, Warning,
+    truncate_middle, CallEdge, CallTarget, EntropyCurve, Export, Features, Function, Import,
+    Section, Segment, StringRef, TextureRun, Thunk, TrigramCloud, Warning, WarningCode,
 };
 
 /// A structural invariant `finalize()` refuses to produce (§3.9 step 4).
@@ -170,6 +176,24 @@ pub enum FinalizeError {
         found: usize,
         /// `MAX_RELOC_BUCKETS`.
         cap: u64,
+    },
+    /// A segment's file range runs past the end of the file; §3.3 clamps it
+    /// exactly like a section's.
+    SegmentFileRange {
+        /// The segment's index.
+        segment: u32,
+        /// `file_off + file_size`, or `u64::MAX` when that overflowed.
+        end: u64,
+    },
+    /// `Function::cyclomatic` is not §4.5.1's closed form
+    /// `max(1, cfg_edges − basic_blocks + 2)`.
+    Cyclomatic {
+        /// The function's index.
+        function: u32,
+        /// The value found.
+        found: u32,
+        /// What §4.5.1's formula gives.
+        expected: u32,
     },
     /// A section's file range runs past the end of the file, which §4.1's
     /// clamp policy forbids.
@@ -334,6 +358,19 @@ impl core::fmt::Display for FinalizeError {
                 f,
                 "container.relocs: {found} buckets exceeds the {cap} §3.3's doubling rule holds to"
             ),
+            FinalizeError::SegmentFileRange { segment, end } => write!(
+                f,
+                "container.segments[{segment}]: file range ends at {end}, past the file (§3.3 clamps it)"
+            ),
+            FinalizeError::Cyclomatic {
+                function,
+                found,
+                expected,
+            } => write!(
+                f,
+                "code.functions[{function}].cyclomatic is {found}, but §4.5.1's \
+                 max(1, cfg_edges − basic_blocks + 2) gives {expected}"
+            ),
             FinalizeError::SectionFileRange { section, end } => write!(
                 f,
                 "container.sections[{section}]: file range ends at {end}, past the file (§4.1 clamps it)"
@@ -418,6 +455,14 @@ impl Features {
     /// [`FinalizeError`] for any violation of §3.9's ordering, indexing, or
     /// structural invariants.
     pub fn try_finalize(&mut self) -> Result<(), FinalizeError> {
+        // 0. Canonicalize names first: §3.3 caps them, and they are sort keys,
+        //    so a name truncated after the sort would order by a string the
+        //    sidecar does not contain. Applying the cap here rather than in
+        //    each producer keeps one truncation in the tree (§3.3) and means a
+        //    producer that hands over a 40 KiB mangled symbol gets a correct
+        //    sidecar rather than an exit-4 panic.
+        self.canonicalize_names();
+
         // 1. Sort the indexed collections and assign post-sort indices, keeping
         //    the provisional → final maps for the cross-reference rewrite.
         self.container.sections.sort_by(Section::canonical_cmp);
@@ -436,13 +481,23 @@ impl Features {
             |segment, index| segment.index = index,
         )?;
 
+        // Imports are one record per symbol (§3.3). Truncation is
+        // collision-resistant but not injective, and a malformed import table
+        // can list one symbol twice, so two records can arrive carrying the
+        // same (library, symbol) — indistinguishable in the sidecar, and
+        // therefore one import. They are merged rather than rejected: §9.1
+        // says degrade, warn and continue, and blaming the user's binary for a
+        // truncation this tool performed would be exit 4 for an input error.
+        // `call_count` is recomputed from the edge list below, so the survivor
+        // ends up with the merged call sites by construction.
         self.container.imports.sort_by(Import::canonical_cmp);
-        let imports = reindex(
-            &mut self.container.imports,
-            "container.imports",
-            |import| import.index,
-            |import, index| import.index = index,
-        )?;
+        let (imports, merged_imports) = merge_imports(&mut self.container.imports)?;
+        if merged_imports > 0 {
+            self.warnings.push(Warning::new(
+                WarningCode::ImportsMerged,
+                format!("{merged_imports} duplicate (library, symbol) import records merged"),
+            ));
+        }
 
         self.code.functions.sort_by(Function::canonical_cmp);
         let functions = reindex(
@@ -503,6 +558,34 @@ impl Features {
         self.verify()?;
         self.finalized = true;
         Ok(())
+    }
+
+    /// §3.9 step 1 — apply the §3.3 name cap with the one shared truncation.
+    ///
+    /// Producers may hand over whatever the container gave them; the schema
+    /// bounds what it stores. `StringRef::text` is deliberately not touched
+    /// here: §4.7 truncates it as part of escaping, at its own 64-byte cap,
+    /// and re-truncating an escape sequence would cut `\xNN` in half.
+    fn canonicalize_names(&mut self) {
+        cap_name(&mut self.input.filename);
+        for section in &mut self.container.sections {
+            cap_name(&mut section.name);
+        }
+        for import in &mut self.container.imports {
+            cap_name(&mut import.library);
+            cap_name(&mut import.symbol);
+        }
+        for export in &mut self.container.exports {
+            cap_name(&mut export.name);
+        }
+        for function in &mut self.code.functions {
+            if let Some(name) = &mut function.name {
+                cap_name(name);
+            }
+        }
+        for warning in &mut self.warnings {
+            cap_name(&mut warning.detail);
+        }
     }
 
     /// Check every structural invariant `finalize()` guarantees (§3.9 step 4).
@@ -637,7 +720,10 @@ impl Features {
         // wrong, not merely redundant.
         //
         //   imports      — one record per imported symbol carrying that
-        //                  symbol's aggregated in-degree (§3.3)
+        //                  symbol's aggregated in-degree (§3.3); `finalize()`
+        //                  merges duplicates rather than rejecting them, so
+        //                  this is that merge's post-condition and the guard
+        //                  for a sidecar that arrived from somewhere else
         //   functions    — first-claim byte ownership gives one function per
         //                  entry VA (§4.4.2)
         //   call_edges   — §4.5.3 aggregates call sites into one record per
@@ -871,6 +957,24 @@ impl Features {
                 });
             }
         }
+
+        // §3.3 clamps `Segment::file_size` "like Section.file_size", so the
+        // same bound applies — the one member of this family that the previous
+        // round left unchecked.
+        for segment in &self.container.segments {
+            let end = segment
+                .file_range_end()
+                .ok_or(FinalizeError::SegmentFileRange {
+                    segment: segment.index,
+                    end: u64::MAX,
+                })?;
+            if end > self.input.file_size {
+                return Err(FinalizeError::SegmentFileRange {
+                    segment: segment.index,
+                    end,
+                });
+            }
+        }
         Ok(())
     }
 
@@ -898,6 +1002,19 @@ impl Features {
                 }
                 previous_end = Some(end);
                 total = total.saturating_add(len);
+            }
+            // §4.5.1's closed form, in i64 so the subtraction cannot
+            // underflow: cyclomatic = max(1, cfg_edges − basic_blocks + 2).
+            let expected = (i64::from(function.cfg_edges) - i64::from(function.basic_blocks) + 2)
+                .max(1)
+                .try_into()
+                .unwrap_or(u32::MAX);
+            if function.cyclomatic != expected {
+                return Err(FinalizeError::Cyclomatic {
+                    function: function.index,
+                    found: function.cyclomatic,
+                    expected,
+                });
             }
             if function.claimed_len > total {
                 return Err(FinalizeError::ClaimedLenExceedsRanges {
@@ -993,6 +1110,52 @@ impl Features {
         }
         Ok(())
     }
+}
+
+/// Truncate one name to the §3.3 cap, in place and only when it is over.
+fn cap_name(name: &mut String) {
+    if name.len() > SYMBOL_NAME_MAX_BYTES {
+        *name = truncate_middle(name, SYMBOL_NAME_MAX_BYTES).into_owned();
+    }
+}
+
+/// Collapse imports that share a `(library, symbol)` into one record, and
+/// assign post-merge indices.
+///
+/// Returns the provisional → final map — which is many-to-one across a merge,
+/// so a `Thunk` or `CallEdge` naming either provisional index lands on the
+/// survivor — and how many records were merged away.
+fn merge_imports(imports: &mut Vec<Import>) -> Result<(BTreeMap<u32, u32>, usize), FinalizeError> {
+    let mut map = BTreeMap::new();
+    let mut kept: Vec<Import> = Vec::with_capacity(imports.len());
+    let mut merged = 0usize;
+
+    for import in core::mem::take(imports) {
+        let provisional = import.index;
+        let position = match kept.last() {
+            Some(last) if last.library == import.library && last.symbol == import.symbol => {
+                merged += 1;
+                kept.len() - 1
+            }
+            _ => {
+                kept.push(import);
+                kept.len() - 1
+            }
+        };
+        let final_index = u32::try_from(position).unwrap_or(u32::MAX);
+        if map.insert(provisional, final_index).is_some() {
+            return Err(FinalizeError::DuplicateProvisionalIndex {
+                collection: "container.imports",
+                index: provisional,
+            });
+        }
+    }
+
+    for (position, import) in kept.iter_mut().enumerate() {
+        import.index = u32::try_from(position).unwrap_or(u32::MAX);
+    }
+    *imports = kept;
+    Ok((map, merged))
 }
 
 /// Assign post-sort indices and return the provisional → final map.

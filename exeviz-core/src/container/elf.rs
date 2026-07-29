@@ -21,7 +21,9 @@ use object::elf;
 use object::read::elf::{
     Dyn, FileHeader, ProgramHeader, Rel, Rela, SectionHeader, SectionTable, Sym,
 };
-use object::{Endianness, SectionIndex, StringTable};
+#[allow(clippy::disallowed_types)]
+use object::StringTable;
+use object::{Endianness, SectionIndex};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
@@ -88,6 +90,12 @@ where
                     ParseWarningCode::MalformedSectionTable,
                     format!("section name table unreadable: {e}; names dropped"),
                 );
+                // The only `StringTable` in the module, and it is empty:
+                // `SectionTable::new` demands one and nothing reads it, since
+                // section names come from `name_at` over the name table's
+                // bytes. The type is otherwise banned (`clippy.toml`) because
+                // every `object` API that resolves a name takes one.
+                #[allow(clippy::disallowed_types)]
                 SectionTable::new(headers, StringTable::default())
             }
             _ => {
@@ -520,7 +528,7 @@ fn section_role(name: &str, sh_type: u32, sh_flags: u64) -> SectionRole {
 ///
 /// The bytes rather than `object`'s `StringTable`, because a name lookup
 /// through that scans to the first NUL in the whole table and nothing bounds
-/// how far that is — see [`string_at`].
+/// how far that is — see [`name_at`].
 struct Symbols<'data, Elf: FileHeader> {
     symbols: &'data [Elf::Sym],
     strings: &'data [u8],
@@ -592,24 +600,6 @@ where
         .unwrap_or(&[])
 }
 
-/// Read a NUL-terminated name out of a string table's bytes, scanning at most
-/// [`super::NAME_LEN_CAP`] + 1 of them.
-///
-/// `StringTable::get` scans to the first NUL in the whole table, and nothing
-/// bounds how far that is: 300,000 `.dynsym` entries pointing into one
-/// unterminated 4 MiB `.dynstr` is 10.9 MiB of file and was **13.1 s** of
-/// parse — 27.8 s at 14.8 MiB, quadratic in file size, and ~20 minutes at the
-/// 100 MiB §12.1 budgets 20 s for. The name is truncated to `NAME_LEN_CAP`
-/// anyway, so that is how far the read goes; where `object` refuses a name
-/// with no terminator this returns the truncation, which §4.1 prefers to
-/// dropping the symbol.
-fn string_at(strings: &[u8], offset: u64) -> Option<&[u8]> {
-    let rest = strings.get(usize::try_from(offset).ok()?..)?;
-    let window = &rest[..rest.len().min(super::NAME_LEN_CAP + 1)];
-    let end = window.iter().position(|b| *b == 0).unwrap_or(window.len());
-    Some(&window[..end])
-}
-
 /// Imports are undefined dynamic symbols; exports are defined ones (§3.3).
 ///
 /// The library of an import comes from the symbol version table first: a
@@ -650,7 +640,7 @@ where
         if import_capped && export_capped {
             break;
         }
-        let raw_name = match string_at(dynamic.strings, u64::from(sym.st_name(endian))) {
+        let raw_name = match name_at(dynamic.strings, u64::from(sym.st_name(endian))) {
             Some(n) => n,
             None => {
                 name_failures += 1;
@@ -780,7 +770,7 @@ where
         if examined > NEEDED_CAP {
             break;
         }
-        if let Some(raw) = string_at(strings, entry.val(endian)) {
+        if let Some(raw) = name_at(strings, entry.val(endian)) {
             match names.take_library(raw) {
                 Some(name) => out.push(name),
                 None => break,

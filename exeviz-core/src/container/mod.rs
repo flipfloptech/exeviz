@@ -59,14 +59,35 @@
 //!
 //! # One way to read a name
 //!
-//! That last rule was rediscovered six times — once per table that resolves
-//! names through a string table — so it is now structural rather than
-//! remembered. `name_at` (private, in this module) is the only name reader
-//! there is: it takes a string table's *bytes* and an offset, and reads at
-//! most [`NAME_LEN_CAP`] + 1 of them. Every name in both backends comes from it,
-//! `object`'s name-resolving APIs are listed in `clippy.toml`'s
-//! `disallowed-methods`, and `scripts/lint-wall.sh` greps this directory for
-//! them, so the next table added here cannot quietly reintroduce the defect.
+//! That last rule was rediscovered seven times — once per table that resolves
+//! names through a string table — so it is enforced rather than remembered.
+//! `name_at` (private, in this module) is the only name reader there is: it
+//! takes a string table's *bytes* and an offset, and reads at most
+//! [`NAME_LEN_CAP`] + 1 of them. Every name in both backends comes from it.
+//!
+//! What the enforcement actually guarantees, in the order the checks bite:
+//!
+//! * **`clippy.toml` names eighteen `object` APIs** as `disallowed-methods` —
+//!   every one that resolves a name or materializes a table — and bans
+//!   `StringTable` as a `disallowed-type`, so the argument those APIs need
+//!   cannot be *written* here. One `#[allow]` in elf.rs covers the empty table
+//!   `SectionTable::new` demands and nothing reads.
+//! * **`scripts/lint-wall.sh` refuses the shape rather than the API**: no
+//!   method whose name contains `name` or `string` may be called anywhere in
+//!   this directory, with a short list of checked-safe exceptions (raw header
+//!   fields, `to_string`, and this module's own readers). An API `object`
+//!   grows tomorrow fails by default; the list in clippy.toml would not have
+//!   caught it, which is exactly how five siblings of the banned calls —
+//!   `SymbolTable::symbol_name`, `Verneed::file`, `Vernaux::name`,
+//!   `Verdaux::name`, `ExportTable::forward_string` — passed an earlier
+//!   version of this wall.
+//!
+//! Between them: a name-resolving call needs a `StringTable`, every way to
+//! obtain one here is refused by one wall or the other, and the six ways of
+//! spelling such a call that have been tried are refused by both. That is a
+//! bounded claim about mechanism, not a proof — a determined contributor can
+//! still write an unbounded read (`memchr` on a slice, say). What it buys is
+//! that doing so is now deliberate rather than the obvious path.
 //!
 //! Both are reported as [`ParseWarningCode::BudgetExhausted`] (§9.5) and both
 //! are consumed in table order, so which entries survive is deterministic.

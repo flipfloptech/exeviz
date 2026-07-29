@@ -139,17 +139,42 @@ fi
 # Every container name is "bytes at an offset, up to the next NUL", and every
 # library API that resolves one scans to that NUL with no bound but the size of
 # the string table — once per table entry. The parser rediscovered that defect
-# six times (§4.1), so `container::name_at` is now the only reader and the
-# alternatives are banned. clippy.toml carries the same list as
-# `disallowed-methods`; this scan is the belt to that brace, because it also
-# catches a call written through a re-export or a type alias clippy resolves
-# differently. Comment-only lines are skipped so the module may name what it
-# forbids.
-name_api='\.(section_name|name_from_pointer|hint_name)\(|StringTable::(get|new)\(|\.versions\(endian|\.exports\(\)'
-name_hits=$(grep -rnE "$name_api" --include='*.rs' exeviz-core/src/container \
-    | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' || true)
+# seven times (§4.1), so `container::name_at` is the only reader and everything
+# else is refused.
+#
+# clippy.toml refuses those APIs *by name*, which is precise but is a list: when
+# this scan was a list too, five unlisted siblings passed both walls
+# (`SymbolTable::symbol_name`, `Verneed::file`, `Vernaux::name`,
+# `Verdaux::name`, `ExportTable::forward_string`). So this half is a rule about
+# the shape of the call, inverted: **any** method whose name contains `name` or
+# `string` is refused, and the handful that are safe are listed here instead.
+# A name-resolving API in `object` — including one not written yet — is spelled
+# that way and fails by default; the module's own bounded readers are free
+# functions (`name_at`, `section_name`, `raw_section_name`, `coff_strings`,
+# `decode_name`, `fold_library`), which a method-call pattern does not match.
+#
+# The exemptions, each one checked rather than assumed:
+#   .sh_name/.st_name/.vn_*/.vd_* — raw `u32` header fields (an offset, which
+#                                   is then read with `name_at`)
+#   .string_section()            — returns a `SectionIndex`, not a string
+#   .name_iter()                 — returns `(u32, u16)` pairs, not strings
+#   .to_string()                 — `std::fmt::Display`
+#   .thunk_name()                — this module's own bounded PE reader
+#   StringTable::default()       — an *empty* table, which reads nothing; it is
+#                                  the one `StringTable` the module names, and
+#                                  clippy.toml bans the type so that use also
+#                                  carries an `#[allow]` and a reason
+# Adding to that list is a deliberate act; adding a new unbounded reader is not.
+# Comment-only lines are skipped so the module may name what it forbids.
+name_method='\.[a-z_]*(name|string)[a-z_]*\('
+name_ctor='StringTable::|\.versions\(endian|\.exports\(\)'
+name_safe='\.(sh_name|st_name|vn_[a-z]*|vna_[a-z]*|vd_[a-z]*|vda_[a-z]*|string_section|name_iter|to_string|thunk_name)\(|StringTable::default\(\)'
+name_hits=$(grep -rnE "$name_method|$name_ctor" --include='*.rs' exeviz-core/src/container \
+    | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' \
+    | grep -vE "$name_safe" \
+    | grep -vE '#\[allow\(clippy::disallowed_types\)\]' || true)
 if [ -n "$name_hits" ]; then
-    fail "unbounded name resolution in the container parser (§4.1 — use container::name_at):"$'\n'"$name_hits"
+    fail "name resolution outside container::name_at (§4.1 — a call whose name says it resolves a name):"$'\n'"$name_hits"
 else
     echo "lint-wall: ok: container names are read only through name_at"
 fi

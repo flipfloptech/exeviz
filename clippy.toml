@@ -52,6 +52,13 @@ disallowed-types = [
     # §10 — no clock, no ambient state.
     { path = "std::time::SystemTime", reason = "wall-clock reads are a determinism hole (no tIME chunk, no timestamps in output — §2.4, §10)" },
     { path = "std::time::Instant", reason = "clock reads must not influence output; timing belongs in benches only (§10)" },
+    # §4.1 — every `object` API that resolves a name takes one of these, so
+    # banning the type is what stops the *next* such API being reached for
+    # rather than the ones already listed under `disallowed-methods`. The
+    # container parser needs it in exactly one place (an empty table for a
+    # `SectionTable` whose names it never asks for), which carries the
+    # `#[allow]` and the reason.
+    { path = "object::read::StringTable", reason = "an unbounded scan-to-NUL reader; container names come from container::name_at over the table's bytes (§4.1)" },
 ]
 
 disallowed-methods = [
@@ -150,6 +157,12 @@ disallowed-methods = [
     { path = "object::read::pe::ExportTable::name_from_pointer", reason = "unbounded scan-to-NUL, once per export name; use container::name_at (§4.1)" },
     { path = "object::read::pe::ExportTable::exports", reason = "materializes one record per address-table entry before any cap can apply (§9.6, §12.1)" },
     { path = "object::pe::ImageSectionHeader::name", reason = "resolves the /N long form through StringTable::get; use container::name_at (§4.1)" },
+    # The siblings one wrapper deeper: same scan, different spelling.
+    { path = "object::read::elf::SymbolTable::symbol_name", reason = "Sym::name with the string table filled in; use container::name_at (§4.1)" },
+    { path = "object::elf::Verneed::file", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::elf::Vernaux::name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::elf::Verdaux::name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::read::pe::ExportTable::forward_string", reason = "unbounded scan-to-NUL; a forwarder is a range test, not a string (§4.1)" },
 ]
 
 disallowed-macros = [

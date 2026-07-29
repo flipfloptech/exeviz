@@ -135,6 +135,40 @@ fn interned_libraries_are_charged_once() {
     assert_eq!(&*refused, "");
 }
 
+/// `name_at` reads a bounded window, and this is the assertion that says so.
+///
+/// Everything else about it is pinned by behaviour the unbounded version also
+/// produces — a name with no terminator comes back truncated either way — so
+/// removing the window left every test in the suite passing and only the clock
+/// different (1 s to 82 s). The clock is lint-banned outside benches (§10);
+/// the window's *output* is not, and it is the thing the whole structural fix
+/// rests on.
+#[test]
+fn name_at_reads_a_bounded_window() {
+    // A table with no terminator anywhere: the read stops at the window, not
+    // at the end of the table.
+    let huge = vec![b'a'; 8 * NAME_LEN_CAP];
+    let read = name_at(&huge, 0).expect("a name, truncated");
+    assert!(
+        read.len() <= NAME_LEN_CAP + 1,
+        "read {} bytes of a {}-byte table",
+        read.len(),
+        huge.len()
+    );
+
+    // The same from an offset inside it, and past its end.
+    let read = name_at(&huge, 3).expect("still a name");
+    assert!(read.len() <= NAME_LEN_CAP + 1);
+    assert_eq!(name_at(&huge, huge.len() as u64 + 1), None);
+    assert_eq!(name_at(&huge, u64::MAX), None);
+
+    // A table with no bytes has no names in it, not an empty one.
+    assert_eq!(name_at(&[], 0), None);
+
+    // And an ordinary terminated name is returned whole.
+    assert_eq!(name_at(b"\0.text\0.data\0", 1), Some(&b".text"[..]));
+}
+
 /// The caps bound the *decoded* name, not the bytes handed to the decoder.
 ///
 /// Lossy decoding is not length-preserving: every invalid byte becomes a

@@ -1,0 +1,665 @@
+//! The analysis pipeline (design §4) and the container → §3 schema mapping.
+//!
+//! §4 fixes the stage order: container parse → fused byte pass → function
+//! discovery → CFG metrics → classification → strings → packer heuristic →
+//! fingerprint → `finalize()`. This module owns that sequence and the join
+//! between the stages' internal representations and the serialized schema.
+//! Stages land PR by PR; the ones that have not landed leave their fields at
+//! the empty-but-present values §3 defines for them, so the sidecar is a valid
+//! `Features` at every point along the way.
+//!
+//! # What runs today
+//!
+//! | Stage | §4 | Status |
+//! |---|---|---|
+//! | container parse | §4.1 | [`crate::container`] |
+//! | fused byte pass | §4.2–4.3 | [`crate::bytepass`] |
+//! | function discovery | §4.4 | later; `code` is empty-but-present (§3.1) |
+//! | CFG metrics | §4.5 | later |
+//! | classification | §4.6 | later; see `provisional_class_map` below |
+//! | strings | §4.7 | later; `container.strings` is empty |
+//! | packer heuristic | §4.9 | later |
+//! | fingerprint | §5 | later; `identity` carries the zero fingerprint |
+//! | `finalize()` | §3.9 | [`Features::finalize`] |
+//!
+//! # The mapping is a rename, and the places where it is not
+//!
+//! §3.3 and the `container` module's own docs define most of this join
+//! field-for-field — `ParsedSection::role` is `Section::kind`, `file.start` is
+//! `file_off`, and so on. Four decisions are not renames and are made here,
+//! each with its reasoning at the function that makes it:
+//!
+//! * `section_entropy_q` — §3.3's coverage-weighted mean over the byte
+//!   pass's windows, taken through [`EntropyCurve::mean_q`] so that the
+//!   producer and `Features::verify` share one implementation of the rule.
+//! * `reloc_density` — §3.3 says "lowest loaded VA" and stops there;
+//!   `loaded_va_span` states the whole rule the buckets need.
+//! * `provisional_class_map` — §4.6's classifier is PR 7's, but §3.4's
+//!   gap-free invariant is checked *now*, so this pass emits the one map it
+//!   can honestly produce.
+//! * `placeholder_identity` — §5's producer is PR 8's, and `Features::verify`
+//!   requires 64 hex characters regardless.
+
+use std::path::Path;
+
+use crate::bytepass;
+use crate::container::{
+    self, ContainerArch, ContainerError, ContainerFormat, ContainerParse, ParseWarningCode,
+    SectionRole, SegmentRole,
+};
+use crate::features::limits::{BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, MAX_RELOC_BUCKETS};
+use crate::features::{
+    Arch, BinaryFormat, ByteClass, ByteFeatures, ClassMap, ClassMapBuilder, CodeFeatures,
+    Container, DiscoveryProvenance, EntropyCurve, Export, Features, FingerprintKind, Identity,
+    Import, InputInfo, RelocDensity, Section, SectionKind, Segment, SegmentKind, StringSample,
+    Warning, WarningCode, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION,
+    TOOL_VERSION,
+};
+
+/// Analyze one input and return its finalized [`Features`] (§4).
+///
+/// `input_name` is the path the user named; only its last component reaches
+/// the sidecar (§3.1 — `InputInfo::filename` is a basename), and the §3.3 name
+/// cap is applied by `finalize()` like every other name.
+///
+/// # Errors
+/// [`ContainerError`] — and only that. §9.1 makes container identification the
+/// single fatal outcome: an empty file, a file that is neither ELF nor PE, or
+/// one whose mandatory headers are unusable. Everything after identification
+/// degrades into `Features::warnings` and the run still produces a sidecar.
+/// (`--raw-salvage`, §4.10, is the opt-in that analyzes the first two of those
+/// anyway; it lands with PR 17.)
+///
+/// # Panics
+/// Only through [`Features::finalize`], and only on a structural invariant
+/// violation — a bug in this crate, never a property of the input (§9.6). The
+/// CLI turns that panic into exit code 4.
+pub fn analyze(data: &[u8], input_name: &str) -> Result<Features, ContainerError> {
+    // Stage 1 — container parse (§4.1). The only fatal stage there is.
+    let parse = container::parse(data)?;
+    // Stage 2 — the fused byte pass (§4.2). One traversal, all of Tier 1.
+    let bytes = bytepass::run(data);
+    Ok(assemble(data, input_name, &parse, bytes))
+}
+
+/// Build the schema value from the stage outputs and close it with §3.9's
+/// `finalize()`.
+fn assemble(
+    data: &[u8],
+    input_name: &str,
+    parse: &ContainerParse,
+    bytes: bytepass::BytePass,
+) -> Features {
+    let file_size = data.len() as u64;
+    let entropy = bytes.entropy;
+
+    let container = Container {
+        sections: sections(parse, file_size, &entropy),
+        segments: segments(parse),
+        imports: imports(parse),
+        exports: exports(parse),
+        relocs: reloc_density(parse),
+        // §4.7's scanner is PR 7's; "no strings detected" is also the
+        // pre-scan state, and it is what an empty `StringSample` says.
+        strings: StringSample::empty(),
+    };
+
+    let mut features = Features {
+        format_version: FEATURES_FORMAT_VERSION,
+        analysis_version: ANALYSIS_VERSION,
+        tool_version: TOOL_VERSION.to_owned(),
+        input: InputInfo {
+            filename: basename(input_name),
+            file_size,
+            file_blake3: blake3::hash(data).to_hex().to_string(),
+            format: format_of(parse.format),
+            arch: arch_of(&parse.arch),
+            little_endian: parse.little_endian,
+            entry_va: parse.entry_va,
+        },
+        identity: placeholder_identity(),
+        container,
+        bytes: ByteFeatures {
+            entropy,
+            digram: bytes.digram,
+            trigram: bytes.trigram,
+            class_map: provisional_class_map(file_size),
+        },
+        // §3.1: empty-but-present until PRs 5–6 fill it in.
+        code: CodeFeatures::empty(),
+        warnings: warnings(parse),
+        finalized: false,
+    };
+    features.finalize();
+    features
+}
+
+/// `InputInfo::filename` is a basename (§3.1).
+///
+/// Taken here rather than trusted from the caller: the schema says basename,
+/// and a full path in that field would put the analysing machine's directory
+/// layout into the sidecar and into §7.4.5's furniture line.
+fn basename(input_name: &str) -> String {
+    Path::new(input_name).file_name().map_or_else(
+        || input_name.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Renames (§3.1, §3.3)
+// ---------------------------------------------------------------------------
+
+fn format_of(format: ContainerFormat) -> BinaryFormat {
+    match format {
+        ContainerFormat::Elf32 => BinaryFormat::Elf32,
+        ContainerFormat::Elf64 => BinaryFormat::Elf64,
+        ContainerFormat::Pe32 => BinaryFormat::Pe32,
+        ContainerFormat::Pe32Plus => BinaryFormat::Pe32Plus,
+    }
+}
+
+fn arch_of(arch: &ContainerArch) -> Arch {
+    match arch {
+        ContainerArch::X86 => Arch::X86,
+        ContainerArch::X86_64 => Arch::X86_64,
+        // §3.1: `Other` carries the object-crate architecture name, so the
+        // sidecar records what was seen rather than "unknown".
+        ContainerArch::Other(name) => Arch::Other(name.clone()),
+    }
+}
+
+fn section_kind_of(role: SectionRole) -> SectionKind {
+    match role {
+        SectionRole::Code => SectionKind::Code,
+        SectionRole::Data => SectionKind::Data,
+        SectionRole::Rodata => SectionKind::Rodata,
+        SectionRole::Bss => SectionKind::Bss,
+        SectionRole::ImportTable => SectionKind::ImportTable,
+        SectionRole::ExportTable => SectionKind::ExportTable,
+        SectionRole::Relocations => SectionKind::Relocations,
+        SectionRole::Resources => SectionKind::Resources,
+        SectionRole::DebugInfo => SectionKind::DebugInfo,
+        SectionRole::Symbols => SectionKind::Symbols,
+        SectionRole::Strings => SectionKind::Strings,
+        SectionRole::Header => SectionKind::Header,
+        SectionRole::Other => SectionKind::Other,
+    }
+}
+
+fn segment_kind_of(role: SegmentRole) -> SegmentKind {
+    match role {
+        SegmentRole::Load => SegmentKind::Load,
+        SegmentRole::Dynamic => SegmentKind::Dynamic,
+        SegmentRole::Interp => SegmentKind::Interp,
+        SegmentRole::Note => SegmentKind::Note,
+        SegmentRole::Tls => SegmentKind::Tls,
+        SegmentRole::GnuStack => SegmentKind::GnuStack,
+        SegmentRole::GnuRelro => SegmentKind::GnuRelro,
+        SegmentRole::Other => SegmentKind::Other,
+    }
+}
+
+/// §3.7's codes are §4.1's codes with the same names and the same relative
+/// order, so this is a rename and the "code rank asc" sort survives it.
+fn warning_code_of(code: ParseWarningCode) -> WarningCode {
+    match code {
+        ParseWarningCode::TruncatedFile => WarningCode::TruncatedFile,
+        ParseWarningCode::MalformedSectionTable => WarningCode::MalformedSectionTable,
+        ParseWarningCode::SectionClamped => WarningCode::SectionClamped,
+        ParseWarningCode::OverlappingSections => WarningCode::OverlappingSections,
+        ParseWarningCode::MalformedImports => WarningCode::MalformedImports,
+        ParseWarningCode::MalformedRelocs => WarningCode::MalformedRelocs,
+        ParseWarningCode::NoSymbols => WarningCode::NoSymbols,
+        ParseWarningCode::BudgetExhausted => WarningCode::BudgetExhausted,
+        ParseWarningCode::SectionCountCapReached => WarningCode::SectionCountCapReached,
+    }
+}
+
+/// Sections (§3.3), in table order with provisional indices — `finalize()`
+/// sorts them and assigns the real ones (§3.9).
+fn sections(parse: &ContainerParse, file_size: u64, entropy: &EntropyCurve) -> Vec<Section> {
+    parse
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(position, section)| Section {
+            index: provisional_index(position),
+            name: section.name.clone(),
+            kind: section_kind_of(section.role),
+            va: section.va,
+            vsize: section.vsize,
+            file_off: section.file.start,
+            file_size: section.file.len,
+            perms: section.perms,
+            entropy_q: section_entropy_q(
+                entropy,
+                file_size,
+                section.file.start,
+                section.file.end(),
+            ),
+            // §4.6's tally is the classifier's, and it is computed from the
+            // class map: zeros until PR 7 produces both together.
+            class_tally: [0; BYTE_CLASS_COUNT],
+        })
+        .collect()
+}
+
+/// §3.3's `Section::entropy_q`: the coverage-weighted mean of the byte pass's
+/// windows over the section's file range, or `0` where there is no answer.
+///
+/// Taken through [`EntropyCurve::mean_q`] rather than recomputed, for two
+/// reasons that are really one: there is no second entropy pass (§3.3), and
+/// `Features::verify` checks this field against exactly that call — a private
+/// reimplementation here would be a second rule that happens to agree until it
+/// does not. The `0` is normative rather than a fallback: a section with no
+/// file bytes (`.bss` is `SHT_NOBITS`, so essentially every ELF has one) has
+/// no mean, and §3.3 fixes the value the schema records for it.
+fn section_entropy_q(entropy: &EntropyCurve, file_size: u64, start: u64, end: u64) -> u16 {
+    entropy.mean_q(file_size, start, end).unwrap_or(0)
+}
+
+/// Segments (§3.3), in table order with provisional indices.
+fn segments(parse: &ContainerParse) -> Vec<Segment> {
+    parse
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(position, segment)| Segment {
+            index: provisional_index(position),
+            kind: segment_kind_of(segment.role),
+            raw_kind: segment.raw_kind,
+            va: segment.va,
+            vsize: segment.vsize,
+            file_off: segment.file.start,
+            file_size: segment.file.len,
+            perms: segment.perms,
+        })
+        .collect()
+}
+
+/// Imports (§3.3), in table order with provisional indices.
+///
+/// The library name is materialized once per import, which is what §3.3's
+/// owned `String` costs; the parser's 256-byte `LIBRARY_NAME_CAP` is what
+/// keeps that bounded (67 MiB at its own import cap) without this mapping
+/// needing a cache. `call_count` stays 0: it is the call-graph aggregate
+/// `finalize()` recomputes from `code.call_edges` (§3.9 step 3), which PR 6
+/// fills.
+fn imports(parse: &ContainerParse) -> Vec<Import> {
+    parse
+        .imports
+        .iter()
+        .enumerate()
+        .map(|(position, import)| Import {
+            index: provisional_index(position),
+            library: import.library.to_string(),
+            symbol: import.symbol.clone(),
+            call_count: 0,
+        })
+        .collect()
+}
+
+/// Exports (§3.3). A forwarder's `va` is 0, which is the address it has in
+/// this image; the flag itself has no schema home and is dropped.
+fn exports(parse: &ContainerParse) -> Vec<Export> {
+    parse
+        .exports
+        .iter()
+        .map(|export| Export {
+            name: export.name.clone(),
+            va: export.va,
+        })
+        .collect()
+}
+
+/// Warnings (§3.7), plus the one this stage can state on its own.
+///
+/// `UnsupportedIsaTier2` is emitted here, for a non-x86 image, because it is a
+/// fact the container parse establishes and v1 will never decode those
+/// architectures (§1.2, §9.2) — the sidecar should say so rather than leave a
+/// reader to infer it from an empty `code` tier. x86 images get **no** such
+/// warning even though their `code` tier is equally empty today: that is a
+/// missing producer, not a property of the input, and claiming otherwise would
+/// make the sidecar lie about the binary. PR 5 must not emit a second one.
+fn warnings(parse: &ContainerParse) -> Vec<Warning> {
+    let mut warnings: Vec<Warning> = parse
+        .warnings
+        .iter()
+        .map(|warning| Warning::new(warning_code_of(warning.code), warning.detail.clone()))
+        .collect();
+    if let ContainerArch::Other(name) = &parse.arch {
+        warnings.push(Warning::new(
+            WarningCode::UnsupportedIsaTier2,
+            format!("{name}: Tier 2 analysis is x86 and x86-64 only (§1.2); Tier 1 is complete"),
+        ));
+    }
+    warnings
+}
+
+/// Provisional index for a producer's collection (§3.9): position in table
+/// order. `finalize()` sorts and re-assigns; these only have to be unique.
+fn provisional_index(position: usize) -> u32 {
+    u32::try_from(position).unwrap_or(u32::MAX)
+}
+
+// ---------------------------------------------------------------------------
+// Relocation density (§3.3)
+// ---------------------------------------------------------------------------
+
+/// Bucket the parsed relocation VAs into §3.3's `RelocDensity`.
+///
+/// §3.3 defines the shape (4,096-byte buckets doubled until at most 65,536 of
+/// them, saturating `u16` counts, `base_va` the lowest loaded VA) and leaves
+/// two questions the buckets cannot avoid; both are answered here.
+///
+/// * **What span do the buckets cover?** [`loaded_va_span`]: from the lowest
+///   loaded VA to the highest, over segments if the image has any and over
+///   sections otherwise.
+/// * **What happens to a relocation outside it?** It is counted in `total` and
+///   in no bucket. A relocation that patches an address the image does not
+///   map is a malformed table (§4.1's own corpus has them), and the
+///   alternatives are worse: widening the span to fit one hostile VA at
+///   `2^63` would coarsen every bucket in the file to `2^48` bytes and erase
+///   the density that is the field's whole purpose, while clamping it into the
+///   edge bucket would invent a relocation at an address that has none.
+///   `total` stays honest either way, and it is what §3.3 documents as the
+///   count.
+fn reloc_density(parse: &ContainerParse) -> RelocDensity {
+    let total = parse.relocs.len() as u64;
+    let Some((base_va, end_va)) = loaded_va_span(parse) else {
+        // Nothing is mapped, so there is nowhere to bucket: the vacuous
+        // density §4.10 also uses, with the real total.
+        return RelocDensity {
+            total,
+            ..RelocDensity::empty()
+        };
+    };
+
+    let span = end_va.saturating_sub(base_va);
+    let bucket_bytes = RelocDensity::bucket_bytes_for(span);
+    // ≤ MAX_RELOC_BUCKETS by the doubling rule, and the `min` says so to the
+    // allocator as well as to the reader (§9.6: no unbounded allocation).
+    let buckets = usize::try_from(span.div_ceil(bucket_bytes).min(MAX_RELOC_BUCKETS)).unwrap_or(0);
+    let mut counts = vec![0u16; buckets];
+    for reloc in &parse.relocs {
+        let Some(offset) = reloc.va.checked_sub(base_va) else {
+            continue;
+        };
+        let bucket = usize::try_from(offset / bucket_bytes).unwrap_or(usize::MAX);
+        if let Some(count) = counts.get_mut(bucket) {
+            *count = count.saturating_add(1);
+        }
+    }
+    RelocDensity::from_counts(bucket_bytes, base_va, &counts, total)
+}
+
+/// The image's loaded VA span, `[lowest, highest)`, or `None` when nothing is
+/// mapped.
+///
+/// Segments are the loaded view where the container has one (ELF `PT_LOAD`,
+/// and the PE backend reports one segment per mapped section), so they are
+/// preferred; sections are the fallback for an ELF with no program headers —
+/// a relocatable object, or a hostile file whose `e_phnum` is zero. Only
+/// entries with a nonzero virtual size participate: a zero-size segment
+/// declares no addresses, and letting one at VA 0 set the base would put the
+/// whole image in the last bucket.
+fn loaded_va_span(parse: &ContainerParse) -> Option<(u64, u64)> {
+    let from_segments = parse
+        .segments
+        .iter()
+        .filter(|segment| segment.role == SegmentRole::Load && segment.vsize > 0)
+        .map(|segment| (segment.va, segment.va.saturating_add(segment.vsize)))
+        .fold(None, widen_span);
+    if from_segments.is_some() {
+        return from_segments;
+    }
+    parse
+        .sections
+        .iter()
+        .filter(|section| section.vsize > 0)
+        .map(|section| (section.va, section.va.saturating_add(section.vsize)))
+        .fold(None, widen_span)
+}
+
+/// Extend a `[lowest, highest)` accumulator by one range.
+fn widen_span(span: Option<(u64, u64)>, (start, end): (u64, u64)) -> Option<(u64, u64)> {
+    match span {
+        Some((low, high)) => Some((low.min(start), high.max(end))),
+        None => Some((start, end)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Placeholders for stages that have not landed
+// ---------------------------------------------------------------------------
+
+/// The class map this pass can honestly produce: one `Data` run over the whole
+/// file (§3.4's gap-free invariant), split at `u32::MAX` for inputs above
+/// 4 GiB.
+///
+/// §4.6's classifier is PR 7's, and it is a **precedence** rule: a byte is
+/// `ZeroRun` only if it is not first `Header`, `Relocation`, `SymbolTable`,
+/// `ImportStub`, `Code` or a string — and four of those six producers do not
+/// exist yet. This pass does detect runs ([`bytepass::ByteRun`]) and does know
+/// which windows clear §3.6's high-entropy threshold, but emitting either as a
+/// class now would put bytes in classes the finished classifier will move them
+/// out of: a zero run inside the ELF header is `Header`, not `ZeroRun`. A map
+/// that is provisionally coarse is honest; one that is confidently wrong is
+/// not, and both are replaced wholesale by PR 7.
+///
+/// `Data` is the right coarse value: §3.6 defines it as "the default for
+/// mapped, unclassified bytes", which is exactly what these bytes are.
+fn provisional_class_map(file_size: u64) -> ClassMap {
+    let mut builder = ClassMapBuilder::new();
+    builder.push(ByteClass::Data, file_size);
+    builder.finish()
+}
+
+/// The identity block before PR 8 computes one (§3.2, §5).
+///
+/// `Features::verify` requires 64 canonical lower-case hex characters, so the
+/// field cannot simply be empty. Zero is the value that cannot be mistaken for
+/// a fingerprint: no BLAKE3 output is all zeros, `ByteOnly` is what §5.6's
+/// triggers give an input with no decoded functions, and the `discovery`
+/// provenance records — truthfully — that no seed fired.
+fn placeholder_identity() -> Identity {
+    Identity {
+        kind: FingerprintKind::ByteOnly,
+        fingerprint: "0".repeat(FINGERPRINT_HEX_LEN),
+        normalization_version: NORMALIZATION_VERSION,
+        sketch: [0; 8],
+        discovery: DiscoveryProvenance::none(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::{
+        FileRange, ParsedReloc, ParsedSection, ParsedSegment, PERM_R, PERM_W, PERM_X,
+    };
+
+    /// A parse with nothing in it, for the mapping decisions that only look at
+    /// one collection.
+    fn empty_parse() -> ContainerParse {
+        ContainerParse {
+            format: ContainerFormat::Elf64,
+            arch: ContainerArch::X86_64,
+            little_endian: true,
+            entry_va: 0,
+            image_base: 0,
+            sections: Vec::new(),
+            segments: Vec::new(),
+            imports: Vec::new(),
+            exports: Vec::new(),
+            relocs: Vec::new(),
+            needed_libraries: Vec::new(),
+            header_ranges: Vec::new(),
+            has_symbols: false,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn section(va: u64, vsize: u64) -> ParsedSection {
+        ParsedSection {
+            name: ".text".to_owned(),
+            role: SectionRole::Code,
+            va,
+            vsize,
+            file: FileRange { start: 0, len: 0 },
+            perms: PERM_R | PERM_X,
+            raw_type: 1,
+            raw_flags: 0,
+        }
+    }
+
+    fn segment(role: SegmentRole, va: u64, vsize: u64) -> ParsedSegment {
+        ParsedSegment {
+            role,
+            raw_kind: 1,
+            va,
+            vsize,
+            file: FileRange { start: 0, len: 0 },
+            perms: PERM_R | PERM_W,
+        }
+    }
+
+    #[test]
+    fn the_filename_is_a_basename() {
+        assert_eq!(basename("/usr/bin/ls"), "ls");
+        assert_eq!(basename("ls"), "ls");
+        assert_eq!(basename("./a/b/c.exe"), "c.exe");
+        // A path with no final component keeps whatever was given rather than
+        // producing an empty filename.
+        assert_eq!(basename("/"), "/");
+        assert_eq!(basename(""), "");
+    }
+
+    #[test]
+    fn the_loaded_span_prefers_segments_and_falls_back_to_sections() {
+        let mut parse = empty_parse();
+        assert_eq!(loaded_va_span(&parse), None);
+
+        // Sections alone: the span is theirs.
+        parse.sections = vec![section(0x40_0000, 0x1000), section(0x40_2000, 0x800)];
+        assert_eq!(loaded_va_span(&parse), Some((0x40_0000, 0x40_2800)));
+
+        // A zero-size section at VA 0 must not drag the base down — it maps no
+        // addresses at all.
+        parse.sections.push(section(0, 0));
+        assert_eq!(loaded_va_span(&parse), Some((0x40_0000, 0x40_2800)));
+
+        // Segments win when there are any loadable ones …
+        parse.segments = vec![
+            segment(SegmentRole::GnuStack, 0, 0),
+            segment(SegmentRole::Load, 0x60_0000, 0x2000),
+        ];
+        assert_eq!(loaded_va_span(&parse), Some((0x60_0000, 0x60_2000)));
+        // … but a program header table with no PT_LOAD is not a loaded view.
+        parse.segments = vec![segment(SegmentRole::Note, 0x70_0000, 0x40)];
+        assert_eq!(loaded_va_span(&parse), Some((0x40_0000, 0x40_2800)));
+    }
+
+    #[test]
+    fn relocations_are_bucketed_over_the_loaded_span() {
+        let mut parse = empty_parse();
+        parse.segments = vec![segment(SegmentRole::Load, 0x40_0000, 3 * 4_096)];
+        parse.relocs = vec![
+            ParsedReloc {
+                va: 0x40_0000,
+                raw_type: 1,
+            },
+            ParsedReloc {
+                va: 0x40_0004,
+                raw_type: 1,
+            },
+            ParsedReloc {
+                va: 0x40_2000,
+                raw_type: 1,
+            },
+        ];
+        let density = reloc_density(&parse);
+        assert_eq!(density.base_va, 0x40_0000);
+        assert_eq!(density.bucket_bytes, 4_096);
+        assert_eq!(density.total, 3);
+        assert_eq!(density.counts().expect("decodes"), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn relocations_outside_the_loaded_span_are_counted_but_not_bucketed() {
+        let mut parse = empty_parse();
+        parse.segments = vec![segment(SegmentRole::Load, 0x40_0000, 4_096)];
+        parse.relocs = vec![
+            ParsedReloc {
+                va: 0x40_0010,
+                raw_type: 1,
+            },
+            // Below the base and far past the end: a malformed table (§4.1),
+            // which must neither panic nor invent a bucket.
+            ParsedReloc { va: 0, raw_type: 1 },
+            ParsedReloc {
+                va: u64::MAX,
+                raw_type: 1,
+            },
+        ];
+        let density = reloc_density(&parse);
+        assert_eq!(density.total, 3, "total counts every relocation parsed");
+        assert_eq!(density.counts().expect("decodes"), vec![1]);
+    }
+
+    /// §3.3's doubling rule, at the span it exists for: sections near 0 and
+    /// near 2^63. The bucket count must stay inside the cap and the counts
+    /// must stay allocatable.
+    #[test]
+    fn a_hostile_virtual_address_span_stays_bounded() {
+        let mut parse = empty_parse();
+        parse.sections = vec![section(0, 0x1000), section(1 << 63, 0x1000)];
+        parse.relocs = vec![
+            ParsedReloc { va: 0, raw_type: 1 },
+            ParsedReloc {
+                va: 1 << 63,
+                raw_type: 1,
+            },
+        ];
+        let density = reloc_density(&parse);
+        assert_eq!(density.base_va, 0);
+        assert!(density.bucket_bytes.is_power_of_two());
+        let counts = density.counts().expect("decodes");
+        assert!(counts.len() as u64 <= MAX_RELOC_BUCKETS);
+        assert_eq!(counts.iter().map(|c| u64::from(*c)).sum::<u64>(), 2);
+    }
+
+    /// Nothing mapped: the vacuous density of §4.10, with the real total.
+    #[test]
+    fn an_unmapped_image_gets_the_vacuous_density() {
+        let mut parse = empty_parse();
+        parse.relocs = vec![ParsedReloc { va: 7, raw_type: 1 }];
+        let density = reloc_density(&parse);
+        assert_eq!(density.bucket_bytes, 4_096);
+        assert_eq!(density.base_va, 0);
+        assert_eq!(density.total, 1);
+        assert!(density.counts().expect("decodes").is_empty());
+    }
+
+    /// The provisional class map is gap-free for every size, including the
+    /// `u32::MAX` split §3.4 permits (which no real input reaches, and which
+    /// `finalize()` checks anyway).
+    #[test]
+    fn the_provisional_class_map_covers_the_file() {
+        for size in [0u64, 1, 4_096, u64::from(u32::MAX) + 7] {
+            let map = provisional_class_map(size);
+            assert_eq!(map.covered_len().expect("decodes"), size);
+            let runs = map.runs().expect("decodes");
+            assert!(runs.iter().all(|run| run.class == ByteClass::Data));
+            assert_eq!(
+                runs.len(),
+                if size == 0 {
+                    0
+                } else {
+                    size.div_ceil(u64::from(u32::MAX)) as usize
+                }
+            );
+        }
+    }
+}

@@ -4,20 +4,57 @@
 //! exit codes (§8.3), and stderr reporting. It contains no analysis and no
 //! rendering logic; all access goes through `exeviz-core` and `exeviz-render`
 //! (§2.3). Clap errors are remapped onto the §8.3 exit-code table by us
-//! (`try_parse`, never `Error::exit`), so a clap upgrade cannot reshuffle
-//! codes.
+//! ([`cli::parse`], `try_parse_from`, never `Error::exit`), so a clap upgrade
+//! cannot reshuffle codes.
 //!
-//! Nothing is wired yet: PR 1 is workspace scaffolding. The `features`
-//! subcommand lands in PR 4 and `render` in PR 10.
+//! One subcommand is wired: `features` (§8.1). `render` and `plates` land with
+//! the tapestry in PR 10, `fingerprint` with identity in PR 8, and `diff` in
+//! PR 16; `cli.rs` records which flags belong to which.
+//!
+//! # The three channels
+//!
+//! * **stdout** carries the payload and nothing else (§8.3) — the sidecar, or
+//!   the text of `--help`/`--version`.
+//! * **stderr** carries warnings (§3.7 — data, never a failure) and error
+//!   reports.
+//! * **the exit code** carries the §8.3 row, and is the only thing a script
+//!   has to read.
 
-/// Usage error (design §8.3, row 2) — the only outcome available until
-/// subcommands are wired.
-const EXIT_USAGE: u8 = 2;
+mod cli;
+mod error;
+mod features;
+
+use cli::{Command, Invocation};
+use error::{CliError, EXIT_SUCCESS};
 
 fn main() -> std::process::ExitCode {
-    eprintln!(
-        "exeviz {}: no subcommands are wired yet (see docs/DESIGN.md §8).",
-        env!("CARGO_PKG_VERSION")
-    );
-    std::process::ExitCode::from(EXIT_USAGE)
+    match run() {
+        Ok(()) => std::process::ExitCode::from(EXIT_SUCCESS),
+        Err(error) => {
+            error.report();
+            std::process::ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+fn run() -> Result<(), CliError> {
+    match cli::parse(std::env::args_os())? {
+        Invocation::Message(text) => print_message(&text),
+        Invocation::Run(parsed) => match parsed.command {
+            Command::Features(args) => features::run(&args),
+        },
+    }
+}
+
+/// `--help` and `--version` output: stdout, exit 0 (§8.3 row 0).
+///
+/// A failed write is still an output error — a closed pipe is exit 5, not a
+/// silent success.
+fn print_message(text: &str) -> Result<(), CliError> {
+    use std::io::Write as _;
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    write!(handle, "{text}")
+        .and_then(|()| handle.flush())
+        .map_err(|error| CliError::Output(format!("standard output: {error}")))
 }

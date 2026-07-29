@@ -1,0 +1,454 @@
+//! Unit tests for the fused byte pass (design §11.8).
+//!
+//! The load-bearing one is [`serial_and_parallel_agree`]: §4.2's parallelism
+//! is only allowed to exist because it is indistinguishable from the serial
+//! pass, so the differential test sweeps shapes, chunk geometries and thread
+//! counts rather than checking one happy path.
+
+use super::reference::log2_q16;
+use super::*;
+use crate::features::limits::{ENTROPY_Q_MAX, HIGH_ENTROPY_Q};
+
+/// A deterministic byte generator — no ambient entropy anywhere, including in
+/// tests (§6.2). `splitmix64`, the same finalizer §6.3 uses.
+fn pseudo_random(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) & 0xff) as u8
+        })
+        .collect()
+}
+
+/// A spread of shapes that between them hit every branch in the pass: empty,
+/// sub-window, window-aligned, tail-merged, run-heavy, uniform, and a file
+/// long enough that the trigram stride exceeds 1.
+fn corpus() -> Vec<(&'static str, Vec<u8>)> {
+    let mut cases: Vec<(&'static str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("one byte", vec![0x90]),
+        ("two bytes", vec![0x00, 0xff]),
+        ("three bytes", vec![1, 2, 3]),
+        ("255 zeros", vec![0; 255]),
+        ("256 zeros", vec![0; 256]),
+        ("257 zeros", vec![0; 257]),
+        ("uniform 0xcc, 100 KiB", vec![0xcc; 100 * 1024]),
+        ("noise, 4 KiB", pseudo_random(1, 4 * 1024)),
+        ("noise, 300 KiB", pseudo_random(2, 300 * 1024)),
+        ("noise, tail-merged", pseudo_random(3, 4 * 1024 * 1024 + 17)),
+    ];
+
+    // All 256 byte values once, twice over: exactly 8 bits of entropy.
+    let alphabet: Vec<u8> = (0..=255u8).chain(0..=255u8).collect();
+    cases.push(("full alphabet twice", alphabet));
+
+    // Alternating 16-byte runs — the shape that maximizes the run list, and
+    // the one where a chunk boundary is most likely to land mid-run.
+    let mut alternating = Vec::with_capacity(64 * 1024);
+    while alternating.len() < 64 * 1024 {
+        alternating.extend(std::iter::repeat_n(0u8, 16));
+        alternating.extend(std::iter::repeat_n(0xccu8, 16));
+    }
+    cases.push(("alternating 16-byte runs", alternating));
+
+    // Structure: a header, a long zero region spanning several chunks, code
+    // noise, and a pad sled.
+    let mut mixed = Vec::new();
+    mixed.extend_from_slice(b"\x7fELF\x02\x01\x01\x00");
+    mixed.extend(pseudo_random(4, 1024));
+    mixed.extend(std::iter::repeat_n(0u8, 3 * 1024 * 1024 + 7));
+    mixed.extend(pseudo_random(5, 700 * 1024));
+    mixed.extend(std::iter::repeat_n(0x90u8, 64 * 1024));
+    mixed.extend(pseudo_random(6, 15));
+    cases.push(("mixed regions", mixed));
+
+    cases
+}
+
+// ---------------------------------------------------------------------------
+// Window geometry (§3.4)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn windows_tile_the_file_exactly() {
+    for size in [
+        0u64,
+        1,
+        255,
+        256,
+        257,
+        1_023,
+        1_024,
+        1_087,
+        4_096,
+        5 * 1024 * 1024,
+        5 * 1024 * 1024 + 17,
+        100 * 1024 * 1024 + 1,
+    ] {
+        let ranges: Vec<(u64, u64)> = windows(size).collect();
+        assert_eq!(ranges.len() as u64, EntropyCurve::window_count_for(size));
+        let mut cursor = 0u64;
+        for (start, end) in &ranges {
+            assert_eq!(*start, cursor, "windows must be contiguous ({size} bytes)");
+            assert!(end > start, "no empty windows ({size} bytes)");
+            // §4.3's table is sized for exactly this bound.
+            assert!(end - start <= 81_919, "window longer than LOG2Q covers");
+            cursor = *end;
+        }
+        assert_eq!(cursor, size, "windows must cover the file ({size} bytes)");
+    }
+}
+
+#[test]
+fn the_chunk_plan_is_a_function_of_file_size_alone() {
+    for size in [0u64, 1, 4_096, 1 << 20, (1 << 20) + 50, 300 << 20, 4 << 30] {
+        let plan = ChunkPlan::new(size, CHUNK_TARGET_BYTES);
+        assert_eq!(plan, ChunkPlan::new(size, CHUNK_TARGET_BYTES));
+        assert!(plan.chunks.len() <= MAX_CHUNKS, "{size} bytes");
+        let mut cursor = 0u64;
+        let mut window = 0u64;
+        for chunk in &plan.chunks {
+            assert_eq!(chunk.start, cursor);
+            assert_eq!(chunk.first_window, window);
+            assert!(chunk.windows > 0);
+            cursor = chunk.end;
+            window += chunk.windows;
+        }
+        assert_eq!(window, plan.window_count);
+        assert_eq!(cursor, size, "the last chunk must end at EOF ({size})");
+    }
+    // The merged tail window belongs to one chunk, whole: a boundary inside it
+    // would split a window across chunks and change its entropy.
+    let size = (1 << 20) + 50; // W = 256, tail of 50 bytes merges backwards
+    let plan = ChunkPlan::new(size, CHUNK_TARGET_BYTES);
+    let width = u64::from(EntropyCurve::window_size_for(size));
+    for chunk in &plan.chunks {
+        assert_eq!(chunk.start % width, 0);
+    }
+    assert_eq!(plan.chunks.last().expect("chunks").end, size);
+}
+
+// ---------------------------------------------------------------------------
+// Entropy (§4.3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn entropy_hits_the_documented_extremes() {
+    // 256 identical bytes: one symbol, zero bits.
+    let zeros = run_serial(&[0u8; 256]);
+    assert_eq!(zeros.entropy.values_q, vec![0]);
+
+    // Every byte value once: exactly 8 bits.
+    let alphabet: Vec<u8> = (0..=255u8).collect();
+    let full = run_serial(&alphabet);
+    assert_eq!(full.entropy.values_q, vec![ENTROPY_Q_MAX]);
+
+    // Two symbols, equally often: exactly 1 bit.
+    let alternating: Vec<u8> = (0..256)
+        .map(|i| if i % 2 == 0 { 0u8 } else { 0xff })
+        .collect();
+    assert_eq!(run_serial(&alternating).entropy.values_q, vec![512]);
+
+    // Sixteen symbols, equally often: exactly 4 bits.
+    let nibbles: Vec<u8> = (0..256u32).map(|i| (i % 16) as u8).collect();
+    assert_eq!(run_serial(&nibbles).entropy.values_q, vec![4 * 512]);
+
+    // Pseudo-random bytes land near the top of the range — but *how* near
+    // depends on the window size, and the difference straddles §3.6's
+    // high-entropy threshold. A 256-byte window holds 256 samples over a
+    // 256-symbol alphabet, so its empirical distribution is nowhere near
+    // uniform (coupon collector): measured 3,605..=3,731 (7.04..7.29 bits),
+    // with only 5 of 16 windows clearing the 3,686 `HighEntropy` cut. The same
+    // generator in 1 KiB windows measures 3,963..=4,029 (7.74..7.87 bits) and
+    // clears it everywhere. Both are pinned here because the classifier that
+    // consumes the threshold (§4.6 item 7, PR 7) inherits the interaction: on
+    // files under 1 MiB, where §3.4's rule pins W to its 256-byte floor,
+    // incompressible data only sometimes reaches `HighEntropy`.
+    let noise = run_serial(&pseudo_random(7, 4_096));
+    assert_eq!(noise.entropy.window, 256);
+    assert_eq!(noise.entropy.values_q.iter().min(), Some(&3_605));
+    assert_eq!(noise.entropy.values_q.iter().max(), Some(&3_731));
+    assert_eq!(
+        noise
+            .entropy
+            .values_q
+            .iter()
+            .filter(|value| **value >= HIGH_ENTROPY_Q)
+            .count(),
+        5
+    );
+    let wide = run_serial(&pseudo_random(7, 4 * 1024 * 1024));
+    assert_eq!(wide.entropy.window, 1_024);
+    for value in &wide.entropy.values_q {
+        assert!(
+            *value > HIGH_ENTROPY_Q,
+            "wide noise window measured {value}"
+        );
+        assert!(*value <= ENTROPY_Q_MAX);
+    }
+}
+
+/// The §4.3 formula, evaluated independently of the pass: histogram by hand,
+/// `log2_q16` from the reference implementation, quantization through the
+/// shared helper. Catches an error in how the pass assembles the sum, which
+/// comparing the table against the reference cannot.
+#[test]
+fn entropy_matches_an_independently_evaluated_formula() {
+    for (name, data) in corpus() {
+        let pass = run_serial(&data);
+        for (index, (start, end)) in windows(data.len() as u64).enumerate() {
+            let mut histogram = [0u64; 256];
+            for byte in &data[start as usize..end as usize] {
+                histogram[usize::from(*byte)] += 1;
+            }
+            let n = end - start;
+            let mut sum = 0u64;
+            for count in histogram {
+                sum += count * u64::from(log2_q16(count));
+            }
+            let num = n * u64::from(log2_q16(n)) - sum;
+            let expected = crate::features::quant::entropy_q_from_log2_sum(num, n).expect("n > 0");
+            assert_eq!(
+                pass.entropy.values_q[index], expected,
+                "{name}: window {index} ({start}..{end})"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_curve_matches_the_schema_geometry() {
+    for (name, data) in corpus() {
+        let size = data.len() as u64;
+        let pass = run_serial(&data);
+        assert_eq!(
+            pass.entropy.window,
+            EntropyCurve::window_size_for(size),
+            "{name}"
+        );
+        assert_eq!(
+            pass.entropy.values_q.len() as u64,
+            EntropyCurve::window_count_for(size),
+            "{name}"
+        );
+        assert_eq!(
+            pass.trigram.stride,
+            TrigramCloud::stride_for(size),
+            "{name}"
+        );
+        assert_eq!(
+            pass.trigram.points().expect("decodes").len() as u64,
+            TrigramCloud::point_count_for(size),
+            "{name}"
+        );
+        assert_eq!(
+            pass.digram.counts().expect("decodes").len(),
+            DIGRAM_CELLS,
+            "{name}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Digram and trigram content
+// ---------------------------------------------------------------------------
+
+#[test]
+fn digram_counts_every_adjacent_pair_once() {
+    let data = b"aabbaab".to_vec();
+    let counts = run_serial(&data).digram.counts().expect("decodes");
+    let mut expected = vec![0u32; DIGRAM_CELLS];
+    for pair in data.windows(2) {
+        expected[DigramField::cell_index(pair[0], pair[1])] += 1;
+    }
+    assert_eq!(counts, expected);
+    assert_eq!(counts.iter().map(|c| u64::from(*c)).sum::<u64>(), 6);
+    assert_eq!(counts[DigramField::cell_index(b'a', b'a')], 2);
+    assert_eq!(counts[DigramField::cell_index(b'a', b'b')], 2);
+    assert_eq!(counts[DigramField::cell_index(b'b', b'a')], 1);
+    assert_eq!(counts[DigramField::cell_index(b'b', b'b')], 1);
+
+    // A file shorter than two bytes has no pairs, and still carries the dense
+    // grid `Features::verify` requires.
+    for short in [Vec::new(), vec![7u8]] {
+        let counts = run_serial(&short).digram.counts().expect("decodes");
+        assert_eq!(counts.len(), DIGRAM_CELLS);
+        assert!(counts.iter().all(|c| *c == 0));
+    }
+}
+
+#[test]
+fn trigram_points_are_the_stride_offsets() {
+    let data = pseudo_random(11, 1_000);
+    let cloud = run_serial(&data).trigram;
+    assert_eq!(cloud.stride, 1);
+    let points = cloud.points().expect("decodes");
+    assert_eq!(points.len(), 998);
+    for (index, point) in points.iter().enumerate() {
+        assert_eq!(*point, [data[index], data[index + 1], data[index + 2]]);
+    }
+
+    // Past the cap the stride grows and the offsets step by it.
+    let data = pseudo_random(12, 600_000);
+    let cloud = run_serial(&data).trigram;
+    assert_eq!(cloud.stride, 3);
+    let points = cloud.points().expect("decodes");
+    assert_eq!(points.len() as u64, TrigramCloud::point_count_for(600_000));
+    for (index, point) in points.iter().enumerate() {
+        let offset = index * 3;
+        assert_eq!(*point, [data[offset], data[offset + 1], data[offset + 2]]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runs (§3.6 classes 9 and 10)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn runs_are_maximal_and_meet_the_minimum_length() {
+    let mut data = Vec::new();
+    data.extend_from_slice(&[1u8; 15]); // one short of the minimum: not a run
+    data.extend_from_slice(&[0u8; 16]); // exactly the minimum: a zero run
+    data.extend_from_slice(&[0xccu8; 40]); // a pad run
+    data.extend_from_slice(&[0xcdu8; 3]);
+    data.extend_from_slice(&[0u8; 100]); // another zero run
+    let runs = run_serial(&data).runs;
+    assert_eq!(
+        runs,
+        vec![
+            ByteRun {
+                start: 15,
+                len: 16,
+                value: 0
+            },
+            ByteRun {
+                start: 31,
+                len: 40,
+                value: 0xcc
+            },
+            ByteRun {
+                start: 74,
+                len: 100,
+                value: 0
+            },
+        ]
+    );
+    assert_eq!(runs[0].class(), ByteClass::ZeroRun);
+    assert_eq!(runs[1].class(), ByteClass::PadRun);
+    assert_eq!(runs[2].end(), 174);
+
+    // A run reaching EOF is closed, and a uniform file is exactly one run.
+    let uniform = run_serial(&[0x90u8; 4_096]).runs;
+    assert_eq!(
+        uniform,
+        vec![ByteRun {
+            start: 0,
+            len: 4_096,
+            value: 0x90
+        }]
+    );
+    assert!(run_serial(&[]).runs.is_empty());
+    assert!(run_serial(&[0u8; 15]).runs.is_empty());
+}
+
+/// A run longer than a chunk, a run straddling one boundary, and a run that is
+/// only long enough *because* it straddles one — the three cases the merge's
+/// head/tail stitching exists for.
+#[test]
+fn runs_are_stitched_across_chunk_boundaries() {
+    // Chunk target of 4 KiB over a 256-byte window: 16 windows per chunk.
+    let target = 4 * 1024;
+    let mut data = pseudo_random(21, 4 * 1024 - 8);
+    data.extend(std::iter::repeat_n(0u8, 16)); // 8 bytes either side of the boundary
+    data.extend(pseudo_random(22, 4 * 1024 - 8));
+    data.extend(std::iter::repeat_n(0xffu8, 12 * 1024)); // spans three chunks
+    data.extend(pseudo_random(23, 1_000));
+
+    let chunked = run_chunked(&data, target, true);
+    let serial = run_serial(&data);
+    assert_eq!(chunked.runs, serial.runs);
+    assert!(chunked.runs.contains(&ByteRun {
+        start: 4 * 1024 - 8,
+        len: 16,
+        value: 0,
+    }));
+    assert!(chunked.runs.contains(&ByteRun {
+        start: 8 * 1024,
+        len: 12 * 1024,
+        value: 0xff,
+    }));
+    // More than one chunk actually ran, or the test proves nothing.
+    assert!(ChunkPlan::new(data.len() as u64, target).chunks.len() >= 4);
+}
+
+// ---------------------------------------------------------------------------
+// The determinism property (§4.2, §10 mechanism 5)
+// ---------------------------------------------------------------------------
+
+/// The parallel pass must equal the serial pass **exactly**, for every shape,
+/// at every chunk geometry, at every thread count. Not "up to rounding" — the
+/// same bytes.
+#[test]
+fn serial_and_parallel_agree() {
+    // Chunk targets deliberately smaller than the 1 MiB default so the corpus
+    // is genuinely split; 1 MiB itself is included for the real geometry.
+    let targets = [256u64, 1_024, 4_096, 65_536, CHUNK_TARGET_BYTES];
+    for (name, data) in corpus() {
+        let expected = run_serial(&data);
+        for target in targets {
+            let chunked_serially = run_chunked(&data, target, false);
+            assert!(
+                chunked_serially == expected,
+                "{name}: chunking at {target} changed the result"
+            );
+            let parallel = run_chunked(&data, target, true);
+            assert!(
+                parallel == expected,
+                "{name}: the parallel pass differs at chunk target {target}"
+            );
+        }
+    }
+}
+
+/// The same, across thread counts: a scheduler that merges in completion order
+/// would show up here and nowhere in a single-threaded test run.
+#[test]
+fn thread_count_does_not_change_the_result() {
+    let cases = [
+        (
+            "mixed regions",
+            corpus().pop().expect("corpus is not empty").1,
+        ),
+        ("noise, 300 KiB", pseudo_random(31, 300 * 1024)),
+    ];
+    for (name, data) in cases {
+        let expected = run_serial(&data);
+        for threads in [1usize, 2, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("building a rayon pool");
+            let produced = pool.install(|| run_chunked(&data, 4_096, true));
+            assert!(
+                produced == expected,
+                "{name}: {threads} threads changed the result"
+            );
+        }
+    }
+}
+
+/// Two runs in one process, byte for byte — the cheap half of the determinism
+/// promise (§10). The cross-process half is the CLI's, in
+/// `exeviz-cli/tests/features_cli.rs`.
+#[test]
+fn repeated_runs_are_identical() {
+    for (name, data) in corpus() {
+        let first = run(&data);
+        let second = run(&data);
+        assert!(first == second, "{name}: two runs differ");
+    }
+}

@@ -38,14 +38,25 @@ pub use features::{
     Features, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION,
 };
 
-/// Analysis pipeline (§4) — parsing, disassembly, discovery, fingerprint.
-///
-/// Compiled only under the `analysis` feature. Any reference to an item in
-/// this module from `exeviz-render` is a boundary violation and fails the
-/// isolated `cargo check -p exeviz-render` step (§2.3), which resolves this
-/// crate with `types-only` alone.
+// The fused O(n) byte pass (§4.2) — entropy windows, the digram field, the
+// stride-sampled trigram cloud and zero/pad run detection, in one traversal,
+// with the committed fixed-point log₂ table of §4.3. Documented in the module
+// itself so its intra-doc links resolve in its own scope.
+//
+// Compiled only under the `analysis` feature: it is parallelized with `rayon`.
 #[cfg(feature = "analysis")]
-pub mod analysis {}
+pub mod bytepass;
+
+// The analysis pipeline (§4) — the stage order that turns an input file into a
+// finalized `Features`, and the container → §3 schema mapping that joins PR 2's
+// parse to PR 3's schema. Documented in the module itself.
+//
+// Compiled only under the `analysis` feature. Any reference to an item in this
+// module from `exeviz-render` is a boundary violation and fails the isolated
+// `cargo check -p exeviz-render` step (§2.3), which resolves this crate with
+// `types-only` alone.
+#[cfg(feature = "analysis")]
+pub mod analysis;
 
 // Container parsing (§4.1) — ELF and PE sections, segments, imports, exports,
 // relocations and the entry point, with the clamp/warn policy that keeps

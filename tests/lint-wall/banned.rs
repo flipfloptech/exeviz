@@ -49,7 +49,9 @@ pub fn ambient_state() -> u64 {
     let started = std::time::Instant::now();
     let pid = std::process::id();
     let home = std::env::var("HOME").unwrap_or_default();
-    u64::from(pid) + home.len() as u64
+    let env_count = std::env::vars_os().count();
+    let cwd = std::env::current_dir().ok();
+    u64::from(pid) + home.len() as u64 + env_count as u64 + cwd.iter().count() as u64
 }
 
 pub fn debug_leftover(x: u32) -> u32 {

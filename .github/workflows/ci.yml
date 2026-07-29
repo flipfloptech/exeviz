@@ -43,7 +43,17 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: clippy (workspace, all targets)
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee /tmp/clippy.log
+          # A clippy.toml entry whose path no longer resolves is reported as
+          # "does not refer to a reachable function/type" — a plain warning
+          # that `-D warnings` does NOT upgrade. Left alone, an upstream rename
+          # silently disarms part of the wall while CI stays green.
+          if grep -q "does not refer to a reachable" /tmp/clippy.log; then
+            echo "::error::clippy.toml contains stale paths (see log above); they lint nothing — fix or remove them"
+            exit 1
+          fi
       - name: clippy (exeviz-core, types-only view)
         run: >
           cargo clippy --locked -p exeviz-core --no-default-features
@@ -83,14 +93,53 @@ jobs:
           set -euo pipefail
           tree="$(cargo tree --locked --edges features --invert palette)"
           echo "$tree"
-          if ! grep -qF 'palette feature "libm"' <<<"$tree"; then
+          feats="$(grep -oE 'palette feature "[^"]+"' <<<"$tree" | sort -u || true)"
+          if ! grep -qF 'palette feature "libm"' <<<"$feats"; then
             echo "::error::palette is not resolved with its libm feature (§2.3)"
             exit 1
           fi
-          if grep -qE 'palette feature "(std|default|serializing|alloc)"' <<<"$tree"; then
-            echo "::error::palette resolved with std/default features; its libm impls are cfg'd out (§2.3)"
+          if grep -qE 'palette feature "(std|default|serializing)"' <<<"$feats"; then
+            echo "::error::palette resolved with std (directly, or via default/serializing); its libm impls are cfg'd out (§2.3)"
             exit 1
           fi
+          extra="$(grep -vF 'palette feature "libm"' <<<"$feats" || true)"
+          if [ -n "$extra" ]; then
+            echo "::error::palette gained a feature beyond libm; §2.3 pins the exact form: ${extra//$'\n'/, }"
+            exit 1
+          fi
+      # tiny-skia's `std` feature does one thing: pick the float backend. With
+      # it, `Transform::from_rotate` (sin/cos) and cubic stroking
+      # (`solve_cubic_poly`: acos/cos; `scalar_cube_root`: powf) run on the
+      # host libc, which glibc and musl do not agree on bit-for-bit — and
+      # §10.9/§11.3 promise one shared golden set across all three triples.
+      # `no-std-float` routes them through the same pure-Rust libm palette uses.
+      - name: tiny-skia resolves with no-std-float (libm) and without std
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked --edges features --invert tiny-skia-path)"
+          echo "$tree"
+          if ! grep -qF 'tiny-skia-path feature "libm"' <<<"$tree"; then
+            echo "::error::tiny-skia-path is not resolved with libm; its transcendentals would come from the host libc (§10 mechanism 11, §14.4)"
+            exit 1
+          fi
+          if grep -qE 'tiny-skia(-path)? feature "(std|default|png-format)"' <<<"$tree"; then
+            echo "::error::tiny-skia resolved with std/default; that switches its float backend back to the host libc (§10 mechanism 11, §14.4)"
+            exit 1
+          fi
+
+  msrv:
+    # `rust-version` is a promise to contributors, so it gets checked rather
+    # than asserted. It is also why `object` is feature-trimmed (§2.3): the
+    # default `compression` feature drags in ruzstd, whose own MSRV is 1.87.
+    name: MSRV (1.85)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --locked --workspace --all-targets
 
   test:
     # The three pinned golden triples (§10.9, Resolved Question 7): one x86_64

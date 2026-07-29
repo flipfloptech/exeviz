@@ -16,14 +16,22 @@
 //!   feature gate alone proves nothing (§2.3).
 //! * **Pure-Rust `libm` on every transcendental path** (§10 mechanism 11).
 //!   glibc's transcendental results have changed between releases, so
-//!   same-triple builds are not safe from libc. `palette` is built
-//!   `default-features = false, features = ["libm"]` (its libm impls are
-//!   `#[cfg(all(not(feature = "std"), feature = "libm"))]`, hence inert with
-//!   default features on), exeviz's own math calls `libm::` directly, and the
-//!   clippy wall in `clippy.toml` bans the std float transcendental methods.
-//!   IEEE-exact basic operations (`+`, `-`, `*`, `/`, `sqrt`) stay on
-//!   hardware. Clippy sees only our code, so a CI probe over
-//!   `cargo tree -e features -p palette` guards the dependency-internal half.
+//!   same-triple builds are not safe from libc — and glibc and musl do not
+//!   agree bit-for-bit either, which the shared golden set (§10.9) requires.
+//!   exeviz's own math calls `libm::` directly, and the clippy wall in
+//!   `clippy.toml` bans the std float transcendental methods. IEEE-exact basic
+//!   operations (`+`, `-`, `*`, `/`, `sqrt`) stay on hardware.
+//!
+//!   Two dependency feature forms are normative for the same reason, because
+//!   clippy sees only our code and cannot police a dependency's internals:
+//!   `palette` is built `default-features = false, features = ["libm"]` (its
+//!   libm impls are `#[cfg(all(not(feature = "std"), feature = "libm"))]`,
+//!   hence inert with default features on), and `tiny-skia` is built
+//!   `default-features = false, features = ["no-std-float", "simd"]` — its
+//!   `std` feature exists only to select std float math for
+//!   `Transform::from_rotate` (sin/cos) and cubic stroking
+//!   (`solve_cubic_poly`: acos/cos, `scalar_cube_root`: powf). CI probes over
+//!   `cargo tree -e features -i palette` and `-i tiny-skia-path` assert both.
 //! * **One RNG** (§6.2): `ChaCha8Rng::from_seed(layer_seed(..))`, seeded by
 //!   `blake3::derive_key` from the fingerprint (§6.1). `thread_rng`,
 //!   `SmallRng`, and clock/PID/env-derived entropy are lint-banned.

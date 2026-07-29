@@ -12,10 +12,15 @@
 #   3. the root Cargo.toml still denies the three `disallowed_*` lints for
 #      every workspace crate (lists without levels lint nothing).
 #
-# Not checkable here: the `rand::*` entries in clippy.toml. `rand` is in no
-# crate's dependency graph (rand_chacha pulls only rand_core), and clippy
-# silently ignores config paths it cannot resolve; those entries arm
-# themselves the day someone adds `rand`, which is exactly their purpose.
+# Not checkable here: the `rand::*` and `getrandom::*` entries in clippy.toml.
+# Neither crate is in any dependency graph (rand_chacha pulls only rand_core),
+# and clippy is silent about config paths whose crate is not loaded — those
+# entries arm themselves the day someone adds `rand`, which is their purpose.
+# Once the crate *is* loaded, a path that no longer resolves is reported as
+# "<path> does not refer to a reachable function/type" — a warning that
+# `-D warnings` does not upgrade, so the CI clippy step greps for that string
+# and fails on it. Deliberate version-span entries (the rand ≤ 0.9 vs 0.10
+# spellings) carry `allow-invalid = true` so only genuine rot is loud.
 #
 # Usage: scripts/lint-wall.sh   (run from anywhere; CI runs it in the clippy job)
 
@@ -89,6 +94,8 @@ expected=(
     'disallowed method `std::time::Instant::now`'
     'disallowed method `std::process::id`'
     'disallowed method `std::env::var`'
+    'disallowed method `std::env::vars_os`'
+    'disallowed method `std::env::current_dir`'
     'disallowed macro `std::dbg`'
 )
 for want in "${expected[@]}"; do

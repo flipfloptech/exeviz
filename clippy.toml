@@ -15,6 +15,21 @@
 # Local, documented exceptions are made with `#[allow(clippy::disallowed_*)]`
 # plus a comment naming the reason (e.g. a hash map in a path where iteration
 # order provably never escapes).
+#
+# Version-span entries carry `allow-invalid = true`. `rand`'s OS RNG is
+# `OsRng` (≤ 0.9) and `SysRng` (0.10); its ambient RNG is `thread_rng` (≤ 0.9)
+# and `rng` (0.10). Both names of each pair are listed so the wall is armed
+# whichever version lands, and `allow-invalid` says the miss is expected.
+# Everything else is expected to resolve: when a path does not, clippy reports
+# "<path> does not refer to a reachable function/type" — a plain warning that
+# `-D warnings` does NOT upgrade, so an upstream rename would silently disarm
+# an entry. The CI clippy step greps for that string and fails on it, which is
+# only precise because the deliberate misses are marked here.
+# (`rand`/`getrandom` are in no dependency graph today; clippy says nothing at
+# all about paths whose crate is not loaded, so these entries are dormant, not
+# broken. Verified against a scratch crate on rand 0.10: `SysRng`, `rng`,
+# `random`, `SmallRng`, `StdRng`, `getrandom::fill` and `getrandom::u64` all
+# fire as errors, with no stale-path warnings.)
 
 disallowed-types = [
     # §10 mechanism 3 — no unordered containers in ordering-sensitive paths.
@@ -25,7 +40,9 @@ disallowed-types = [
     { path = "rand::rngs::ThreadRng", reason = "ambient entropy; ChaCha8Rng::from_seed(layer_seed(..)) is the only permitted RNG (§6.2)" },
     { path = "rand::rngs::SmallRng", reason = "not reproducible across rand versions/platforms; use ChaCha8Rng (§6.2)" },
     { path = "rand::rngs::StdRng", reason = "algorithm is not stability-guaranteed; use ChaCha8Rng (§6.2)" },
-    { path = "rand::rngs::OsRng", reason = "OS entropy is ambient authority; all randomness derives from the fingerprint (§6.1)" },
+    # Same hazard, two names — see the version-span note in the header.
+    { allow-invalid = true, path = "rand::rngs::OsRng", reason = "OS entropy is ambient authority; all randomness derives from the fingerprint (§6.1)" },
+    { allow-invalid = true, path = "rand::rngs::SysRng", reason = "OS entropy is ambient authority; all randomness derives from the fingerprint (§6.1)" },
     # §10 — no clock, no ambient state.
     { path = "std::time::SystemTime", reason = "wall-clock reads are a determinism hole (no tIME chunk, no timestamps in output — §2.4, §10)" },
     { path = "std::time::Instant", reason = "clock reads must not influence output; timing belongs in benches only (§10)" },
@@ -87,15 +104,24 @@ disallowed-methods = [
     { path = "f32::cbrt", reason = "use libm::cbrtf (§10 mechanism 11)" },
     { path = "f32::hypot", reason = "use libm::hypotf, or sqrt of an exact sum of products (§10 mechanism 11)" },
     # --- §6.2 / §10: ambient entropy, clocks, process and environment state -
-    { path = "rand::thread_rng", reason = "ambient entropy; ChaCha8Rng::from_seed(layer_seed(..)) is the only permitted RNG (§6.2)" },
-    { path = "rand::rng", reason = "ambient entropy; ChaCha8Rng::from_seed(layer_seed(..)) is the only permitted RNG (§6.2)" },
+    # Same hazard, two names — see the version-span note in the header.
+    { allow-invalid = true, path = "rand::thread_rng", reason = "ambient entropy; ChaCha8Rng::from_seed(layer_seed(..)) is the only permitted RNG (§6.2)" },
+    { allow-invalid = true, path = "rand::rng", reason = "ambient entropy; ChaCha8Rng::from_seed(layer_seed(..)) is the only permitted RNG (§6.2)" },
     { path = "rand::random", reason = "ambient entropy; all randomness derives from the fingerprint (§6.1)" },
+    # The crate underneath rand's OS RNG, in case anyone reaches for it directly.
+    { allow-invalid = true, path = "getrandom::fill", reason = "OS entropy is ambient authority; all randomness derives from the fingerprint (§6.1)" },
+    { allow-invalid = true, path = "getrandom::u64", reason = "OS entropy is ambient authority; all randomness derives from the fingerprint (§6.1)" },
     { path = "std::time::SystemTime::now", reason = "wall-clock reads are a determinism hole (§10)" },
     { path = "std::time::Instant::now", reason = "clock reads must not influence output (§10)" },
     { path = "std::process::id", reason = "PID-derived state is banned entropy (§10 mechanism 2)" },
     { path = "std::env::var", reason = "environment-derived behavior is banned entropy; CLI options are the only input channel (§10 mechanism 2)" },
     { path = "std::env::var_os", reason = "environment-derived behavior is banned entropy (§10 mechanism 2)" },
     { path = "std::env::vars", reason = "environment-derived behavior is banned entropy (§10 mechanism 2)" },
+    { path = "std::env::vars_os", reason = "environment-derived behavior is banned entropy (§10 mechanism 2)" },
+    # §11.4 tests that output is invariant to CWD as well as env; a path
+    # resolved against the process CWD is the same class of ambient authority.
+    # (`std::env::args` stays allowed — it is the CLI's input channel.)
+    { path = "std::env::current_dir", reason = "output must not depend on the working directory (§11.4); resolve paths from CLI arguments (§10 mechanism 2)" },
 ]
 
 disallowed-macros = [

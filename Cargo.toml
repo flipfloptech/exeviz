@@ -15,7 +15,18 @@ publish = false
 # --- exeviz-core only (analysis stack, §2.3) -------------------------------
 gimli = "0.31"
 iced-x86 = "1.21"
-object = "0.39"
+# Trimmed to the readers v1 actually uses (§2.3, §14.4). `read` would add the
+# Mach-O/XCOFF/archive readers we never call, and the default `compression`
+# feature would add `flate2` + `ruzstd` — the latter declaring
+# `rust-version = "1.87"`, which would make this workspace's MSRV a fiction.
+# exeviz never decompresses a section: `.eh_frame` is allocated (never
+# SHF_COMPRESSED) and debug sections are only ever byte-classified.
+object = { version = "0.39", default-features = false, features = [
+    "elf",
+    "pe",
+    "read_core",
+    "std",
+] }
 rayon = "1"
 
 # --- shared ----------------------------------------------------------------
@@ -33,13 +44,19 @@ libm = "0.2"
 palette = { version = "0.7", default-features = false, features = ["libm"] }
 png = "0.17"
 rand_chacha = "0.10"
+# This feature form is normative, exactly like palette's (§2.3, §10 mechanism
+# 11), and for the same reason: `std` vs `no-std-float` is precisely how
+# tiny-skia chooses its float backend. Its `std` feature does nothing else —
+# with it, `Transform::from_rotate` (sin/cos) and cubic stroking
+# (`solve_cubic_poly`: acos/cos, `scalar_cube_root`: powf) call the host libc;
+# with `no-std-float` they call the pure-Rust `libm` we already vendor.
 # `png-format` is off deliberately (§2.4, Key Decision 11): exeviz encodes PNGs
 # with the `png` crate directly, because it needs ordered `tEXt` provenance
 # chunks and a suppressed `tIME` chunk. Dropping tiny-skia's encoder keeps a
 # single encoder in the tree — and a single `png` version in the lockfile.
 tiny-skia = { version = "0.12", default-features = false, features = [
+    "no-std-float",
     "simd",
-    "std",
 ] }
 
 # --- exeviz-cli only -------------------------------------------------------

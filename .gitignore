@@ -1,0 +1,3 @@
+target/
+*.png
+!tests/golden/**/*.png

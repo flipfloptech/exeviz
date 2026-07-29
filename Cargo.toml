@@ -1,0 +1,61 @@
+[workspace]
+members = ["exeviz-core", "exeviz-render", "exeviz-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+# Crate versions are normative: docs/DESIGN.md §14.4. `Cargo.lock` is committed
+# and every CI invocation runs `--locked`; the determinism promise (§10) is
+# scoped to lockfile-pinned builds.
+[workspace.dependencies]
+# --- exeviz-core only (analysis stack, §2.3) -------------------------------
+gimli = "0.31"
+iced-x86 = "1.21"
+object = "0.39"
+rayon = "1"
+
+# --- shared ----------------------------------------------------------------
+base64 = "0.22"
+blake3 = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# --- exeviz-render only (§2.3) ---------------------------------------------
+libm = "0.2"
+# `default-features = false, features = ["libm"]` is normative, not cosmetic:
+# palette's libm implementations are gated `#[cfg(all(not(feature = "std"),
+# feature = "libm"))]`, so the libm feature is inert while `std` is on
+# (§2.3, §10 mechanism 11). A CI probe asserts the resolved feature set.
+palette = { version = "0.7", default-features = false, features = ["libm"] }
+png = "0.17"
+rand_chacha = "0.10"
+# `png-format` is off deliberately (§2.4, Key Decision 11): exeviz encodes PNGs
+# with the `png` crate directly, because it needs ordered `tEXt` provenance
+# chunks and a suppressed `tIME` chunk. Dropping tiny-skia's encoder keeps a
+# single encoder in the tree — and a single `png` version in the lockfile.
+tiny-skia = { version = "0.12", default-features = false, features = [
+    "simd",
+    "std",
+] }
+
+# --- exeviz-cli only -------------------------------------------------------
+clap = { version = "4", features = ["derive"] }
+
+# Lint wall (§10 mechanisms 2, 3 and 11). The `disallowed_*` lint bodies live
+# in clippy.toml; these levels make them hard errors in every workspace crate.
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_macros = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+float_cmp = "deny"

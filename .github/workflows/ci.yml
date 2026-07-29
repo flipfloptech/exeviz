@@ -1,0 +1,131 @@
+name: CI
+
+# Every cargo invocation in this file passes `--locked`: the determinism
+# promise (docs/DESIGN.md §10, mechanism 8) is scoped to lockfile-pinned
+# builds, so CI must never be allowed to silently re-resolve dependencies.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+      # The lint-wall fixtures are deliberately outside the workspace (they
+      # must not compile as part of it), so `cargo fmt` never sees them.
+      - name: rustfmt (lint-wall fixtures)
+        run: rustfmt --check --edition 2021 tests/lint-wall/allowed.rs tests/lint-wall/banned.rs
+
+  clippy:
+    name: clippy + lint wall
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: clippy (workspace, all targets)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: clippy (exeviz-core, types-only view)
+        run: >
+          cargo clippy --locked -p exeviz-core --no-default-features
+          --features types-only --all-targets -- -D warnings
+      # The wall is only a wall if it falls over when pushed: this compiles the
+      # tests/lint-wall/ fixtures and asserts banned constructs are rejected
+      # while ordinary code passes (§10, mechanisms 2, 3, 11).
+      - name: lint wall fires
+        run: ./scripts/lint-wall.sh
+
+  boundary:
+    name: boundary invariants (B1, palette features)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # THE B1 type-boundary enforcement (§2.3). Checking exeviz-render in
+      # isolation resolves exeviz-core with `types-only` alone, so any
+      # reference from render code to an analysis item fails to compile. A
+      # whole-workspace build cannot substitute for this: Cargo unifies
+      # features across the build graph, so when exeviz-cli is in the graph,
+      # core resolves with the union of requested features and the analysis
+      # items exist. This step runs on every change.
+      - name: cargo check -p exeviz-render (isolated; core resolves types-only)
+        run: cargo check --locked -p exeviz-render
+      - name: cargo check -p exeviz-core --no-default-features --features types-only
+        run: cargo check --locked -p exeviz-core --no-default-features --features types-only
+      # palette's libm implementations are gated
+      # `#[cfg(all(not(feature = "std"), feature = "libm"))]`, so the libm
+      # feature is inert unless default features are off (§2.3, §10 mechanism
+      # 11). Clippy cannot see dependency-internal std calls, so the resolved
+      # feature set is asserted here: any future feature that re-enables std
+      # (e.g. `serializing`) would silently reconnect color math to host libm.
+      - name: palette resolves with libm and without std
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked --edges features --invert palette)"
+          echo "$tree"
+          if ! grep -qF 'palette feature "libm"' <<<"$tree"; then
+            echo "::error::palette is not resolved with its libm feature (§2.3)"
+            exit 1
+          fi
+          if grep -qE 'palette feature "(std|default|serializing|alloc)"' <<<"$tree"; then
+            echo "::error::palette resolved with std/default features; its libm impls are cfg'd out (§2.3)"
+            exit 1
+          fi
+
+  test:
+    # The three pinned golden triples (§10.9, Resolved Question 7): one x86_64
+    # runner builds and tests both the gnu and the musl target (musl binaries
+    # are static and run on the gnu host), and a native aarch64 runner covers
+    # aarch64-unknown-linux-gnu.
+    name: build + test (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      # Insurance for `cc`-built dependencies. The current lockfile does not
+      # need it — the musl build was verified locally against Rust's
+      # self-contained musl toolchain — but blake3 and friends do compile C on
+      # some targets, and a cross build that silently loses its C compiler is
+      # a confusing failure mode. (aarch64 needs none: that runner is native.)
+      - name: install musl toolchain
+        if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: build
+        run: cargo build --locked --workspace --all-targets --target ${{ matrix.target }}
+      - name: test
+        run: cargo test --locked --workspace --target ${{ matrix.target }}

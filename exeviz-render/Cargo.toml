@@ -1,0 +1,27 @@
+[package]
+name = "exeviz-render"
+description = "exeviz rendering: Features + seed → image; the Plate trait, palettes, and the PNG writer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Types only (§2.3): core resolves without `object`/`iced-x86`/`gimli`/`rayon`
+# here, and the isolated `cargo check -p exeviz-render` CI step is what proves
+# no render code reaches an analysis item.
+exeviz-core = { path = "../exeviz-core", default-features = false, features = [
+    "types-only",
+] }
+
+blake3.workspace = true
+# Every transcendental in this crate goes through pure-Rust libm (§10
+# mechanism 11); the std float methods are banned by the lint wall.
+libm.workspace = true
+palette.workspace = true
+png.workspace = true
+rand_chacha.workspace = true
+tiny-skia.workspace = true
+
+[lints]
+workspace = true

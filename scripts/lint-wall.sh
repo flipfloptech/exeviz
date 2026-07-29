@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Prove the lint wall (docs/DESIGN.md §10, mechanisms 2, 3 and 11) actually fires.
+#
+# A banned-construct list is worthless unless something checks that it rejects
+# banned code *and* accepts ordinary code. This script compiles the two
+# fixtures in tests/lint-wall/ with `clippy-driver` — the same lint engine
+# `cargo clippy` runs, reading the same clippy.toml — and asserts:
+#
+#   1. tests/lint-wall/allowed.rs compiles clean (the wall is not over-broad);
+#   2. tests/lint-wall/banned.rs is rejected, with every expected diagnostic
+#      present (the wall is not silently empty);
+#   3. the root Cargo.toml still denies the three `disallowed_*` lints for
+#      every workspace crate (lists without levels lint nothing).
+#
+# Not checkable here: the `rand::*` entries in clippy.toml. `rand` is in no
+# crate's dependency graph (rand_chacha pulls only rand_core), and clippy
+# silently ignores config paths it cannot resolve; those entries arm
+# themselves the day someone adds `rand`, which is exactly their purpose.
+#
+# Usage: scripts/lint-wall.sh   (run from anywhere; CI runs it in the clippy job)
+
+set -euo pipefail
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root"
+
+if ! command -v clippy-driver >/dev/null 2>&1; then
+    echo "lint-wall: clippy-driver not found; install the clippy component" >&2
+    exit 127
+fi
+
+export CLIPPY_CONF_DIR="$repo_root"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+run_driver() {
+    clippy-driver \
+        --edition 2021 \
+        --crate-type lib \
+        --emit=metadata \
+        --out-dir "$tmp" \
+        -D clippy::disallowed_macros \
+        -D clippy::disallowed_methods \
+        -D clippy::disallowed_types \
+        "$1"
+}
+
+failures=0
+fail() {
+    echo "lint-wall: FAIL: $*" >&2
+    failures=$((failures + 1))
+}
+
+# --- 1. ordinary code passes ------------------------------------------------
+if out=$(run_driver tests/lint-wall/allowed.rs 2>&1); then
+    if [ -n "$out" ]; then
+        fail "allowed.rs compiled but produced diagnostics:"$'\n'"$out"
+    else
+        echo "lint-wall: ok: tests/lint-wall/allowed.rs is clean"
+    fi
+else
+    fail "allowed.rs was rejected by the lint wall:"$'\n'"$out"
+fi
+
+# --- 2. banned code is rejected --------------------------------------------
+if banned_out=$(run_driver tests/lint-wall/banned.rs 2>&1); then
+    fail "banned.rs compiled cleanly — the lint wall is not firing"
+    banned_out=""
+else
+    echo "lint-wall: ok: tests/lint-wall/banned.rs was rejected"
+fi
+
+expected=(
+    'disallowed type `std::collections::HashMap`'
+    'disallowed type `std::collections::HashSet`'
+    'disallowed type `std::time::SystemTime`'
+    'disallowed type `std::time::Instant`'
+    'disallowed method `f64::sin`'
+    'disallowed method `f64::cos`'
+    'disallowed method `f64::powf`'
+    'disallowed method `f64::cbrt`'
+    'disallowed method `f64::ln`'
+    'disallowed method `f64::log2`'
+    'disallowed method `f64::exp`'
+    'disallowed method `f64::atan2`'
+    'disallowed method `f32::tanh`'
+    'disallowed method `f32::powi`'
+    'disallowed method `std::time::SystemTime::now`'
+    'disallowed method `std::time::Instant::now`'
+    'disallowed method `std::process::id`'
+    'disallowed method `std::env::var`'
+    'disallowed macro `std::dbg`'
+)
+for want in "${expected[@]}"; do
+    if ! grep -qF -- "$want" <<<"$banned_out"; then
+        fail "expected diagnostic missing from banned.rs output: $want"
+    fi
+done
+
+# --- 3. the workspace still denies the lints --------------------------------
+for lint in disallowed_macros disallowed_methods disallowed_types; do
+    if ! grep -qE "^${lint} = \"deny\"" Cargo.toml; then
+        fail "root Cargo.toml no longer denies clippy::${lint} for the workspace"
+    fi
+done
+
+if [ "$failures" -ne 0 ]; then
+    echo "lint-wall: $failures check(s) failed" >&2
+    exit 1
+fi
+
+echo "lint-wall: all checks passed (${#expected[@]} diagnostics asserted)"

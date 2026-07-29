@@ -1,0 +1,29 @@
+# Pinned, explicit rustfmt configuration. Only stable options appear here, so
+# `cargo fmt --check` behaves identically on every toolchain that CI and
+# contributors use. `style_edition` pins the formatting rules themselves, so a
+# future toolchain cannot silently reflow the tree.
+edition = "2021"
+style_edition = "2021"
+
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
+
+use_small_heuristics = "Default"
+fn_call_width = 60
+attr_fn_like_width = 70
+struct_lit_width = 18
+struct_variant_width = 35
+array_width = 60
+chain_width = 60
+single_line_if_else_max_width = 50
+
+force_explicit_abi = true
+match_arm_leading_pipes = "Never"
+merge_derives = true
+remove_nested_parens = true
+reorder_imports = true
+reorder_modules = true
+use_field_init_shorthand = true
+use_try_shorthand = true

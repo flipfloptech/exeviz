@@ -1,0 +1,36 @@
+[package]
+name = "exeviz-core"
+description = "exeviz analysis: container parsing, disassembly, and the float-free Features schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["analysis"]
+# The full analysis pipeline (§4): container parsing, disassembly, discovery,
+# fingerprint. Everything that needs `object`/`iced-x86`/`gimli`/`rayon` lives
+# behind this gate.
+analysis = ["dep:gimli", "dep:iced-x86", "dep:object", "dep:rayon"]
+# Schema-only view of this crate (§2.3). `exeviz-render` depends on core with
+# `default-features = false, features = ["types-only"]`, which compiles the
+# `Features` types without the analysis stack. The gate alone proves nothing in
+# a whole-workspace build (Cargo unifies features across the graph), so the
+# actual enforcement is the isolated `cargo check -p exeviz-render` CI step.
+types-only = []
+
+[dependencies]
+# Schema-side: always compiled, including under `types-only`.
+base64.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# Analysis-side: absent from a `types-only` resolution (§2.3).
+gimli = { workspace = true, optional = true }
+iced-x86 = { workspace = true, optional = true }
+object = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+
+[lints]
+workspace = true

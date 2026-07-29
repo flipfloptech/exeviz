@@ -1,0 +1,22 @@
+[package]
+name = "exeviz-cli"
+description = "exeviz command-line front end: subcommands, exit codes, stderr reporting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "exeviz"
+path = "src/main.rs"
+
+[dependencies]
+# All access to parsing and drawing goes through the two library crates: this
+# crate must not depend on `object`, `iced-x86`, `tiny-skia` or `png` (§2.3).
+exeviz-core = { path = "../exeviz-core" }
+exeviz-render = { path = "../exeviz-render" }
+
+clap.workspace = true
+
+[lints]
+workspace = true

@@ -12,7 +12,7 @@
 //!    (one range, no name);
 //! 4. ~105 MiB for the code tier once the 64-range cap (§4.4.5) and the
 //!    256-byte name cap (§3.3) are counted, plus ~60 MiB of container lists at
-//!    their §3.3 caps — ~166 MiB all told, still bounded by construction,
+//!    their §3.3 caps — ~173 MiB all told, still bounded by construction,
 //!    which is the property §12.4 relies on.
 //!
 //! The bands asserted here are deliberately wide: this is a documented-claim
@@ -21,9 +21,11 @@
 mod support;
 
 use exeviz_core::features::limits::{
-    MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS, MAX_IMPORTS, MAX_THUNKS, MAX_WARNINGS,
+    MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS, MAX_IMPORTS, MAX_SEGMENTS, MAX_THUNKS, MAX_WARNINGS,
 };
-use exeviz_core::features::{Export, Features, Import, Thunk, ThunkKind, Warning, WarningCode};
+use exeviz_core::features::{
+    Export, Features, Import, Segment, SegmentKind, Thunk, ThunkKind, Warning, WarningCode, PERM_R,
+};
 use support::{rich_draft, rich_features, sized_features, SizingShape};
 
 const MIB: usize = 1_024 * 1_024;
@@ -192,6 +194,16 @@ fn container_lists_are_bounded_by_their_caps() {
             import: 1,
             kind: ThunkKind::Iat,
         });
+        draft.container.segments.push(Segment {
+            index: 1_000 + index as u32,
+            kind: SegmentKind::Note,
+            raw_kind: 4,
+            va: 0x100_0000 + index as u64,
+            vsize: 16,
+            file_off: 0,
+            file_size: 0,
+            perms: PERM_R,
+        });
         draft.warnings.push(Warning::new(
             WarningCode::NoSymbols,
             format!("{long}filler{index}"),
@@ -200,30 +212,33 @@ fn container_lists_are_bounded_by_their_caps() {
     draft.finalize();
 
     let import_cost = record_cost(&draft, SAMPLE, Part::Imports);
+    let segment_cost = record_cost(&draft, SAMPLE, Part::Segments);
     let export_cost = record_cost(&draft, SAMPLE, Part::Exports);
     let thunk_cost = record_cost(&draft, SAMPLE, Part::Thunks);
     let warning_cost = record_cost(&draft, SAMPLE, Part::Warnings);
     let container_ceiling = import_cost * MAX_IMPORTS
         + export_cost * MAX_EXPORTS
+        + segment_cost * MAX_SEGMENTS
         + thunk_cost * MAX_THUNKS
         + warning_cost * MAX_WARNINGS;
     report(&[
         ("bytes per Import, name at the cap", import_cost),
         ("bytes per Export", export_cost),
+        ("bytes per Segment", segment_cost),
         ("bytes per Thunk", thunk_cost),
         ("bytes per Warning", warning_cost),
         ("container lists at their caps", container_ceiling),
     ]);
 
     assert!(
-        (50 * MIB..=70 * MIB).contains(&container_ceiling),
-        "§12.4's ~60 MiB container-tier ceiling; extrapolated {container_ceiling} bytes"
+        (55 * MIB..=80 * MIB).contains(&container_ceiling),
+        "§12.4's ~67 MiB container-tier ceiling; extrapolated {container_ceiling} bytes"
     );
     // …and the whole-sidecar figure §12.4 quotes, code tier included.
     let whole = container_ceiling + 105 * MIB + 3 * MIB / 2;
     assert!(
-        (150 * MIB..=180 * MIB).contains(&whole),
-        "§12.4's ~166 MiB pathological ceiling; {whole} bytes"
+        (160 * MIB..=190 * MIB).contains(&whole),
+        "§12.4's ~173 MiB pathological ceiling; {whole} bytes"
     );
 }
 
@@ -232,6 +247,7 @@ enum Part {
     Edges,
     Imports,
     Exports,
+    Segments,
     Thunks,
     Warnings,
 }
@@ -249,6 +265,7 @@ fn record_cost(features: &Features, count: usize, part: Part) -> usize {
         Part::Edges => without.code.call_edges.clear(),
         Part::Imports => without.container.imports.clear(),
         Part::Exports => without.container.exports.clear(),
+        Part::Segments => without.container.segments.clear(),
         Part::Thunks => without.code.thunks.clear(),
         Part::Warnings => without.warnings.clear(),
     }

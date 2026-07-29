@@ -85,6 +85,15 @@ pub enum WarningCode {
     FunctionRangeCapReached,
     /// The section table exceeded 4,096 entries and was truncated (§4.1).
     SectionCountCapReached,
+    /// The segment list hit
+    /// [`MAX_SEGMENTS`](crate::features::limits::MAX_SEGMENTS) and was
+    /// truncated in canonical order (§3.3).
+    ///
+    /// Reachable, despite `e_phnum` being a `u16`: ELF's `PN_XNUM` escape puts
+    /// the real count in section 0's `sh_info`, which is a `u32`, and the
+    /// pinned `object` reader implements it — 65,537 program headers fit in a
+    /// 3.5 MB file.
+    SegmentCountCapReached,
     /// The import list hit [`MAX_IMPORTS`](crate::features::limits::MAX_IMPORTS)
     /// and was truncated in canonical order (§3.3).
     ImportCountCapReached,

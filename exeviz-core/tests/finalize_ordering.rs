@@ -13,8 +13,8 @@ use exeviz_core::features::limits::{
 use exeviz_core::features::truncate_middle;
 use exeviz_core::features::{
     ByteClass, CallEdge, CallTarget, ClassMap, ClassMapBuilder, ClassRun, EntropyCurve, Export,
-    Features, FinalizeError, Function, Import, Section, SectionKind, Segment, StringKind,
-    StringRef, TextureRun, Thunk, ThunkKind, TrigramCloud, Warning, WarningCode,
+    Features, FinalizeError, Function, Import, Section, SectionKind, Segment, SegmentKind,
+    StringKind, StringRef, TextureRun, Thunk, ThunkKind, TrigramCloud, Warning, WarningCode,
 };
 use support::{minimal_features, rich_draft, rich_features};
 
@@ -911,6 +911,42 @@ fn names_are_capped_before_the_sorts_because_truncation_reorders() {
 #[test]
 fn canonical_import_strings_do_not_depend_on_the_pipeline_stage() {
     let long = "_ZN4core3fmt".repeat(40); // 480 bytes, over the cap
+
+    // Both halves, because this is the third function to acquire an untested
+    // library half: `finalize()` had one (Issue 21), `qualified_name` had one
+    // (Issue 21), and `canonical_import_pairs` inherited it (Issue 32). An
+    // uncapped half here means a different identity input before and after
+    // `finalize()` for any binary with a long library name.
+    for over_cap_half in ["symbol", "library"] {
+        let mut draft = rich_draft();
+        for (offset, import) in draft.container.imports.iter_mut().take(2).enumerate() {
+            let name = format!("{long}{offset}");
+            match over_cap_half {
+                "symbol" => import.symbol = name,
+                _ => import.library = name,
+            }
+        }
+        let before = draft.container.canonical_import_strings();
+        let blob_before = draft.container.canonical_import_blob();
+        draft
+            .try_finalize()
+            .expect("over-cap names are capped, not rejected");
+        assert_eq!(
+            before,
+            draft.container.canonical_import_strings(),
+            "{over_cap_half}: identity input moved across finalize()"
+        );
+        assert_eq!(
+            blob_before,
+            draft.container.canonical_import_blob(),
+            "{over_cap_half}: hashed bytes moved across finalize()"
+        );
+        assert!(
+            before.iter().all(|name| !name.contains(&long)),
+            "{over_cap_half}: the uncapped name reached the identity input"
+        );
+    }
+
     let mut draft = rich_draft();
     draft.container.imports[0].symbol = format!("{long}A");
     draft.container.imports[1].symbol = format!("{long}B");
@@ -1009,6 +1045,36 @@ fn container_collections_are_capped_in_canonical_order() {
         warning_detail(&draft, WarningCode::ExportCountCapReached),
         Some(format!(
             "{} exports past the cap of {MAX_EXPORTS} dropped",
+            existing + 1
+        ))
+    );
+    draft.verify().expect("the capped value is canonical");
+
+    // Segments: `e_phnum`'s `u16` is not a bound — ELF's `PN_XNUM` escape puts
+    // the count in a `u32`, and the pinned reader follows it — so the tail is
+    // truncated rather than turned into an exit-4 panic.
+    let mut draft = rich_draft();
+    let existing = draft.container.segments.len();
+    for index in 0..=MAX_SEGMENTS {
+        draft.container.segments.push(Segment {
+            index: 1_000 + index as u32,
+            kind: SegmentKind::Note,
+            raw_kind: 4,
+            va: 0x100_0000 + index as u64,
+            vsize: 16,
+            file_off: 0,
+            file_size: 0,
+            perms: exeviz_core::features::PERM_R,
+        });
+    }
+    draft
+        .try_finalize()
+        .expect("a crafted PN_XNUM program-header table degrades, it does not panic");
+    assert_eq!(draft.container.segments.len(), MAX_SEGMENTS);
+    assert_eq!(
+        warning_detail(&draft, WarningCode::SegmentCountCapReached),
+        Some(format!(
+            "{} segments past the cap of {MAX_SEGMENTS} dropped",
             existing + 1
         ))
     );

@@ -474,7 +474,20 @@ impl Features {
             |section, index| section.index = index,
         )?;
 
+        // Segments are capped like every other list, and for the same reason:
+        // a cap without a truncation turns a parseable input into exit 4. The
+        // `u16` `e_phnum` is not the bound it looks like — ELF's `PN_XNUM`
+        // escape moves the count into section 0's `sh_info`, a `u32`, and the
+        // pinned `object` reader follows it, so 65,537 program headers fit in
+        // a 3.5 MB file. Nothing cross-references a segment, so the tail can
+        // simply go; truncating before `reindex` keeps the indices contiguous.
         self.container.segments.sort_by(Segment::canonical_cmp);
+        if let Some(dropped) = truncate_to(&mut self.container.segments, MAX_SEGMENTS) {
+            self.warnings.push(Warning::new(
+                WarningCode::SegmentCountCapReached,
+                format!("{dropped} segments past the cap of {MAX_SEGMENTS} dropped"),
+            ));
+        }
         reindex(
             &mut self.container.segments,
             "container.segments",

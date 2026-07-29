@@ -45,8 +45,17 @@ pub struct Container {
 }
 
 impl Container {
-    /// The sorted, deduplicated `lib!symbol` strings the fingerprint hashes
-    /// (§5.4) and `exeviz diff` compares (§8.2).
+    /// The `lib!symbol` display strings, one per canonical import, in
+    /// canonical *pair* order — what `exeviz diff` compares (§8.2) and what
+    /// §7.2.7's labels quote.
+    ///
+    /// Neither sorted nor deduplicated *as strings*: joining with `!` does not
+    /// preserve order (`"a" < "a!b"` as libraries, yet `"a!z" > "a!b!c"` as
+    /// strings) and two distinct imports can project onto one string. Both fall
+    /// out of the list mirroring the sidecar record-for-record, which is the
+    /// point of it. The fingerprint does **not** hash this — see
+    /// [`Container::canonical_import_blob`], which frames the halves and so
+    /// inherits neither property.
     ///
     /// **This is the identity input, and it is stage-order-independent.** §4
     /// computes the fingerprint before `finalize()` canonicalizes and merges
@@ -732,7 +741,7 @@ mod tests {
     /// §5.4's identity input must not depend on whether it is taken before or
     /// after `finalize()` — that is the whole point of it being canonical.
     #[test]
-    fn canonical_import_strings_are_capped_sorted_and_deduplicated() {
+    fn canonical_import_strings_are_capped_and_deduplicated_by_pair() {
         let long = "_ZN4core3fmt".repeat(40); // 480 bytes
         let container = Container {
             imports: vec![
@@ -759,7 +768,11 @@ mod tests {
             ..Container::empty()
         };
         let strings = container.canonical_import_strings();
-        assert_eq!(strings.len(), 2, "duplicates collapse");
+        assert_eq!(strings.len(), 2, "duplicates collapse, by pair");
+        // In canonical *pair* order, which is not the joined strings' order in
+        // general — so this asserts the pair order rather than a string sort.
+        assert!(strings[0].starts_with("libc.so.6!"));
+        assert!(strings[1].starts_with("libm.so.6!"));
         // Both halves are capped, not just the symbol: an over-cap *library*
         // would otherwise reach `finalize()`'s post-condition as a
         // `NameTooLong` panic, and §5.4 would hash a string the sidecar does
@@ -774,7 +787,6 @@ mod tests {
         assert_eq!(capped.len(), SYMBOL_NAME_MAX_BYTES + "!puts".len());
         assert!(capped.ends_with("!puts"));
         assert!(!capped.contains(&"z".repeat(600)));
-        assert!(strings[0] < strings[1], "sorted bytewise");
         assert!(strings[0].starts_with("libc.so.6!"));
         assert_eq!(
             strings[0].len(),

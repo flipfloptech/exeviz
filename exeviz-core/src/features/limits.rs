@@ -9,18 +9,17 @@
 //! safety net) and [`Features::verify`](crate::features::Features::verify)
 //! (which enforces the resulting bound) cannot drift apart.
 //!
-//! Two dimensions are bounded by something other than a constant, and saying
-//! so is more useful than a blanket claim:
+//! One dimension is bounded by something other than a constant, and saying so is
+//! more useful than a blanket claim: **class-map runs** are bounded by
+//! `file_size` alone, because the map is gap-free (§3.4) — a pathological input
+//! whose byte class alternates every byte yields one run per byte at ~6.7
+//! encoded bytes each. No cap can be applied without breaking coverage, so this
+//! is the one sidecar term that scales with the input (§12.4).
 //!
-//! * **Segments** are bounded by the container format — ELF `e_phnum` and PE
-//!   `NumberOfSections` are both `u16` — so [`MAX_SEGMENTS`] restates that
-//!   bound rather than imposing one; no real container can reach it, and the
-//!   check exists for sidecars that did not come from one.
-//! * **Class-map runs** are bounded by `file_size` alone: the map is gap-free
-//!   (§3.4), so a pathological input whose byte class alternates every byte
-//!   yields one run per byte at ~6.7 encoded bytes each. No cap can be applied
-//!   without breaking coverage, so this is the one sidecar term that scales
-//!   with the input (§12.4).
+//! A note on what a format's own field width proves, since this cost a round:
+//! nothing, unless the format has no escape. ELF's `e_phnum` is a `u16` with a
+//! `PN_XNUM` escape into a `u32`, so [`MAX_SEGMENTS`] carries a truncation like
+//! every other cap rather than restating a bound that is not there.
 //!
 //! The quantization constants live here for the same reason the caps do:
 //! invariant B2 (§2.2) says every measured quantity is an integer, and the
@@ -34,10 +33,16 @@ use crate::features::ByteClass;
 /// order *before* the §3.9 sort and emits `SectionCountCapReached` (§4.1).
 pub const MAX_SECTIONS: usize = 4_096;
 
-/// Maximum segments carried (§3.3) — the container format's own bound
-/// restated: ELF `e_phnum` and PE `NumberOfSections` are `u16`, so a real
-/// container tops out at 65,535 and no producer selection rule is needed. The
-/// check is for sidecars that arrived from somewhere else.
+/// Maximum segments carried (§3.3); selection is (va asc, file_off asc,
+/// raw_kind asc), keep the first, emit `SegmentCountCapReached`.
+///
+/// `e_phnum` being a `u16` is *not* the bound it appears to be: ELF's
+/// `PN_XNUM` escape puts the real program-header count in section 0's
+/// `sh_info`, which is a `u32`, and `object` 0.39 — the reader this workspace
+/// pins — implements it. 65,537 program headers fit in a 3.5 MB file, so this
+/// cap is reachable from a crafted input and needs a truncation behind it like
+/// every other list. Real containers stay far below: a handful of segments is
+/// normal and a few dozen is a lot.
 pub const MAX_SEGMENTS: usize = 65_536;
 
 /// Maximum imports carried (§3.3). The container's import table scales with

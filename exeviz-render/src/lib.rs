@@ -32,6 +32,14 @@
 //!   `Transform::from_rotate` (sin/cos) and cubic stroking
 //!   (`solve_cubic_poly`: acos/cos, `scalar_cube_root`: powf). CI probes over
 //!   `cargo tree -e features -i palette` and `-i tiny-skia-path` assert both.
+//! * **No `BlendMode::ColorDodge` / `BlendMode::ColorBurn`** (§2.3, §7.4.4).
+//!   tiny-skia's `simd` feature — also normative — makes `recip_fast`
+//!   architecture-specific (SSE, NEON and scalar disagree), and those two
+//!   blend modes are its only callers, so either one would split the aarch64
+//!   golden from the x86_64 ones (§10.9). Every other mode, and everything the
+//!   plates draw today, is byte-identical with and without `simd`.
+//!   `scripts/lint-wall.sh` scans crate sources for the two names, because
+//!   clippy's `disallowed_*` lints cannot match enum variants.
 //! * **One RNG** (§6.2): `ChaCha8Rng::from_seed(layer_seed(..))`, seeded by
 //!   `blake3::derive_key` from the fingerprint (§6.1). `thread_rng`,
 //!   `SmallRng`, and clock/PID/env-derived entropy are lint-banned.

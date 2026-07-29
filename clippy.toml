@@ -16,6 +16,12 @@
 # plus a comment naming the reason (e.g. a hash map in a path where iteration
 # order provably never escapes).
 #
+# One determinism ban is deliberately NOT here: tiny-skia's
+# `BlendMode::ColorDodge`/`ColorBurn` (§2.3, §7.4.4 — the only callers of the
+# architecture-dependent `recip_fast`). Clippy refuses enum variants in these
+# lists ("expected a type, found a variant"), so `scripts/lint-wall.sh`
+# enforces that one as a source scan instead.
+#
 # Version-span entries carry `allow-invalid = true`. `rand`'s OS RNG is
 # `OsRng` (≤ 0.9) and `SysRng` (0.10); its ambient RNG is `thread_rng` (≤ 0.9)
 # and `rng` (0.10). Both names of each pair are listed so the wall is armed

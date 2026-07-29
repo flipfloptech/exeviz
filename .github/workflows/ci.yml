@@ -49,9 +49,14 @@ jobs:
           # A clippy.toml entry whose path no longer resolves is reported as
           # "does not refer to a reachable function/type" — a plain warning
           # that `-D warnings` does NOT upgrade. Left alone, an upstream rename
-          # silently disarms part of the wall while CI stays green.
+          # silently disarms part of the wall while CI stays green. A path can
+          # also be unreachable because it sits behind a disabled cargo feature
+          # of the dependency (e.g. rand ≤ 0.9 gates `SmallRng` behind
+          # `small_rng`), which lints nothing either — hence the third option
+          # in the message: such entries are marked `allow-invalid = true`,
+          # like the deliberate rand 0.9-vs-0.10 spellings already are.
           if grep -q "does not refer to a reachable" /tmp/clippy.log; then
-            echo "::error::clippy.toml contains stale paths (see log above); they lint nothing — fix or remove them"
+            echo "::error::clippy.toml has entries that lint nothing (see log above): each named path is stale, or feature-gated in the resolved dependency — fix it, remove it, or mark it allow-invalid = true"
             exit 1
           fi
       - name: clippy (exeviz-core, types-only view)

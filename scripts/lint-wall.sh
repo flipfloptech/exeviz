@@ -10,7 +10,17 @@
 #   2. tests/lint-wall/banned.rs is rejected, with every expected diagnostic
 #      present (the wall is not silently empty);
 #   3. the root Cargo.toml still denies the three `disallowed_*` lints for
-#      every workspace crate (lists without levels lint nothing).
+#      every workspace crate (lists without levels lint nothing);
+#   4. no crate source names the two blend modes §2.3 puts off-limits.
+#
+# Check 4 is a source scan rather than a clippy.toml entry because clippy
+# cannot express it: `disallowed_types`/`disallowed_methods` reject enum
+# variants ("expected a type, found a variant" — measured, not assumed).
+# `BlendMode::ColorDodge` and `BlendMode::ColorBurn` are tiny-skia's only
+# consumers of the approximate `recip_fast`, whose SSE, NEON and scalar forms
+# disagree bit-for-bit, so either mode would split the aarch64 golden from the
+# x86_64 ones (§2.3, §7.4.4, §10.9). Everything else the plates draw is
+# backend-independent, which is why `simd` stays on.
 #
 # Not checkable here: the `rand::*` and `getrandom::*` entries in clippy.toml.
 # Neither crate is in any dependency graph (rand_chacha pulls only rand_core),
@@ -110,6 +120,20 @@ for lint in disallowed_macros disallowed_methods disallowed_types; do
         fail "root Cargo.toml no longer denies clippy::${lint} for the workspace"
     fi
 done
+
+# --- 4. no backend-dependent blend modes in crate sources -------------------
+# `simd` makes `recip_fast` architecture-specific, and ColorDodge/ColorBurn are
+# its only callers, so either mode breaks the §10.9 three-triple promise.
+# Comment-only lines are skipped so the crate docs may name what they forbid;
+# a doc example that actually used one would slip through, which is a trade
+# accepted for keeping the prohibition documented where it is enforced.
+blend_hits=$(grep -rnE '\bColor(Dodge|Burn)\b' --include='*.rs' exeviz-core exeviz-render exeviz-cli \
+    | grep -vE ':[0-9]+:[[:space:]]*(//|\*)' || true)
+if [ -n "$blend_hits" ]; then
+    fail "backend-dependent blend mode used (§2.3, §7.4.4, §10.9 — recip_fast differs on SSE/NEON/scalar):"$'\n'"$blend_hits"
+else
+    echo "lint-wall: ok: no ColorDodge/ColorBurn in crate sources"
+fi
 
 if [ "$failures" -ne 0 ]; then
     echo "lint-wall: $failures check(s) failed" >&2

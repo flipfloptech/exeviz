@@ -50,6 +50,12 @@ rand_chacha = "0.10"
 # with it, `Transform::from_rotate` (sin/cos) and cubic stroking
 # (`solve_cubic_poly`: acos/cos, `scalar_cube_root`: powf) call the host libc;
 # with `no-std-float` they call the pure-Rust `libm` we already vendor.
+# `simd` is normative too, and carries one constraint libm cannot lift: its
+# approximate `recip_fast` differs between SSE, NEON and the scalar fallback,
+# and tiny-skia calls it from exactly two places — the `color_dodge` and
+# `color_burn` blend modes. Those two modes are therefore off-limits to plates
+# (§2.3, §7.4.4; `scripts/lint-wall.sh` scans for them). Everything else the
+# plates draw is byte-identical with and without `simd` — measured, §2.3.
 # `png-format` is off deliberately (§2.4, Key Decision 11): exeviz encodes PNGs
 # with the `png` crate directly, because it needs ordered `tEXt` provenance
 # chunks and a suppressed `tIME` chunk. Dropping tiny-skia's encoder keeps a

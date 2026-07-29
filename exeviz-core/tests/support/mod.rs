@@ -20,7 +20,7 @@
 
 use exeviz_core::features::limits::{
     DIGRAM_CELLS, INSTR_LEN_HIST_LEN, MAX_CALL_EDGES, MAX_FUNCTIONS, MAX_FUNCTION_RANGES,
-    OPCLASS_COUNT,
+    OPCLASS_COUNT, SYMBOL_NAME_MAX_BYTES,
 };
 use exeviz_core::features::{
     Arch, BinaryFormat, ByteClass, ByteFeatures, ClassMapBuilder, CodeFeatures, CodeTexture,
@@ -118,7 +118,13 @@ pub(crate) fn trigram_of(bytes: &[u8]) -> TrigramCloud {
 /// without branching.
 #[must_use]
 pub(crate) fn minimal_features() -> Features {
-    let file_size = 256u64;
+    // A real (if boring) 256-byte input: the byte tier is dense because the
+    // fused byte pass runs for every input, container or not (§4.10), and
+    // `Features::verify` holds it to that.
+    let file: Vec<u8> = (0..256u32)
+        .map(|byte| (byte as u8).wrapping_mul(31))
+        .collect();
+    let file_size = file.len() as u64;
     let mut class_map = ClassMapBuilder::new();
     class_map.push(ByteClass::Data, file_size);
 
@@ -145,11 +151,11 @@ pub(crate) fn minimal_features() -> Features {
         container: Container::empty(),
         bytes: ByteFeatures {
             entropy: EntropyCurve {
-                window: 256,
+                window: EntropyCurve::window_size_for(file_size),
                 values_q: vec![2_048],
             },
-            digram: DigramField::empty(),
-            trigram: TrigramCloud::empty(),
+            digram: digram_of(&file),
+            trigram: trigram_of(&file),
             class_map: class_map.finish(),
         },
         code: CodeFeatures::empty(),
@@ -526,14 +532,14 @@ impl SizingShape {
     }
 
     /// The worst case the caps actually permit: every function at the 64-range
-    /// cap, every function named.
+    /// cap (§4.4.5) carrying a name at the 256-byte cap (§3.3).
     #[must_use]
     pub(crate) fn cap_maximal(functions: usize, call_edges: usize) -> Self {
         SizingShape {
             functions,
             call_edges,
             ranges_per_function: MAX_FUNCTION_RANGES,
-            name_len: Some(40),
+            name_len: Some(SYMBOL_NAME_MAX_BYTES),
         }
     }
 }
@@ -581,6 +587,16 @@ pub(crate) fn sized_features(shape: SizingShape) -> Features {
     }
     class_map.push(ByteClass::HighEntropy, file_size - covered);
     features.bytes.class_map = class_map.finish();
+    // §3.3 ties `Section::entropy_q` to the curve, so replacing the curve
+    // means recomputing it — `verify()` checks that the two agree.
+    for section in &mut features.container.sections {
+        let end = section.file_off + section.file_size;
+        section.entropy_q = features
+            .bytes
+            .entropy
+            .mean_q(file_size, section.file_off, end)
+            .unwrap_or(0);
+    }
     // The trigram cloud at its cap: 262,144 points ≈ 1 MiB encoded.
     let points: Vec<[u8; 3]> = (0..262_144u32)
         .map(|index| [(index >> 16) as u8, (index >> 8) as u8, index as u8])

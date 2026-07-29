@@ -6,11 +6,14 @@ mod support;
 
 use core::cmp::Ordering;
 
-use exeviz_core::features::limits::{MAX_FUNCTION_RANGES, MAX_STRING_SAMPLE};
+use exeviz_core::features::limits::{
+    MAX_FUNCTION_RANGES, MAX_STRING_SAMPLE, SYMBOL_NAME_MAX_BYTES,
+};
+use exeviz_core::features::truncate_middle;
 use exeviz_core::features::{
-    ByteClass, CallEdge, CallTarget, ClassMap, ClassMapBuilder, ClassRun, Export, Features,
-    FinalizeError, Function, Import, Section, Segment, StringKind, StringRef, TextureRun, Thunk,
-    ThunkKind, Warning, WarningCode,
+    ByteClass, CallEdge, CallTarget, ClassMap, ClassMapBuilder, ClassRun, EntropyCurve, Export,
+    Features, FinalizeError, Function, Import, Section, Segment, StringKind, StringRef, TextureRun,
+    Thunk, ThunkKind, TrigramCloud, Warning, WarningCode,
 };
 use support::{minimal_features, rich_draft, rich_features};
 
@@ -228,6 +231,29 @@ fn canonical_comparators_are_total_orders() {
         string_ref(100, 8, StringKind::Ascii, "bbbbbbbb"),
     ];
     assert_total_order(&strings, StringRef::canonical_cmp);
+
+    // Every tie-break is a *value*, so `Equal` means "identical apart from
+    // `index`" — which is exactly what makes a tie unable to change the
+    // serialization, and what the canonical form being a function of the
+    // content depends on.
+    let mut left = features.container.sections[0].clone();
+    let mut right = left.clone();
+    right.index = 7;
+    assert_eq!(left.canonical_cmp(&right), Ordering::Equal);
+    left.index = right.index;
+    assert_eq!(left, right);
+    // A difference in any value field breaks the tie, including the ones past
+    // the design's stated (va, file_off, name).
+    for mutate in [
+        (|s: &mut Section| s.perms ^= exeviz_core::features::PERM_W) as fn(&mut Section),
+        |s: &mut Section| s.vsize += 1,
+        |s: &mut Section| s.entropy_q += 1,
+        |s: &mut Section| s.class_tally[3] += 1,
+    ] {
+        let mut mutated = right.clone();
+        mutate(&mut mutated);
+        assert_ne!(right.canonical_cmp(&mutated), Ordering::Equal);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -436,14 +462,26 @@ fn class_map_runs_must_be_maximal() {
     );
 
     // The one permitted same-class adjacency: a run longer than u32::MAX.
+    // The rest of the value moves with `file_size`, because the entropy
+    // curve's geometry and every section's `entropy_q` are derived from it
+    // (§3.4, §3.3) and `verify()` checks both.
     let mut draft = rich_draft();
     let file_size = u64::from(u32::MAX) + 4_096;
     draft.input.file_size = file_size;
     let mut builder = ClassMapBuilder::new();
     builder.push(ByteClass::ZeroRun, file_size);
     draft.bytes.class_map = builder.finish();
-    draft.bytes.entropy.values_q = vec![0; 4_096];
-    draft.bytes.entropy.window = 1_048_576;
+    draft.bytes.entropy = EntropyCurve {
+        window: EntropyCurve::window_size_for(file_size),
+        values_q: vec![0; EntropyCurve::window_count_for(file_size) as usize],
+    };
+    draft.bytes.trigram = TrigramCloud::from_points(
+        TrigramCloud::stride_for(file_size),
+        &vec![[0, 0, 0]; TrigramCloud::point_count_for(file_size) as usize],
+    );
+    for section in &mut draft.container.sections {
+        section.entropy_q = 0;
+    }
     draft
         .try_finalize()
         .expect("a u32::MAX split is canonical (§3.4)");
@@ -539,6 +577,67 @@ fn caps_are_enforced() {
     ));
 }
 
+/// §3.3 caps every name the schema carries at 256 bytes, middle-truncated by
+/// the producer — strings are the one dimension that does not scale with a
+/// counted collection, and an uncapped one makes §12.4's "bounded by
+/// construction" false on its own.
+#[test]
+fn names_are_capped_and_truncation_is_shared() {
+    /// Where a name lands and what `verify()` calls that field.
+    type NameCase = (&'static str, fn(&mut Features, String));
+
+    let long = "_ZN6exeviz".repeat(64); // 640 bytes
+    let cases: [NameCase; 5] = [
+        ("code.functions[].name", |f, name| {
+            f.code.functions[0].name = Some(name)
+        }),
+        ("container.sections[].name", |f, name| {
+            f.container.sections[0].name = name
+        }),
+        ("container.imports[].symbol", |f, name| {
+            f.container.imports[0].symbol = name
+        }),
+        ("container.exports[].name", |f, name| {
+            f.container.exports[0].name = name
+        }),
+        ("input.filename", |f, name| f.input.filename = name),
+    ];
+    for (field, apply) in cases {
+        let mut draft = rich_draft();
+        apply(&mut draft, long.clone());
+        assert_eq!(
+            draft.try_finalize(),
+            Err(FinalizeError::NameTooLong {
+                field,
+                len: 640,
+                cap: SYMBOL_NAME_MAX_BYTES
+            })
+        );
+
+        // The producer's remedy is the shared truncation, and it is enough.
+        let mut draft = rich_draft();
+        apply(
+            &mut draft,
+            truncate_middle(&long, SYMBOL_NAME_MAX_BYTES).into_owned(),
+        );
+        draft
+            .try_finalize()
+            .expect("a truncated name is within the cap");
+    }
+
+    // `StringRef::text` keeps its own, tighter cap (§3.3, §4.7).
+    let mut draft = rich_draft();
+    draft.container.strings.sample[0].text = "x".repeat(65);
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::NameTooLong {
+            field: "container.strings.sample[].text",
+            cap: 64,
+            ..
+        })
+    ));
+}
+
 /// Hash fields are lower-case hex of a fixed width; `exeviz diff` and the PNG
 /// `tEXt` chunks compare them bytewise (§8.2, §7.4.4).
 #[test]
@@ -614,8 +713,18 @@ fn packed_field_shapes_are_checked() {
     draft.code.texture.runs[0].count = 9;
     assert!(matches!(draft.try_finalize(), Err(FinalizeError::Codec(_))));
 
+    // A short digram grid is the schema's own invariant, so it reports as
+    // `DigramLength` rather than a bare codec error; malformed base64 stays a
+    // codec error.
     let mut draft = rich_draft();
     draft.bytes.digram.counts_b64 = exeviz_core::features::codec::encode_u32_le(&[1, 2, 3, 4]);
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::DigramLength { found: 4 })
+    );
+
+    let mut draft = rich_draft();
+    draft.bytes.digram.counts_b64 = "not base64!!".to_owned();
     assert!(matches!(draft.try_finalize(), Err(FinalizeError::Codec(_))));
 }
 
@@ -659,6 +768,314 @@ fn the_empty_shape_finalizes_and_verifies() {
         features.bytes.class_map.covered_len().unwrap(),
         features.input.file_size
     );
+}
+
+/// A sidecar carrying `window: 0` parses — it is just a JSON integer — so
+/// `verify()` is the only thing standing between it and
+/// `offset / self.window` on the §7.3.4 cell-entropy path both plates use. A
+/// bad sidecar is an input error (§8.3 exit 3), never a panic (§9.6 exit 4).
+#[test]
+fn a_zero_entropy_window_is_rejected_and_never_divided_by() {
+    let json = rich_features()
+        .to_canonical_json()
+        .replace("\"window\":256", "\"window\":0");
+    let parsed = Features::from_json_str(&json).expect("it parses; that is the point");
+    assert_eq!(parsed.bytes.entropy.window, 0);
+    assert_eq!(
+        parsed.verify(),
+        Err(FinalizeError::EntropyWindow {
+            found: 0,
+            expected: 256
+        })
+    );
+    // And the consumer helpers refuse rather than divide, in case a value ever
+    // reaches them without passing through `verify()`.
+    assert_eq!(parsed.bytes.entropy.window_index_of(0), None);
+    assert_eq!(parsed.bytes.entropy.window_index_of(4_096), None);
+    assert_eq!(
+        parsed.bytes.entropy.mean_q(parsed.input.file_size, 0, 512),
+        None
+    );
+}
+
+/// §3.4 derives the entropy curve's geometry from `file_size`, and both
+/// entropy consumers reconstruct window extents from it (§3.3, §7.3.4) — so a
+/// curve that does not match the rule silently reattributes the file's tail.
+#[test]
+fn entropy_curve_geometry_must_match_the_file_size() {
+    let mut draft = rich_draft();
+    draft.bytes.entropy.window = 12_345;
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::EntropyWindow {
+            found: 12_345,
+            expected: 256
+        })
+    );
+
+    let mut draft = rich_draft();
+    draft.bytes.entropy.values_q = vec![1_000; 999];
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::EntropyWindowCount {
+            found: 999,
+            expected: 4
+        })
+    );
+
+    // A short curve is the dangerous case: `window_range` stretches the last
+    // window to `file_size`, so three windows for a four-window file would
+    // attribute the whole tail to window 2 rather than fail.
+    let mut draft = rich_draft();
+    draft.bytes.entropy.values_q.pop();
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::EntropyWindowCount {
+            found: 3,
+            expected: 4
+        })
+    ));
+}
+
+/// §3.3 defines `Section::entropy_q` as the coverage-weighted mean over the
+/// section's file range — the same rule as §7.3.4, "no second entropy pass".
+/// Checking it is what makes that one rule rather than two.
+#[test]
+fn section_entropy_must_be_the_window_mean() {
+    let features = rich_features();
+    let section = &features.container.sections[0];
+    let expected = features
+        .bytes
+        .entropy
+        .mean_q(
+            features.input.file_size,
+            section.file_off,
+            section.file_off + section.file_size,
+        )
+        .unwrap();
+    assert_eq!(section.entropy_q, expected);
+
+    let mut draft = rich_draft();
+    draft.container.sections[1].entropy_q = 1_234;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SectionEntropy { found: 1_234, .. })
+    ));
+}
+
+/// §4.1 clamps section file ranges to the file; a range past EOF is a producer
+/// that skipped the clamp, and it is what makes the §4.8 translation helpers
+/// safe on a verified value.
+#[test]
+fn section_file_ranges_must_lie_inside_the_file() {
+    let mut draft = rich_draft();
+    draft.container.sections[1].file_size = 4_096;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SectionFileRange { end: 4_160, .. })
+    ));
+
+    let mut draft = rich_draft();
+    draft.container.sections[1].file_off = u64::MAX - 4;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SectionFileRange { end: u64::MAX, .. })
+    ));
+}
+
+/// §3.5 derives a `TextureRun`'s whole geometry from its section: one run per
+/// executable section, starting at the section VA, with
+/// `ceil(min(vsize, file_size) / 256)` spans. Ring 3 places every hatch from
+/// those three numbers (§7.2.3).
+#[test]
+fn texture_runs_must_match_their_section() {
+    // `.data` (final index 2) is not executable.
+    let mut draft = rich_draft();
+    draft.code.texture.runs[0] = TextureRun::from_spans(0, 0x3000, &[1, 1], &[4, 4], &[16, 16]);
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::TextureNotExecutable { section: 2 })
+    );
+
+    let mut draft = rich_draft();
+    draft.code.texture.runs[0].start_va = 0xdead_0000;
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::TextureStartVa {
+            section: 0,
+            found: 0xdead_0000,
+            expected: 0x1000
+        })
+    );
+
+    let mut draft = rich_draft();
+    draft.code.texture.runs[0] = TextureRun::from_spans(1, 0x1000, &[1], &[4], &[16]);
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::TextureSpanCount {
+            section: 0,
+            found: 1,
+            expected: 2
+        })
+    );
+}
+
+/// Four keys identify exactly one record each, and a repeat is arithmetically
+/// wrong rather than merely redundant — a duplicate call edge is counted twice
+/// by §3.9 step 3's aggregates, and a duplicate import splits one symbol's
+/// in-degree across two records.
+#[test]
+fn duplicate_records_are_rejected_where_a_key_identifies_one_record() {
+    let mut draft = rich_draft();
+    draft.code.call_edges.push(CallEdge {
+        from: 1,
+        to: CallTarget::Function(0),
+        count: 9,
+    });
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::Duplicate {
+            collection: "code.call_edges",
+            key: "(from, to)",
+            position: 2
+        })
+    );
+
+    let mut draft = rich_draft();
+    draft.container.imports.push(Import {
+        index: 9,
+        library: "libc.so.6".to_owned(),
+        symbol: "puts".to_owned(),
+        call_count: 0,
+    });
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::Duplicate {
+            collection: "container.imports",
+            ..
+        })
+    ));
+
+    let mut draft = rich_draft();
+    let mut twin = draft.code.functions[1].clone();
+    twin.index = 9;
+    twin.name = Some("_start_twin".to_owned());
+    draft.code.functions.push(twin);
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::Duplicate {
+            collection: "code.functions",
+            key: "entry_va",
+            ..
+        })
+    ));
+
+    let mut draft = rich_draft();
+    let twin = draft.code.texture.runs[0].clone();
+    draft.code.texture.runs.push(twin);
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::Duplicate {
+            collection: "code.texture.runs",
+            ..
+        })
+    ));
+}
+
+/// The canonical form is a function of the *values*, not of how the producer
+/// labelled them. Every tie-break is a value field, so two producers that
+/// build the same multiset with different provisional indices — and in
+/// different orders — emit the same bytes.
+#[test]
+fn canonical_form_does_not_depend_on_provisional_labelling() {
+    let baseline = finalized(tied_sections_draft(false, (3, 4))).to_canonical_json();
+    for (swapped, labels) in [
+        (true, (3, 4)),
+        (false, (4, 3)),
+        (true, (4, 3)),
+        (false, (900, 17)),
+        (true, (17, 900)),
+    ] {
+        let produced = finalized(tied_sections_draft(swapped, labels)).to_canonical_json();
+        assert_eq!(
+            produced, baseline,
+            "labelling {labels:?}, swapped {swapped}"
+        );
+    }
+
+    // Fully identical records are interchangeable: they tie under
+    // `canonical_cmp` and serialize identically, so their relative order
+    // cannot reach the output either.
+    let mut draft = rich_draft();
+    let mut twin = draft.container.sections[2].clone();
+    twin.index = 5;
+    draft.container.sections.push(twin);
+    let one_way = finalized(draft.clone()).to_canonical_json();
+    draft.container.sections.swap(2, 3);
+    assert_eq!(finalized(draft).to_canonical_json(), one_way);
+}
+
+/// Because the tie-breaks are values, `verify()` can still tell a shuffled
+/// sidecar from a canonical one even among elements that tie on the design's
+/// stated key — reindexing no longer makes any order self-consistent.
+#[test]
+fn verify_rejects_a_shuffle_among_elements_that_tie_on_the_stated_key() {
+    let mut features = finalized(tied_sections_draft(false, (3, 4)));
+    let first = features
+        .container
+        .sections
+        .iter()
+        .position(|section| section.name == "tied")
+        .expect("the tied pair is present");
+    // The pair ties on (va, file_off, name) and is ordered by `perms`.
+    assert_eq!(
+        features.container.sections[first].name,
+        features.container.sections[first + 1].name
+    );
+    features.container.sections.swap(first, first + 1);
+    features.container.sections[first].index = first as u32;
+    features.container.sections[first + 1].index = (first + 1) as u32;
+    assert!(matches!(
+        features.verify(),
+        Err(FinalizeError::NotSorted {
+            collection: "container.sections",
+            ..
+        })
+    ));
+}
+
+/// §3.4's digram grid is dense by definition and the fused byte pass fills it
+/// for every input, `--raw-salvage` included (§4.10) — so an absent grid is a
+/// producer bug, not a degraded state, and §7.2.6's digram-rose fallback stays
+/// total.
+#[test]
+fn the_digram_grid_must_be_dense() {
+    let mut draft = rich_draft();
+    draft.bytes.digram = exeviz_core::features::DigramField::empty();
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::DigramLength { found: 0 })
+    );
+
+    // A file with no digram pairs still carries the grid, all zeros.
+    let mut draft = rich_draft();
+    draft.bytes.digram = exeviz_core::features::DigramField::zeros();
+    draft.try_finalize().expect("an all-zero grid is dense");
+}
+
+/// A value that failed verification has not been finalized, so the caller who
+/// fixes the violation gets the real panic rather than the "runs exactly once"
+/// debug assert.
+#[test]
+fn a_failed_finalization_leaves_the_value_unfinalized() {
+    let mut draft = rich_draft();
+    draft.input.file_size += 1;
+    assert!(draft.try_finalize().is_err());
+    assert!(!draft.finalized);
+    // And fixing it up finalizes normally, with no double-finalize assert.
+    draft.input.file_size -= 1;
+    draft.try_finalize().expect("the repaired value finalizes");
+    assert!(draft.finalized);
 }
 
 /// §9.6: an invariant violation panics with a bug-report message, which the
@@ -747,6 +1164,33 @@ fn assert_total_order<T: PartialEq + core::fmt::Debug>(
 
 fn thunk(va: u64, import: u32, kind: ThunkKind) -> Thunk {
     Thunk { va, import, kind }
+}
+
+fn finalized(mut features: Features) -> Features {
+    features.finalize();
+    features
+}
+
+/// A draft carrying two extra sections that tie on the design's stated key
+/// (va, file_off, name) and differ only in `perms` — the shape §11.1's
+/// malformed corpus produces, and the case the tie-break has to decide.
+fn tied_sections_draft(swapped: bool, labels: (u32, u32)) -> Features {
+    let mut draft = rich_draft();
+    let template = draft.container.sections[2].clone();
+    let mut writable = template.clone();
+    writable.index = labels.0;
+    writable.name = "tied".to_owned();
+    writable.perms = exeviz_core::features::PERM_R | exeviz_core::features::PERM_W;
+    let mut readable = template;
+    readable.index = labels.1;
+    readable.name = "tied".to_owned();
+    readable.perms = exeviz_core::features::PERM_R;
+    let mut extra = vec![writable, readable];
+    if swapped {
+        extra.reverse();
+    }
+    draft.container.sections.append(&mut extra);
+    draft
 }
 
 fn string_ref(file_off: u64, len: u32, kind: StringKind, text: &str) -> StringRef {

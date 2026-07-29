@@ -25,11 +25,12 @@ use std::collections::BTreeMap;
 use crate::features::codec::{self, CodecError};
 use crate::features::limits::{
     DIGRAM_CELLS, ENTROPY_Q_MAX, FINGERPRINT_HEX_LEN, MAX_CALL_EDGES, MAX_FUNCTIONS,
-    MAX_FUNCTION_RANGES, MAX_SECTIONS, MAX_STRING_SAMPLE, NORM_HASH_HEX_LEN, TEXTURE_SPAN_BYTES,
+    MAX_FUNCTION_RANGES, MAX_RELOC_BUCKETS, MAX_SECTIONS, MAX_STRING_SAMPLE, NORM_HASH_HEX_LEN,
+    RELOC_BUCKET_MIN_BYTES, STRING_TEXT_MAX_BYTES, SYMBOL_NAME_MAX_BYTES, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
-    CallEdge, CallTarget, Export, Features, Function, Import, Section, Segment, StringRef,
-    TextureRun, Thunk, Warning,
+    CallEdge, CallTarget, EntropyCurve, Export, Features, Function, Import, Section, Segment,
+    StringRef, TextureRun, Thunk, TrigramCloud, Warning,
 };
 
 /// A structural invariant `finalize()` refuses to produce (§3.9 step 4).
@@ -71,6 +72,26 @@ pub enum FinalizeError {
         /// Position of the first element out of order.
         position: usize,
     },
+    /// Two elements share a key the schema requires to identify exactly one
+    /// record — a producer that failed to aggregate or deduplicate.
+    Duplicate {
+        /// Collection name.
+        collection: &'static str,
+        /// The key that repeated, e.g. `"(library, symbol)"`.
+        key: &'static str,
+        /// Position of the repeat.
+        position: usize,
+    },
+    /// A name exceeds its byte cap; the producer should have middle-truncated
+    /// it with [`truncate_middle`](crate::features::truncate_middle) (§3.3).
+    NameTooLong {
+        /// Field name, e.g. `"code.functions[].name"`.
+        field: &'static str,
+        /// Bytes found.
+        len: usize,
+        /// The cap.
+        cap: usize,
+    },
     /// A collection exceeds its cap; the producer's selection rule should have
     /// applied it (§10 mechanism 10).
     CapExceeded {
@@ -99,10 +120,99 @@ pub enum FinalizeError {
         /// Index of the offending record.
         record: usize,
     },
-    /// The digram grid is present but is not the dense 65,536-cell grid (§3.4).
+    /// The digram grid is not the dense 65,536-cell grid (§3.4). An absent
+    /// grid is this error too: the fused byte pass fills it for every input,
+    /// `--raw-salvage` included (§4.10), so "" is not a producible value.
     DigramLength {
         /// Cells found.
         found: usize,
+    },
+    /// `bytes.entropy.window` is not the size §3.4's rule gives for this file.
+    EntropyWindow {
+        /// The value found.
+        found: u32,
+        /// `EntropyCurve::window_size_for(input.file_size)`.
+        expected: u32,
+    },
+    /// `bytes.entropy.values_q` does not hold one value per window of §3.4's
+    /// geometry, including the `W/4` tail-merge rule.
+    EntropyWindowCount {
+        /// Values found.
+        found: usize,
+        /// `EntropyCurve::window_count_for(input.file_size)`.
+        expected: u64,
+    },
+    /// `bytes.trigram.stride` is not the stride §3.4's rule gives for this file.
+    TrigramStride {
+        /// The value found.
+        found: u32,
+        /// `TrigramCloud::stride_for(input.file_size)`.
+        expected: u32,
+    },
+    /// `bytes.trigram` does not hold the number of points §3.4's sampling rule
+    /// yields for this file.
+    TrigramPointCount {
+        /// Points found.
+        found: usize,
+        /// `TrigramCloud::point_count_for(input.file_size)`.
+        expected: u64,
+    },
+    /// `container.relocs.bucket_bytes` is not a power of two at or above the
+    /// 4,096-byte floor §3.3's doubling rule starts from.
+    RelocBucketBytes {
+        /// The value found.
+        found: u64,
+    },
+    /// `container.relocs` carries more buckets than §3.3's doubling rule
+    /// permits.
+    RelocBucketCount {
+        /// Buckets found.
+        found: usize,
+        /// `MAX_RELOC_BUCKETS`.
+        cap: u64,
+    },
+    /// A section's file range runs past the end of the file, which §4.1's
+    /// clamp policy forbids.
+    SectionFileRange {
+        /// The section's index.
+        section: u32,
+        /// `file_off + file_size`, or `u64::MAX` when that overflowed.
+        end: u64,
+    },
+    /// `Section::entropy_q` is not the coverage-weighted mean of the
+    /// `EntropyCurve` windows over the section's file range (§3.3) — there is
+    /// exactly one entropy rule, and §7.3.4 shares it.
+    SectionEntropy {
+        /// The section's index.
+        section: u32,
+        /// The value found.
+        found: u16,
+        /// `EntropyCurve::mean_q` over the section's file range.
+        expected: u16,
+    },
+    /// A `TextureRun` covers a section that is not executable (§3.5).
+    TextureNotExecutable {
+        /// The section's index.
+        section: u32,
+    },
+    /// A `TextureRun`'s `start_va` is not its section's VA (§3.5).
+    TextureStartVa {
+        /// The section's index.
+        section: u32,
+        /// The value found.
+        found: u64,
+        /// The section's `va`.
+        expected: u64,
+    },
+    /// A `TextureRun`'s span count is not `ceil(min(vsize, file_size) / 256)`
+    /// (§3.5).
+    TextureSpanCount {
+        /// The section's index.
+        section: u32,
+        /// The value found.
+        found: u32,
+        /// `TextureRun::span_count_for(section.mapped_len())`.
+        expected: u32,
     },
     /// A function's ranges are not sorted, overlap, or touch — they must be
     /// coalesced (§3.9, §4.4.5).
@@ -173,6 +283,16 @@ impl core::fmt::Display for FinalizeError {
             FinalizeError::NotSorted { collection, position } => {
                 write!(f, "{collection}: element {position} is out of canonical order (§3.9)")
             }
+            FinalizeError::Duplicate { collection, key, position } => write!(
+                f,
+                "{collection}: element {position} repeats the {key} of element {} — \
+                 the schema carries exactly one record per key",
+                position.saturating_sub(1)
+            ),
+            FinalizeError::NameTooLong { field, len, cap } => write!(
+                f,
+                "{field}: {len} bytes exceeds the {cap}-byte name cap (§3.3); middle-truncate it"
+            ),
             FinalizeError::CapExceeded { collection, len, cap } => {
                 write!(f, "{collection}: {len} elements exceeds the cap of {cap}")
             }
@@ -190,6 +310,51 @@ impl core::fmt::Display for FinalizeError {
             FinalizeError::DigramLength { found } => {
                 write!(f, "bytes.digram: {found} cells, expected the dense {DIGRAM_CELLS} (§3.4)")
             }
+            FinalizeError::EntropyWindow { found, expected } => write!(
+                f,
+                "bytes.entropy.window is {found}, but §3.4's rule gives {expected} for this file"
+            ),
+            FinalizeError::EntropyWindowCount { found, expected } => write!(
+                f,
+                "bytes.entropy.values_q holds {found} windows, but §3.4's geometry gives {expected}"
+            ),
+            FinalizeError::TrigramStride { found, expected } => write!(
+                f,
+                "bytes.trigram.stride is {found}, but §3.4's rule gives {expected} for this file"
+            ),
+            FinalizeError::TrigramPointCount { found, expected } => write!(
+                f,
+                "bytes.trigram holds {found} points, but §3.4's sampling rule yields {expected}"
+            ),
+            FinalizeError::RelocBucketBytes { found } => write!(
+                f,
+                "container.relocs.bucket_bytes is {found}; §3.3 doubles a power of two from {RELOC_BUCKET_MIN_BYTES}"
+            ),
+            FinalizeError::RelocBucketCount { found, cap } => write!(
+                f,
+                "container.relocs: {found} buckets exceeds the {cap} §3.3's doubling rule holds to"
+            ),
+            FinalizeError::SectionFileRange { section, end } => write!(
+                f,
+                "container.sections[{section}]: file range ends at {end}, past the file (§4.1 clamps it)"
+            ),
+            FinalizeError::SectionEntropy { section, found, expected } => write!(
+                f,
+                "container.sections[{section}].entropy_q is {found}, but the coverage-weighted \
+                 mean over its file range is {expected} (§3.3)"
+            ),
+            FinalizeError::TextureNotExecutable { section } => write!(
+                f,
+                "code.texture: a run covers container.sections[{section}], which is not executable (§3.5)"
+            ),
+            FinalizeError::TextureStartVa { section, found, expected } => write!(
+                f,
+                "code.texture: the run for section {section} starts at {found}, expected the section VA {expected} (§3.5)"
+            ),
+            FinalizeError::TextureSpanCount { section, found, expected } => write!(
+                f,
+                "code.texture: the run for section {section} has {found} spans, expected {expected} (§3.5)"
+            ),
             FinalizeError::RangesNotCoalesced { function, position } => write!(
                 f,
                 "code.functions[{function}].ranges[{position}] is unsorted, overlapping or adjacent (§4.4.5)"
@@ -331,8 +496,13 @@ impl Features {
         // 4. Recompute the aggregates that depend on final indices.
         self.recompute_aggregates()?;
 
+        // Verify *before* marking the value finalized (§3.9): a value that
+        // failed verification has not been finalized, and a caller who fixes
+        // the violation and calls `finalize()` must get the real panic rather
+        // than the "runs exactly once" debug assert.
+        self.verify()?;
         self.finalized = true;
-        self.verify()
+        Ok(())
     }
 
     /// Check every structural invariant `finalize()` guarantees (§3.9 step 4).
@@ -347,6 +517,7 @@ impl Features {
         self.verify_indices_and_order()?;
         self.verify_hashes()?;
         self.verify_byte_tier()?;
+        self.verify_container()?;
         self.verify_code_tier()?;
         Ok(())
     }
@@ -374,6 +545,38 @@ impl Features {
                 function.ranges.len(),
                 MAX_FUNCTION_RANGES,
             )?;
+        }
+
+        // Names are the one dimension that does not scale with a counted
+        // collection, so §3.3 caps them too — an uncapped name would make
+        // "bounded by construction" (§12.4) false all by itself.
+        name("input.filename", &self.input.filename)?;
+        for section in &self.container.sections {
+            name("container.sections[].name", &section.name)?;
+        }
+        for import in &self.container.imports {
+            name("container.imports[].library", &import.library)?;
+            name("container.imports[].symbol", &import.symbol)?;
+        }
+        for export in &self.container.exports {
+            name("container.exports[].name", &export.name)?;
+        }
+        for string in &self.container.strings.sample {
+            if string.text.len() > STRING_TEXT_MAX_BYTES {
+                return Err(FinalizeError::NameTooLong {
+                    field: "container.strings.sample[].text",
+                    len: string.text.len(),
+                    cap: STRING_TEXT_MAX_BYTES,
+                });
+            }
+        }
+        for function in &self.code.functions {
+            if let Some(symbol) = &function.name {
+                name("code.functions[].name", symbol)?;
+            }
+        }
+        for warning in &self.warnings {
+            name("warnings[].detail", &warning.detail)?;
         }
         Ok(())
     }
@@ -425,6 +628,45 @@ impl Features {
             TextureRun::canonical_cmp,
         )?;
         check_sorted("warnings", &self.warnings, Warning::canonical_cmp)?;
+
+        // Keys the schema requires to identify exactly one record. Everywhere
+        // else, two elements that tie under `canonical_cmp` are byte-identical
+        // and therefore interchangeable — a hostile container really can
+        // declare the same section twice, and §9.1 says degrade, warn,
+        // continue. These four are different: a repeat is arithmetically
+        // wrong, not merely redundant.
+        //
+        //   imports      — one record per imported symbol carrying that
+        //                  symbol's aggregated in-degree (§3.3)
+        //   functions    — first-claim byte ownership gives one function per
+        //                  entry VA (§4.4.2)
+        //   call_edges   — §4.5.3 aggregates call sites into one record per
+        //                  (from, to); a repeat double-counts in §3.9 step 3
+        //   texture.runs — "one per executable section" (§3.5)
+        check_unique(
+            "container.imports",
+            "(library, symbol)",
+            &self.container.imports,
+            |a, b| a.library == b.library && a.symbol == b.symbol,
+        )?;
+        check_unique(
+            "code.functions",
+            "entry_va",
+            &self.code.functions,
+            |a, b| a.entry_va == b.entry_va,
+        )?;
+        check_unique(
+            "code.call_edges",
+            "(from, to)",
+            &self.code.call_edges,
+            |a, b| a.from == b.from && a.to == b.to,
+        )?;
+        check_unique(
+            "code.texture.runs",
+            "section",
+            &self.code.texture.runs,
+            |a, b| a.section == b.section,
+        )?;
         // A set: strictly increasing, so `<` rather than `<=`.
         let seeds = &self.identity.discovery.seeds_used;
         if let Some(position) = seeds.windows(2).position(|pair| pair[0] >= pair[1]) {
@@ -496,7 +738,7 @@ impl Features {
                     return Err(FinalizeError::ClassMapNotMaximal { record });
                 }
             }
-            covered += u64::from(run.len);
+            covered = covered.saturating_add(u64::from(run.len));
         }
         if covered != self.input.file_size {
             return Err(FinalizeError::ClassMapCoverage {
@@ -505,16 +747,57 @@ impl Features {
             });
         }
 
-        // The digram grid is dense or absent; a partial grid is a bug.
-        if !self.bytes.digram.is_empty() {
-            let counts = self.bytes.digram.counts()?;
-            if counts.len() != DIGRAM_CELLS {
-                return Err(FinalizeError::DigramLength {
-                    found: counts.len(),
-                });
-            }
+        // The digram grid is dense, always. The fused byte pass fills it for
+        // every input — it needs no container, so even `--raw-salvage` (§4.10)
+        // produces one — which makes an absent grid a producer bug rather than
+        // a degraded state, and keeps §7.2.6's digram-rose fallback total.
+        if let Err(error) = self.bytes.digram.counts() {
+            // A length mismatch is the schema's own invariant, so it gets the
+            // schema's own error; bad base64 stays a codec error.
+            return Err(match error {
+                CodecError::Length { found, .. } => FinalizeError::DigramLength { found },
+                other => FinalizeError::Codec(other),
+            });
         }
-        self.bytes.trigram.points()?;
+        // The trigram cloud's sampling geometry is derived the same way, and
+        // a stride of zero (which §3.4's `max(1, …)` cannot produce) would
+        // collapse every point onto offset 0 for a consumer reconstructing
+        // offsets from it.
+        let points = self.bytes.trigram.points()?;
+        let expected_stride = TrigramCloud::stride_for(self.input.file_size);
+        if self.bytes.trigram.stride != expected_stride {
+            return Err(FinalizeError::TrigramStride {
+                found: self.bytes.trigram.stride,
+                expected: expected_stride,
+            });
+        }
+        let expected_points = TrigramCloud::point_count_for(self.input.file_size);
+        if points.len() as u64 != expected_points {
+            return Err(FinalizeError::TrigramPointCount {
+                found: points.len(),
+                expected: expected_points,
+            });
+        }
+
+        // The entropy curve's geometry is derived from `file_size` by §3.4's
+        // rule, and both entropy consumers reconstruct window extents from it
+        // (§3.3, §7.3.4). A curve that does not match the rule silently
+        // reattributes the file's tail to one window, so it is checked rather
+        // than trusted.
+        let expected_window = EntropyCurve::window_size_for(self.input.file_size);
+        if self.bytes.entropy.window != expected_window {
+            return Err(FinalizeError::EntropyWindow {
+                found: self.bytes.entropy.window,
+                expected: expected_window,
+            });
+        }
+        let expected_windows = EntropyCurve::window_count_for(self.input.file_size);
+        if self.bytes.entropy.values_q.len() as u64 != expected_windows {
+            return Err(FinalizeError::EntropyWindowCount {
+                found: self.bytes.entropy.values_q.len(),
+                expected: expected_windows,
+            });
+        }
 
         for &value in &self.bytes.entropy.values_q {
             if value > ENTROPY_Q_MAX {
@@ -529,6 +812,62 @@ impl Features {
                 return Err(FinalizeError::EntropyOutOfRange {
                     field: "container.sections[].entropy_q",
                     value: section.entropy_q,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Container invariants that depend on the byte tier or on `file_size`
+    /// (§3.3, §4.1).
+    fn verify_container(&self) -> Result<(), FinalizeError> {
+        // §3.3's bucket width is 4,096 doubled until the span fits, so it is a
+        // power of two at or above that floor — and never zero, which a
+        // consumer bucketing a VA would divide by.
+        let bucket_bytes = self.container.relocs.bucket_bytes;
+        if bucket_bytes < RELOC_BUCKET_MIN_BYTES || !bucket_bytes.is_power_of_two() {
+            return Err(FinalizeError::RelocBucketBytes {
+                found: bucket_bytes,
+            });
+        }
+        let buckets = self.container.relocs.counts()?.len();
+        if buckets as u64 > MAX_RELOC_BUCKETS {
+            return Err(FinalizeError::RelocBucketCount {
+                found: buckets,
+                cap: MAX_RELOC_BUCKETS,
+            });
+        }
+
+        for section in &self.container.sections {
+            // §4.1 clamps section file ranges to the file, so a range past EOF
+            // is a producer that skipped the clamp — and it is what makes the
+            // §4.8 translation helpers safe to use on a verified value.
+            let end = section
+                .file_range_end()
+                .ok_or(FinalizeError::SectionFileRange {
+                    section: section.index,
+                    end: u64::MAX,
+                })?;
+            if end > self.input.file_size {
+                return Err(FinalizeError::SectionFileRange {
+                    section: section.index,
+                    end,
+                });
+            }
+            // §3.3 defines `entropy_q` as the coverage-weighted mean over the
+            // windows overlapping this range — the same rule as §7.3.4, "no
+            // second entropy pass". Checking it here is what makes that one
+            // rule, rather than two that happen to agree today.
+            let expected = self
+                .bytes
+                .entropy
+                .mean_q(self.input.file_size, section.file_off, end)
+                .unwrap_or(0);
+            if section.entropy_q != expected {
+                return Err(FinalizeError::SectionEntropy {
+                    section: section.index,
+                    found: section.entropy_q,
+                    expected,
                 });
             }
         }
@@ -558,7 +897,7 @@ impl Features {
                     });
                 }
                 previous_end = Some(end);
-                total += len;
+                total = total.saturating_add(len);
             }
             if function.claimed_len > total {
                 return Err(FinalizeError::ClaimedLenExceedsRanges {
@@ -579,6 +918,37 @@ impl Features {
             run.instr_counts()?;
             run.len_sums()?;
             run.len_sq_sums()?;
+            // §3.5 derives a run's whole geometry from its section: one run
+            // per executable section, starting at the section VA, with
+            // `ceil(min(vsize, file_size) / 256)` spans. Ring 3 places every
+            // hatch from those three numbers (§7.2.3), so a run that disagrees
+            // with its section draws code texture over the wrong addresses.
+            let section = self.container.sections.get(run.section as usize).ok_or(
+                FinalizeError::DanglingReference {
+                    reference: "code.texture.runs[].section",
+                    index: run.section,
+                },
+            )?;
+            if !section.is_executable() {
+                return Err(FinalizeError::TextureNotExecutable {
+                    section: run.section,
+                });
+            }
+            if run.start_va != section.va {
+                return Err(FinalizeError::TextureStartVa {
+                    section: run.section,
+                    found: run.start_va,
+                    expected: section.va,
+                });
+            }
+            let expected = TextureRun::span_count_for(section.mapped_len());
+            if run.count != expected {
+                return Err(FinalizeError::TextureSpanCount {
+                    section: run.section,
+                    found: run.count,
+                    expected,
+                });
+            }
         }
         Ok(())
     }
@@ -665,6 +1035,17 @@ fn remap(
         })
 }
 
+fn name(field: &'static str, value: &str) -> Result<(), FinalizeError> {
+    if value.len() > SYMBOL_NAME_MAX_BYTES {
+        return Err(FinalizeError::NameTooLong {
+            field,
+            len: value.len(),
+            cap: SYMBOL_NAME_MAX_BYTES,
+        });
+    }
+    Ok(())
+}
+
 fn cap(collection: &'static str, len: usize, cap: usize) -> Result<(), FinalizeError> {
     if len > cap {
         return Err(FinalizeError::CapExceeded {
@@ -702,6 +1083,30 @@ where
     {
         return Err(FinalizeError::NotSorted {
             collection,
+            position: position + 1,
+        });
+    }
+    Ok(())
+}
+
+/// Reject two adjacent elements sharing a key the schema requires to identify
+/// exactly one record. Runs after the canonical sort, so adjacency is enough.
+fn check_unique<T, F>(
+    collection: &'static str,
+    key: &'static str,
+    items: &[T],
+    same_key: F,
+) -> Result<(), FinalizeError>
+where
+    F: Fn(&T, &T) -> bool,
+{
+    if let Some(position) = items
+        .windows(2)
+        .position(|pair| same_key(&pair[0], &pair[1]))
+    {
+        return Err(FinalizeError::Duplicate {
+            collection,
+            key,
             position: position + 1,
         });
     }

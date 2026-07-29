@@ -64,7 +64,10 @@ pub struct Section {
     /// Assigned in `finalize()` after the sort (§3.9); every cross-reference
     /// (`TextureRun::section`) uses this value.
     pub index: u32,
-    /// Section name as the container gives it.
+    /// Section name as the container gives it, middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](crate::features::limits::SYMBOL_NAME_MAX_BYTES)
+    /// by the producer (§10 mechanism 10) — a hostile `.shstrtab` is
+    /// unbounded.
     pub name: String,
     /// Coarse kind, for ring-1 coloring and classification precedence.
     pub kind: SectionKind,
@@ -93,17 +96,26 @@ pub struct Section {
 impl Section {
     /// Canonical sort key (§3.9): (va asc, file_off asc, name asc bytewise).
     ///
-    /// The trailing `index` comparison is the totality tie-break: before
-    /// `finalize()` it is the producer's provisional index, after it the final
-    /// one, and in both cases it is unique — so no two distinct elements ever
-    /// compare `Equal` (§10 mechanism 3).
+    /// The design's key is partial — hostile containers do produce sections
+    /// that share a VA, offset and name (§11.1's malformed corpus is built
+    /// from exactly those) — so the remaining **value** fields extend it to a
+    /// total order. They are values, not the element's provisional index:
+    /// tie-breaking on the index would make the canonical form a function of
+    /// how the producer happened to label its input rather than of the input,
+    /// and two elements that tie here are byte-identical, so their relative
+    /// order cannot change the serialization at all (§3.10, §10 mechanism 3).
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.va
             .cmp(&other.va)
             .then_with(|| self.file_off.cmp(&other.file_off))
             .then_with(|| self.name.cmp(&other.name))
-            .then_with(|| self.index.cmp(&other.index))
+            .then_with(|| self.kind.cmp(&other.kind))
+            .then_with(|| self.vsize.cmp(&other.vsize))
+            .then_with(|| self.file_size.cmp(&other.file_size))
+            .then_with(|| self.perms.cmp(&other.perms))
+            .then_with(|| self.entropy_q.cmp(&other.entropy_q))
+            .then_with(|| self.class_tally.cmp(&other.class_tally))
     }
 
     /// Bytes of this section that are backed by the file *and* mapped:
@@ -117,11 +129,15 @@ impl Section {
     /// only inside `[va, va + min(vsize, file_size))`.
     ///
     /// VAs backed by no file bytes (BSS) translate to nothing, which is why
-    /// this returns `Option` rather than clamping.
+    /// this returns `Option` rather than clamping. The addition is checked for
+    /// the same reason the subtraction is: a hand-edited sidecar can place a
+    /// section at `file_off = u64::MAX - 4`, and a renderer reading it must
+    /// get an input error (§8.3), not an arithmetic panic in debug or a
+    /// wrapped offset in release.
     #[must_use]
     pub fn va_to_file_off(&self, va: u64) -> Option<u64> {
         let delta = va.checked_sub(self.va)?;
-        (delta < self.mapped_len()).then(|| self.file_off + delta)
+        (delta < self.mapped_len()).then(|| self.file_off.checked_add(delta))?
     }
 
     /// The §4.8 file-offset→VA rule, the inverse of
@@ -129,7 +145,14 @@ impl Section {
     #[must_use]
     pub fn file_off_to_va(&self, file_off: u64) -> Option<u64> {
         let delta = file_off.checked_sub(self.file_off)?;
-        (delta < self.mapped_len()).then(|| self.va + delta)
+        (delta < self.mapped_len()).then(|| self.va.checked_add(delta))?
+    }
+
+    /// End of this section's file range, `file_off + file_size`, or `None` if
+    /// that overflows — which `Features::verify` treats as a malformed range.
+    #[must_use]
+    pub fn file_range_end(&self) -> Option<u64> {
+        self.file_off.checked_add(self.file_size)
     }
 
     /// True when the section carries the executable permission bit.
@@ -209,14 +232,19 @@ pub struct Segment {
 
 impl Segment {
     /// Canonical sort key (§3.9): (va asc, file_off asc, raw_kind asc), with
-    /// the provisional/final `index` as the totality tie-break.
+    /// the remaining **value** fields as the totality tie-break — see
+    /// [`Section::canonical_cmp`] for why the tie-break is values and never
+    /// the provisional index.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.va
             .cmp(&other.va)
             .then_with(|| self.file_off.cmp(&other.file_off))
             .then_with(|| self.raw_kind.cmp(&other.raw_kind))
-            .then_with(|| self.index.cmp(&other.index))
+            .then_with(|| self.kind.cmp(&other.kind))
+            .then_with(|| self.vsize.cmp(&other.vsize))
+            .then_with(|| self.file_size.cmp(&other.file_size))
+            .then_with(|| self.perms.cmp(&other.perms))
     }
 }
 
@@ -250,25 +278,39 @@ pub struct Import {
     /// `CallTarget::Import` reference it.
     pub index: u32,
     /// Lower-cased library name: PE DLL name, ELF `DT_NEEDED` match, or `""`
-    /// when unresolvable.
+    /// when unresolvable. Middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](crate::features::limits::SYMBOL_NAME_MAX_BYTES).
+    ///
+    /// `(library, symbol)` identifies the record: `Features::verify` requires
+    /// the pair to be unique, since an `Import` aggregates all call sites to
+    /// one imported symbol.
     pub library: String,
-    /// Symbol name, case preserved.
+    /// Symbol name, case preserved, middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](crate::features::limits::SYMBOL_NAME_MAX_BYTES).
     pub symbol: String,
-    /// Aggregated call-graph in-degree from `CallEdge`, recomputed in
-    /// `finalize()` (§3.9 step 3) as the **sum of `CallEdge::count`** over
-    /// edges targeting this import.
+    /// Aggregated call-graph in-degree from `CallEdge`: the **sum of
+    /// `CallEdge::count`** over edges targeting this import — call-site
+    /// volume, which is what §7.2.7's `log2(1 + call_count)` tick scaling
+    /// wants. Recomputed by `finalize()` (§3.9 step 3); contrast
+    /// `Function::callers_in`, which counts *distinct* edges.
     pub call_count: u32,
 }
 
 impl Import {
-    /// Canonical sort key (§3.9): (library asc bytewise, symbol asc bytewise),
-    /// with the provisional/final `index` as the totality tie-break.
+    /// Canonical sort key (§3.9): (library asc bytewise, symbol asc bytewise).
+    ///
+    /// This one is total on values without a tie-break, because
+    /// `Features::verify` requires `(library, symbol)` to be **unique**: an
+    /// `Import` is one record per imported symbol, carrying that symbol's
+    /// aggregated in-degree, so a repeated pair is a producer that failed to
+    /// aggregate. `call_count` deliberately does *not* participate — it is
+    /// recomputed by `finalize()` after this sort (§3.9 step 3), so ordering
+    /// by it would make the sort depend on a value the sort precedes.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.library
             .cmp(&other.library)
             .then_with(|| self.symbol.cmp(&other.symbol))
-            .then_with(|| self.index.cmp(&other.index))
     }
 
     /// The `lib!symbol` form used by fingerprint tokens (§5.2), mandala labels
@@ -283,7 +325,8 @@ impl Import {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
-    /// Export name.
+    /// Export name, middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](crate::features::limits::SYMBOL_NAME_MAX_BYTES).
     pub name: String,
     /// Virtual address.
     pub va: u64,
@@ -414,9 +457,10 @@ pub struct StringRef {
 }
 
 impl StringRef {
-    /// Canonical sort key (§3.9): (len desc, file_off asc), with (kind, text)
-    /// as the totality tie-break — two runs can share an offset and length
-    /// only if they were detected in different encodings.
+    /// Canonical sort key (§3.9): (len desc, file_off asc), with the remaining
+    /// **value** fields (kind, text) as the totality tie-break — two runs can
+    /// share an offset and length only if they were detected in different
+    /// encodings, and two that tie on all four are byte-identical.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         other
@@ -477,6 +521,29 @@ mod tests {
         let sec = section(0x1000, 0x400, 0x10, 0x800);
         assert_eq!(sec.mapped_len(), 0x10);
         assert_eq!(sec.va_to_file_off(0x1010), None);
+    }
+
+    #[test]
+    fn translation_is_checked_against_overflow() {
+        // A hand-edited sidecar can place a section at the top of the address
+        // space; a renderer reading it must get `None`, not an arithmetic
+        // panic in debug or a wrapped offset in release (§8.3, §9.6).
+        let sec = section(0x1000, u64::MAX - 4, 0x2000, 0x2000);
+        assert_eq!(sec.va_to_file_off(0x1000), Some(u64::MAX - 4));
+        assert_eq!(
+            sec.va_to_file_off(0x1005),
+            None,
+            "file_off + delta overflows"
+        );
+        assert_eq!(sec.file_range_end(), None);
+
+        let sec = section(u64::MAX - 4, 0x1000, 0x2000, 0x2000);
+        assert_eq!(sec.file_off_to_va(0x1000), Some(u64::MAX - 4));
+        assert_eq!(sec.file_off_to_va(0x1005), None, "va + delta overflows");
+
+        // And the ordinary case still ends where it should.
+        let sec = section(0x1000, 0x400, 0x100, 0x100);
+        assert_eq!(sec.file_range_end(), Some(0x500));
     }
 
     #[test]

@@ -43,6 +43,21 @@ pub const MAX_STRING_SAMPLE: usize = 512;
 /// `\xNN` (§3.3, §4.7).
 pub const STRING_TEXT_MAX_BYTES: usize = 64;
 
+/// Longest name the schema carries for a symbol-ish string (§3.3, §3.5,
+/// §10 mechanism 10): `Section::name`, `Import::library`, `Import::symbol`,
+/// `Export::name`, `Function::name`, `InputInfo::filename`, `Warning::detail`.
+///
+/// Names are the schema's only dimension that does not scale with a counted
+/// collection, and they come straight from the input: mangled C++/Rust symbols
+/// routinely reach tens of KB and a hostile `.strtab` or `.shstrtab` is
+/// unbounded, so 65,536 functions × a 64 KiB name would be 4 GiB of sidecar
+/// and "bounded by construction" (§12.4) would stop being true. Producers
+/// apply the cap with [`truncate_middle`](crate::features::truncate_middle),
+/// the same middle-truncation shape §7.2.7 uses for mandala labels; 256 bytes
+/// clears every real mangled name we have measured while bounding the
+/// pathological one.
+pub const SYMBOL_NAME_MAX_BYTES: usize = 256;
+
 /// Minimum run length for a detected string (§3.3): ASCII ≥ 6 printable
 /// characters, UTF-16LE ≥ 6 units.
 pub const STRING_MIN_CHARS: usize = 6;

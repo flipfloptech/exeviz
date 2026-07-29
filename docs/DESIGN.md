@@ -238,7 +238,10 @@ pub struct Import {
     pub index: u32,            // assigned in finalize()
     pub library: String,       // lowercased; PE: DLL name, ELF: DT_NEEDED match or "" if unresolvable
     pub symbol: String,        // case preserved
-    pub call_count: u32,       // aggregated call-graph in-degree from CallEdge
+    pub call_count: u32,       // aggregated call-graph in-degree from CallEdge: the SUM of
+                               // CallEdge.count over edges targeting this import (call-site
+                               // volume, which is what §7.2.7's tick scaling wants). Contrast
+                               // Function.callers_in, which counts distinct edges.
 }
 
 pub struct Export { pub name: String, pub va: u64 }
@@ -265,6 +268,10 @@ pub struct StringRef {
     pub text: String,          // truncated to 64 bytes, non-ASCII escaped \xNN
 }
 ```
+
+**Name lengths.** Strings are the one dimension that does not scale with a counted collection, and they come verbatim from the input: mangled C++/Rust symbols routinely reach tens of KB and a hostile `.strtab` or `.shstrtab` is unbounded, so 65,536 functions each carrying a 64 KiB name would be a 4 GiB sidecar and §12.4's "bounded by construction" would stop being true. Every name the schema carries — `Section.name`, `Import.library`, `Import.symbol`, `Export.name`, `Function.name`, `InputInfo.filename`, `Warning.detail` — is therefore capped at **256 bytes**, middle-truncated (`head ‖ "..." ‖ tail`, cut at UTF-8 boundaries) exactly as §7.2.7 truncates labels. Producers apply the cap; the shared implementation lives with the schema so two producers cannot truncate two ways. Truncation cannot move identity: function names never feed the fingerprint (§5.4), and import names do (§5.2, §5.4) but at a length no real symbol reaches.
+
+`Import` records are one per imported symbol: `(library, symbol)` identifies the record, and `finalize()` rejects a repeat rather than splitting one symbol's in-degree across two rows.
 
 ### 3.4 Byte-tier features
 
@@ -334,7 +341,8 @@ pub struct Function {
     pub ranges: Vec<(u64, u64)>,     // (start VA, length in bytes); sorted by start VA;
                                      // coalesced; ≤ 64 entries (cap policy §4.4.5)
     pub claimed_len: u64,            // exact bytes claimed (≤ Σ range lengths; ranges may span coalesced gaps)
-    pub name: Option<String>,        // symbol name if present; NEVER feeds the fingerprint
+    pub name: Option<String>,        // symbol name if present, capped at 256 bytes (§3.3);
+                                     // NEVER feeds the fingerprint
     pub discovery: Discovery,
     pub fingerprint_member: bool,    // true iff discovered in canonical phase 1 (§4.4.2)
     pub norm_hash: String,           // 32 hex chars: first 16 bytes of BLAKE3 over the
@@ -348,8 +356,8 @@ pub struct Function {
     pub branch_count: u32,           // conditional branches
     pub opclass_mix_b64: String,     // base64(16 × LE u32); OpClass table §14.2
     pub len_hist: [u32; 15],         // instruction lengths 1..=15
-    pub callees_out: u32,
-    pub callers_in: u32,
+    pub callees_out: u32,            // DISTINCT outgoing call edges (graph degree, not call-site
+    pub callers_in: u32,             // volume — that lives in CallEdge.count)
 }
 
 pub enum Discovery { Symbol, DynSymbol, Export, EntryDescent, CallTarget,
@@ -456,9 +464,11 @@ Packed base64 codecs (RFC 4648 standard alphabet, with padding, LE integers) are
 | `warnings` | (code rank asc, detail asc bytewise) |
 | `discovery.seeds_used` | (enum rank asc) |
 
+Several of those keys are partial on their own — hostile containers do declare two sections at one VA, offset and name (§11.1's malformed corpus is built from exactly that) — so each is extended to a total order by the element's **remaining value fields**, never by its position or provisional index. The canonical form is then a function of the content alone: two elements that still tie are identical apart from `index`, so their relative order cannot reach the serialized bytes, and `finalize()`'s verification can reject a shuffled sidecar rather than re-blessing it. Four keys do identify exactly one record, and a repeat is rejected rather than ordered: `imports` on (library, symbol), `functions` on entry_va (first-claim ownership, §4.4.2), `call_edges` on (from, to) (§4.5.3 aggregates them), and `texture.runs` on section.
+
 2. Assigns `index` fields **after** sorting: `sections[i].index = i`, likewise segments, imports, functions. All cross-references (`CallEdge.from`, `CallEdge.to`, `Thunk.import`, `TextureRun.section`) are rewritten to post-sort indices inside `finalize()`. No pre-sort index ever escapes.
 3. Recomputes aggregates that depend on final indices (`Import.call_count`, `Function.callers_in/callees_out`).
-4. Verifies invariants (class map covers file, ranges sorted/coalesced, no index out of bounds) and panics on violation — such a panic is a bug, exit code 4 (§9.6).
+4. Verifies invariants and panics on violation — such a panic is a bug, exit code 4 (§9.6). Structural: class map covers the file and its runs are maximal, ranges sorted/coalesced, no index out of bounds, no cap exceeded, hashes canonical lower-case hex, packed fields the length the schema fixes. Derived geometry, checked rather than trusted because a producer that gets it wrong draws wrong pixels rather than failing: the entropy curve's `window` and window count follow §3.4's rule for `input.file_size`; every `Section.entropy_q` equals the coverage-weighted window mean over that section's file range (§3.3), and its file range lies inside the file (§4.1's clamp); every `TextureRun` covers an executable section, starts at that section's VA, and carries `ceil(min(vsize, file_size) / 256)` spans (§3.5).
 
 ### 3.10 Canonical serialization
 
@@ -1119,7 +1129,13 @@ Canvas ≤ 8192²; tapestry cells ≤ 4^11 = 4,194,304; chords ≤ 20,000; outli
 
 Byte-tier fields are input-size-independent after their caps: digram field 256 KiB raw ≈ 342 KiB base64 (always), trigram cloud ≤ 768 KiB raw ≈ 1 MiB encoded (cap), class map RLE typically tens of KiB, `CodeTexture` ~160 KiB encoded for 5 MiB of code — the byte tier totals ≲ 1.5 MiB regardless of input.
 
-Function and edge lists dominate the worst case, so here is the arithmetic done honestly. A `Function` record in compact JSON with declaration-order field names — ~15 named fields including a 32-char `norm_hash`, an ~88-char `opclass_mix_b64`, and a 15-entry `len_hist` — measures ≈ 450–550 bytes; call it **500 B**. A `CallEdge` measures ≈ 50 B. At the caps: 65,536 functions × 500 B ≈ **31 MiB**, plus 262,144 edges × 50 B ≈ **12.5 MiB** — a hard ceiling around **~45 MiB** when both caps saturate simultaneously, which only pathological inputs approach. **Typical mid-size binaries (2,000–10,000 functions) produce 1.5–6 MiB sidecars.** We accept the pathological ceiling for v1: it is bounded by construction (both caps), reached only by adversarial inputs, and a sidecar exists to be complete, not small. If it matters in practice, the sanctioned mitigation is short serde field names for `Function`/`CallEdge` (roughly halves those terms) behind a `FEATURES_FORMAT_VERSION` bump — deliberately not spent now, because readable field names are worth more than disk in the common case.
+Function and edge lists dominate the worst case, so here is the arithmetic done honestly. Every number below is measured, not estimated: `exeviz-core/tests/sidecar_sizing.rs` builds each shape and asserts its size, so these figures stay true or CI says so.
+
+A minimal `Function` record in compact JSON with declaration-order field names — one range, no symbol name, a 32-char `norm_hash`, an 88-char `opclass_mix_b64`, a 15-entry `len_hist` — measures **468 B**; a `CallEdge` measures **49 B**. At the caps on that shape: 65,536 functions ≈ **29 MiB** plus 262,144 edges ≈ **12 MiB**, giving **~43 MiB**. But the caps permit a much larger record than the minimal one: at the 64-range coalescing cap (§4.4.5) with a name at the 256-byte cap (§3.3), a `Function` measures **1,480 B**, which puts the true pathological ceiling near **~105 MiB**. Both numbers are ceilings only adversarial inputs approach.
+
+**Typical mid-size binaries produce 2.5–7.5 MiB sidecars**: 2,000 functions with 6,000 edges measures 2.5 MiB and 10,000 functions with 30,000 edges measures 7.2 MiB, of which ~1.4 MiB is the input-independent byte tier in both cases (the trigram cloud saturates its cap for any input over ~256 KiB, so the byte tier is effectively a floor rather than a variable).
+
+We accept the pathological ceiling for v1: it is bounded by construction — the function, edge, range and name caps together — reached only by adversarial inputs, and a sidecar exists to be complete, not small. If it matters in practice, the sanctioned mitigation is short serde field names for `Function`/`CallEdge` (roughly halves those terms) behind a `FEATURES_FORMAT_VERSION` bump — deliberately not spent now, because readable field names are worth more than disk in the common case.
 
 ---
 

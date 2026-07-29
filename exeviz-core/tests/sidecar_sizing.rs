@@ -1,21 +1,21 @@
 //! Sidecar sizing against the honest numbers of design §12.4.
 //!
-//! §12.4 claims three things, and this file measures all three on synthetic
-//! `Features` values built to the relevant shape:
+//! §12.4 states four things, and this file is where they come from — every
+//! figure in that section is measured here on synthetic `Features` values
+//! built to the relevant shape, so the design cannot drift away from reality
+//! without CI noticing:
 //!
 //! 1. the byte tier totals ≲ 1.5 MiB regardless of input size, because every
 //!    input-size-scaling field is packed and capped (§3.8);
-//! 2. typical mid-size binaries (2,000–10,000 functions) produce 1.5–6 MiB
-//!    sidecars;
-//! 3. the pathological ceiling is ~45 MiB, from 65,536 functions × ≈500 B plus
-//!    262,144 edges × ≈50 B.
+//! 2. typical mid-size binaries produce 2.5–7.5 MiB sidecars;
+//! 3. the pathological ceiling is ~43 MiB on the minimal-record shape
+//!    (one range, no name);
+//! 4. and ~105 MiB once the 64-range cap (§4.4.5) and the 256-byte name cap
+//!    (§3.3) are counted — still bounded by construction, which is the
+//!    property §12.4 relies on.
 //!
-//! Claim 3's arithmetic assumes a *minimal* `Function` record: one range and
-//! no symbol name. The caps permit far more than that — 64 ranges per function
-//! (§4.4.5) and an arbitrarily long name — so the last test measures the
-//! cap-maximal shape too and reports what it actually costs. The bands
-//! asserted here are deliberately wide: this is a documented-claim check, not
-//! a byte-level golden.
+//! The bands asserted here are deliberately wide: this is a documented-claim
+//! check, not a byte-level golden.
 
 mod support;
 
@@ -57,17 +57,11 @@ fn byte_tier_is_bounded_regardless_of_input() {
     );
 }
 
-/// §12.4: "typical mid-size binaries (2,000–10,000 functions) produce 1.5–6
-/// MiB sidecars."
-///
-/// **Measured deviation.** The lower half of that band holds; the upper end is
-/// ~25% low. At 10,000 functions and three call edges each, a sidecar measures
-/// ≈7.2 MiB, not ≤ 6 MiB: 10,000 × 468 B of functions (4.5 MiB) + 30,000 × 49 B
-/// of edges (1.4 MiB) + the 1.37 MiB byte tier, which §12.4's own per-record
-/// numbers predict exactly. The design's per-record arithmetic is right; only
-/// the summary band forgot to add the byte tier to the 10,000-function case.
-/// This test asserts the measured reality and records the discrepancy rather
-/// than pretending either way.
+/// §12.4's typical band: 2,000 functions with 6,000 edges measures 2.5 MiB and
+/// 10,000 with 30,000 measures 7.2 MiB, of which ~1.4 MiB is the byte tier in
+/// both cases. The per-record arithmetic predicts it exactly —
+/// 10,000 × 468 B + 30,000 × 49 B + 1.37 MiB = 7.2 MiB — which is why the band
+/// has to include the byte tier rather than the record terms alone.
 #[test]
 fn typical_mid_size_sidecars_are_measured_against_the_stated_band() {
     let shapes = [(2_000usize, 6_000usize), (10_000, 30_000)];
@@ -88,16 +82,12 @@ fn typical_mid_size_sidecars_are_measured_against_the_stated_band() {
             .collect::<Vec<_>>(),
     );
 
-    let small = measured[0].1;
-    assert!(
-        (3 * MIB / 2..=6 * MIB).contains(&small),
-        "§12.4's 1.5–6 MiB band holds at 2,000 functions; measured {small} bytes"
-    );
-    let large = measured[1].1;
-    assert!(
-        (6 * MIB..=8 * MIB).contains(&large),
-        "10,000 functions measures ≈7.2 MiB, above §12.4's 6 MiB; measured {large} bytes"
-    );
+    for (label, bytes) in &measured {
+        assert!(
+            (5 * MIB / 2..=15 * MIB / 2).contains(bytes),
+            "§12.4's 2.5–7.5 MiB band, {label}: measured {bytes} bytes"
+        );
+    }
 }
 
 /// §12.4's pathological ceiling, on §12.4's own assumptions: both caps
@@ -112,35 +102,35 @@ fn pathological_ceiling_matches_the_design_arithmetic() {
     let per_function = record_cost(&features, MAX_FUNCTIONS, Part::Functions);
     let per_edge = record_cost(&features, features.code.call_edges.len(), Part::Edges);
     report(&[
-        (
-            "bytes per Function record (§12.4 says ≈500 B)",
-            per_function,
-        ),
-        ("bytes per CallEdge record (§12.4 says ≈50 B)", per_edge),
-        ("total sidecar (§12.4 says ~45 MiB)", total),
+        ("bytes per Function at the cap (468 B at 1k)", per_function),
+        ("bytes per CallEdge record (§12.4 says 49 B)", per_edge),
+        ("total sidecar (§12.4 says ~43 MiB)", total),
     ]);
     assert_eq!(
         features.code.call_edges.len(),
         MAX_CALL_EDGES,
         "both caps saturated"
     );
+    // 468 B at 1,024 functions (§12.4's figure); four bytes more here,
+    // because index, entry_va and norm_hash all carry more digits at the cap.
+    assert_eq!(per_function, 472);
+    assert_eq!(per_edge, 49, "§12.4's per-record figure");
     assert!(
-        (30 * MIB..=60 * MIB).contains(&total),
-        "§12.4's ~45 MiB ceiling; measured {total} bytes"
+        (35 * MIB..=50 * MIB).contains(&total),
+        "§12.4's ~43 MiB minimal-shape ceiling; measured {total} bytes"
     );
 }
 
-/// The caps permit a much larger `Function` record than §12.4's ≈500 B
-/// assumes: 64 ranges (§4.4.5) and a symbol name. Measured on a 1,024-function
-/// sample and extrapolated to the cap, because materializing 65,536 such
-/// functions costs more memory than a unit test should.
+/// §12.4's cap-maximal ceiling: 64 ranges (§4.4.5) and a name at the 256-byte
+/// cap (§3.3) make a `Function` record 1,480 B against the minimal shape's
+/// 468 B, so the ceiling is ~105 MiB rather than ~43 MiB.
 ///
-/// **Measured deviation.** A cap-maximal record is ≈1,264 B, so thetrue ceiling
-/// is ≈91 MiB rather than §12.4's ~45 MiB. The caps still bound it — that is
-/// the property §12.4 relies on — but the stated number assumes the minimal
-/// record shape, and an adversarial input is free to pick the maximal one.
+/// Measured on a 1,024-function sample and extrapolated to the cap, because
+/// materializing 65,536 such functions costs more memory than a unit test
+/// should. Both ceilings are bounded by construction, which is the property
+/// §12.4 relies on; only the number differs with the record shape.
 #[test]
-fn cap_maximal_functions_cost_more_than_the_design_assumes() {
+fn cap_maximal_records_reach_the_larger_stated_ceiling() {
     const SAMPLE: usize = 1_024;
     let lean = sized_features(SizingShape::design_assumptions(SAMPLE, 0));
     let fat = sized_features(SizingShape::cap_maximal(SAMPLE, 0));
@@ -149,7 +139,7 @@ fn cap_maximal_functions_cost_more_than_the_design_assumes() {
     let extrapolated = fat_cost * MAX_FUNCTIONS + 50 * MAX_CALL_EDGES;
     report(&[
         ("bytes per Function, 1 range, unnamed", lean_cost),
-        ("bytes per Function, 64 ranges, named", fat_cost),
+        ("bytes per Function, 64 ranges, 256-byte name", fat_cost),
         ("extrapolated ceiling at both caps", extrapolated),
     ]);
     assert!(
@@ -157,8 +147,8 @@ fn cap_maximal_functions_cost_more_than_the_design_assumes() {
         "the range list dominates a cap-maximal record"
     );
     assert!(
-        extrapolated > 45 * MIB,
-        "the true cap-maximal ceiling exceeds §12.4's ~45 MiB: {extrapolated}"
+        (90 * MIB..=120 * MIB).contains(&extrapolated),
+        "§12.4's ~105 MiB cap-maximal ceiling; extrapolated {extrapolated} bytes"
     );
 }
 

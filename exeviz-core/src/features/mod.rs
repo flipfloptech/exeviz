@@ -47,6 +47,7 @@ mod code;
 mod container;
 mod finalize;
 mod identity;
+mod text;
 mod version;
 mod warning;
 
@@ -65,6 +66,7 @@ pub use container::{
 };
 pub use finalize::FinalizeError;
 pub use identity::{DiscoveryProvenance, FingerprintKind, Identity, SeedKind};
+pub use text::{truncate_middle, TRUNCATION_MARKER};
 pub use version::{ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION};
 pub use warning::{Warning, WarningCode};
 
@@ -180,7 +182,8 @@ impl Features {
 #[serde(deny_unknown_fields)]
 pub struct InputInfo {
     /// Basename only, as given; may be non-Latin-1 (the render side
-    /// transliterates deterministically, §7.4.4).
+    /// transliterates deterministically, §7.4.4). Middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](limits::SYMBOL_NAME_MAX_BYTES).
     pub filename: String,
     /// Size of the file in bytes.
     pub file_size: u64,

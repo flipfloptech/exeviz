@@ -68,7 +68,11 @@ pub struct Function {
     /// Exact bytes claimed: ≤ Σ range lengths, because a capped range may span
     /// a coalesced gap (§4.4.5).
     pub claimed_len: u64,
-    /// Symbol name if present. **Never feeds the fingerprint** (§5.4).
+    /// Symbol name if present, middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](crate::features::limits::SYMBOL_NAME_MAX_BYTES)
+    /// — mangled C++/Rust names reach tens of KB and 65,536 of them must stay
+    /// bounded (§10 mechanism 10, §12.4). **Never feeds the fingerprint**
+    /// (§5.4), so truncation cannot move identity.
     pub name: Option<String>,
     /// How this function was found (§3.5).
     pub discovery: Discovery,
@@ -95,23 +99,48 @@ pub struct Function {
     pub opclass_mix_b64: String,
     /// Instruction lengths 1..=15, index `i` counting length `i + 1`.
     pub len_hist: [u32; 15],
-    /// Distinct call edges leaving this function, recomputed in `finalize()`.
+    /// Count of **distinct** call edges leaving this function — graph
+    /// out-degree, not call-site volume (that lives in `CallEdge::count`).
+    /// Recomputed by `finalize()` (§3.9 step 3).
     pub callees_out: u32,
-    /// Distinct call edges arriving at this function, recomputed in
-    /// `finalize()`.
+    /// Count of **distinct** call edges arriving at this function — graph
+    /// in-degree. Recomputed by `finalize()` (§3.9 step 3). Contrast
+    /// `Import::call_count`, which sums call sites.
     pub callers_in: u32,
 }
 
 impl Function {
-    /// Canonical sort key (§3.9): (entry_va asc), with the provisional/final
-    /// `index` as the totality tie-break. First-claim byte ownership (§4.4.2)
-    /// makes shared entry VAs impossible in practice; the tie-break keeps the
-    /// order total anyway.
+    /// Canonical sort key (§3.9): (entry_va asc), extended by the remaining
+    /// **value** fields for totality.
+    ///
+    /// First-claim byte ownership (§4.4.2) makes shared entry VAs impossible —
+    /// `Features::verify` requires `entry_va` to be unique — so nothing after
+    /// the first component ever decides the order in a valid value. It is
+    /// spelled out anyway so the comparator is a total order on values rather
+    /// than on the producer's labelling: two functions that tie here are
+    /// byte-identical apart from `index`, so their relative order cannot
+    /// change the serialization (§3.10).
+    ///
+    /// The two `finalize()`-recomputed fields (`callees_out`, `callers_in`)
+    /// are excluded: this sort runs *before* §3.9 step 3 recomputes them.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.entry_va
             .cmp(&other.entry_va)
-            .then_with(|| self.index.cmp(&other.index))
+            .then_with(|| self.norm_hash.cmp(&other.norm_hash))
+            .then_with(|| self.ranges.cmp(&other.ranges))
+            .then_with(|| self.claimed_len.cmp(&other.claimed_len))
+            .then_with(|| self.name.cmp(&other.name))
+            .then_with(|| self.discovery.cmp(&other.discovery))
+            .then_with(|| self.fingerprint_member.cmp(&other.fingerprint_member))
+            .then_with(|| self.instr_count.cmp(&other.instr_count))
+            .then_with(|| self.basic_blocks.cmp(&other.basic_blocks))
+            .then_with(|| self.cfg_edges.cmp(&other.cfg_edges))
+            .then_with(|| self.cyclomatic.cmp(&other.cyclomatic))
+            .then_with(|| self.loop_depth_max.cmp(&other.loop_depth_max))
+            .then_with(|| self.branch_count.cmp(&other.branch_count))
+            .then_with(|| self.opclass_mix_b64.cmp(&other.opclass_mix_b64))
+            .then_with(|| self.len_hist.cmp(&other.len_hist))
     }
 
     /// Canonical range order (§3.9): (start VA asc), with length as the
@@ -223,8 +252,12 @@ pub struct CallEdge {
 impl CallEdge {
     /// Canonical sort key (§3.9): (from asc, target-kind rank
     /// `Function` < `Import` < `Unknown`, target index asc), with `count` as
-    /// the totality tie-break — aggregation makes duplicate `(from, to)` pairs
-    /// impossible, so the tie-break never actually decides anything.
+    /// the totality tie-break.
+    ///
+    /// §4.5.3 aggregates call sites into one record per `(from, to)` pair, so
+    /// the tie-break never decides in a valid value — and `Features::verify`
+    /// enforces that by rejecting a repeated pair, which would otherwise be
+    /// double-counted by §3.9 step 3's aggregates.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.from
@@ -262,8 +295,11 @@ pub struct Thunk {
 }
 
 impl Thunk {
-    /// Canonical sort key (§3.9): (va asc), with (import, kind) as the
-    /// totality tie-break.
+    /// Canonical sort key (§3.9): (va asc), with the remaining **value**
+    /// fields (import, kind) as the totality tie-break — one VA can carry
+    /// stubs for different imports in a malformed table, and two thunks that
+    /// tie on all three are byte-identical, so their order cannot change the
+    /// serialization.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.va
@@ -331,13 +367,19 @@ pub struct TextureRun {
 }
 
 impl TextureRun {
-    /// Canonical sort key (§3.9): (section asc), with `start_va` as the
-    /// totality tie-break — there is exactly one run per executable section.
+    /// Canonical sort key (§3.9): (section asc), with the remaining **value**
+    /// fields as the totality tie-break. There is exactly one run per
+    /// executable section — `Features::verify` rejects a repeated `section` —
+    /// so nothing after the first component decides in a valid value.
     #[must_use]
     pub fn canonical_cmp(&self, other: &Self) -> Ordering {
         self.section
             .cmp(&other.section)
             .then_with(|| self.start_va.cmp(&other.start_va))
+            .then_with(|| self.count.cmp(&other.count))
+            .then_with(|| self.instr_count_b64.cmp(&other.instr_count_b64))
+            .then_with(|| self.len_sum_b64.cmp(&other.len_sum_b64))
+            .then_with(|| self.len_sq_sum_b64.cmp(&other.len_sq_sum_b64))
     }
 
     /// Span count for a section: `ceil(min(vsize, file_size) / 256)` (§3.5).
@@ -421,10 +463,15 @@ impl TextureRun {
         self.decode("code.texture.runs[].len_sq_sum_b64", &self.len_sq_sum_b64)
     }
 
-    /// Start VA of span `index` within this run.
+    /// Start VA of span `index` within this run: `start_va + 256·index`.
+    ///
+    /// `None` on overflow, which only a hand-edited sidecar can reach (a
+    /// `start_va` near `u64::MAX`) — an input error (§8.3), not a panic.
     #[must_use]
-    pub fn span_start_va(&self, index: u32) -> u64 {
-        self.start_va + u64::from(index) * u64::from(TEXTURE_SPAN_BYTES)
+    pub fn span_start_va(&self, index: u32) -> Option<u64> {
+        u64::from(index)
+            .checked_mul(u64::from(TEXTURE_SPAN_BYTES))
+            .and_then(|offset| self.start_va.checked_add(offset))
     }
 
     fn decode(&self, field: &'static str, text: &str) -> Result<Vec<u16>, CodecError> {
@@ -614,7 +661,16 @@ mod tests {
         assert_eq!(run.instr_counts().unwrap(), vec![0, 256, 12]);
         assert_eq!(run.len_sums().unwrap(), vec![0, 256, 180]);
         assert_eq!(run.len_sq_sums().unwrap(), vec![0, 256, 2_700]);
-        assert_eq!(run.span_start_va(2), 0x1200);
+        assert_eq!(run.span_start_va(2), Some(0x1200));
+        let far = TextureRun {
+            start_va: u64::MAX - 8,
+            ..run.clone()
+        };
+        assert_eq!(
+            far.span_start_va(1),
+            None,
+            "overflow is an input error, not a panic"
+        );
         // A `count` that disagrees with the payload is a decode error, not a
         // silent truncation.
         let mut broken = run.clone();

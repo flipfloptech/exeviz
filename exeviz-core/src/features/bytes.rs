@@ -35,11 +35,14 @@ pub struct ByteFeatures {
 }
 
 impl ByteFeatures {
-    /// The pre-byte-pass state: an empty curve, no digram, no points, no runs.
+    /// The pre-byte-pass placeholder: an empty curve, no digram, no points, no
+    /// runs.
     ///
     /// Every real run fills all four fields — the byte pass needs no container
-    /// and runs even under `--raw-salvage` (§4.10) — so this exists for
-    /// construction and tests, not as a shipping state.
+    /// and runs even under `--raw-salvage` (§4.10) — so this is a starting
+    /// point for construction, not a shipping state:
+    /// [`Features::verify`](crate::features::Features::verify) rejects the
+    /// absent digram grid and the class map that covers nothing.
     #[must_use]
     pub fn empty() -> Self {
         ByteFeatures {
@@ -141,10 +144,18 @@ impl EntropyCurve {
 
     /// Index of the window covering `offset`, saturating into the last window
     /// (which is the one the §3.4 tail rule may have extended past `W`).
+    ///
+    /// `None` for an empty curve, and — belt-and-braces against a hostile
+    /// sidecar that reached a consumer without passing
+    /// [`Features::verify`](crate::features::Features::verify) — for
+    /// `window == 0`, which the §3.4 window-size rule can never produce but a
+    /// hand-edited JSON file can. Dividing by it would panic on the §7.3.4
+    /// cell-entropy path, and a bad sidecar is an input error (§8.3 exit 3),
+    /// never an internal one (§9.6 exit 4).
     #[must_use]
     pub fn window_index_of(&self, offset: u64) -> Option<usize> {
         let last = self.values_q.len().checked_sub(1)?;
-        let raw = offset / u64::from(self.window);
+        let raw = offset.checked_div(u64::from(self.window))?;
         Some(usize::try_from(raw).unwrap_or(usize::MAX).min(last))
     }
 
@@ -203,12 +214,25 @@ pub struct DigramField {
 }
 
 impl DigramField {
-    /// The pre-byte-pass state: no grid at all.
+    /// The pre-byte-pass placeholder: no grid at all.
+    ///
+    /// **Not a shippable state.** The grid is dense by definition and the
+    /// fused byte pass fills it for every input, `--raw-salvage` included
+    /// (§4.10), so [`Features::verify`](crate::features::Features::verify)
+    /// rejects an empty grid. Use [`DigramField::zeros`] for an input that
+    /// genuinely contains no digram pairs.
     #[must_use]
     pub fn empty() -> Self {
         DigramField {
             counts_b64: String::new(),
         }
+    }
+
+    /// A dense grid of zeros — the byte pass's result for a file shorter than
+    /// two bytes, which contains no digram pairs to count.
+    #[must_use]
+    pub fn zeros() -> Self {
+        DigramField::from_counts(&[0; DIGRAM_CELLS])
     }
 
     /// Pack a dense grid.
@@ -273,6 +297,18 @@ impl TrigramCloud {
         let sampleable = file_size.saturating_sub(2);
         let stride = sampleable.div_ceil(MAX_TRIGRAM_POINTS).max(1);
         u32::try_from(stride).unwrap_or(u32::MAX)
+    }
+
+    /// Points the §3.4 sampling rule yields for a file: offsets
+    /// `0, stride, 2·stride, …` while `o + 2 < file_size`, so
+    /// `ceil((file_size − 2) / stride)`, and none at all below three bytes.
+    #[must_use]
+    pub fn point_count_for(file_size: u64) -> u64 {
+        let sampleable = file_size.saturating_sub(2);
+        if sampleable == 0 {
+            return 0;
+        }
+        sampleable.div_ceil(u64::from(Self::stride_for(file_size)))
     }
 
     /// Pack a point list.
@@ -509,10 +545,18 @@ impl ClassMap {
     /// Total bytes covered — the quantity the gap-free invariant compares
     /// against `file_size`.
     ///
+    /// Saturating, so a hostile sidecar packing enough records to overflow
+    /// `u64` reports a wrong total that fails the coverage check, rather than
+    /// panicking on an arithmetic overflow (§8.3 exit 3, not §9.6 exit 4).
+    ///
     /// # Errors
     /// [`CodecError`] if the runs do not decode.
     pub fn covered_len(&self) -> Result<u64, CodecError> {
-        Ok(self.runs()?.iter().map(|run| u64::from(run.len)).sum())
+        Ok(self
+            .runs()?
+            .iter()
+            .map(|run| u64::from(run.len))
+            .fold(0u64, u64::saturating_add))
     }
 
     /// True when no runs are packed.
@@ -722,6 +766,20 @@ mod tests {
             short.counts(),
             Err(CodecError::Length { found: 3, .. })
         ));
+    }
+
+    #[test]
+    fn trigram_point_count_follows_the_stride_rule() {
+        assert_eq!(TrigramCloud::point_count_for(0), 0);
+        assert_eq!(TrigramCloud::point_count_for(2), 0);
+        assert_eq!(TrigramCloud::point_count_for(3), 1);
+        assert_eq!(TrigramCloud::point_count_for(1_024), 1_022);
+        // At and past the cap the stride rule keeps the count bounded.
+        assert_eq!(TrigramCloud::point_count_for(262_146), 262_144);
+        assert_eq!(TrigramCloud::point_count_for(5 * 1_024 * 1_024), 262_144);
+        for file_size in [3u64, 1_000, 262_147, 5 << 20, 1 << 32] {
+            assert!(TrigramCloud::point_count_for(file_size) <= MAX_TRIGRAM_POINTS);
+        }
     }
 
     #[test]

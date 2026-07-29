@@ -9,6 +9,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use exeviz_core::features::{
     Arch, BinaryFormat, CallTarget, Discovery, Features, FingerprintKind, SectionKind, SeedKind,
@@ -45,32 +46,58 @@ fn no_float_numbers_in_the_serialized_tree() {
 /// The `serde_json::Value` walk only sees fields a sample populates. This
 /// source scan covers the rest: no float type may appear in the schema modules
 /// at all (B2, §2.2).
+///
+/// The module list is **discovered**, not written down: a hardcoded list is
+/// complete exactly until someone adds a module, and PRs 4–8 each want to add
+/// one. Every `*.rs` under `src/features`, at any depth, is scanned.
 #[test]
 fn no_float_types_in_the_schema_source() {
-    const SOURCES: [(&str, &str); 11] = [
-        ("mod.rs", include_str!("../src/features/mod.rs")),
-        ("bytes.rs", include_str!("../src/features/bytes.rs")),
-        ("code.rs", include_str!("../src/features/code.rs")),
-        ("codec.rs", include_str!("../src/features/codec.rs")),
-        ("container.rs", include_str!("../src/features/container.rs")),
-        ("finalize.rs", include_str!("../src/features/finalize.rs")),
-        ("identity.rs", include_str!("../src/features/identity.rs")),
-        ("limits.rs", include_str!("../src/features/limits.rs")),
-        ("quant.rs", include_str!("../src/features/quant.rs")),
-        ("version.rs", include_str!("../src/features/version.rs")),
-        ("warning.rs", include_str!("../src/features/warning.rs")),
-    ];
-    for (name, source) in SOURCES {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/features");
+    let mut sources = Vec::new();
+    collect_rust_sources(&root, &mut sources);
+    sources.sort();
+
+    // Sanity: the walk found the tree, not an empty directory from a wrong path.
+    assert!(
+        sources.len() >= 11,
+        "expected the schema modules under {}, found {}",
+        root.display(),
+        sources.len()
+    );
+    for expected in ["mod.rs", "bytes.rs", "code.rs", "finalize.rs", "quant.rs"] {
+        assert!(
+            sources.iter().any(|path| path.ends_with(expected)),
+            "{expected} missing from the discovered module list"
+        );
+    }
+
+    for path in &sources {
+        let source = std::fs::read_to_string(path).expect("schema module is readable");
         for (number, line) in source.lines().enumerate() {
             // Prose may name what it forbids; code may not use it.
             let code = line.split("//").next().unwrap_or("");
             for float in ["f32", "f64"] {
                 assert!(
                     !contains_word(code, float),
-                    "{name}:{}: float type `{float}` in the schema (B2, §2.2): {line}",
+                    "{}:{}: float type `{float}` in the schema (B2, §2.2): {line}",
+                    path.display(),
                     number + 1
                 );
             }
+        }
+    }
+}
+
+/// Every `*.rs` under `directory`, recursively.
+fn collect_rust_sources(directory: &Path, into: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", directory.display()));
+    for entry in entries {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            collect_rust_sources(&path, into);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            into.push(path);
         }
     }
 }
@@ -505,6 +532,136 @@ fn absent_function_names_serialize_as_null() {
         "a stripped function must still carry the field"
     );
     assert!(json.contains("\"name\":\"main\""));
+}
+
+/// A hand-edited sidecar is an **input error** (§8.3 exit 3), never an
+/// internal one (§9.6 exit 4) — so no accessor may divide by, index with, or
+/// overflow on a value that came out of JSON. Each patch below produces a
+/// document that parses; `verify()` must reject it, and every consumer helper
+/// must answer rather than panic.
+#[test]
+fn hostile_sidecars_are_rejected_and_never_panic_a_consumer() {
+    let canonical = rich_features().to_canonical_json();
+    let patches: [(&str, &str, &str); 11] = [
+        ("zero entropy window", "\"window\":256", "\"window\":0"),
+        ("zero trigram stride", "\"stride\":1", "\"stride\":0"),
+        (
+            "zero reloc bucket",
+            "\"bucket_bytes\":4096",
+            "\"bucket_bytes\":0",
+        ),
+        (
+            "zero texture span",
+            "\"span_bytes\":256",
+            "\"span_bytes\":0",
+        ),
+        (
+            "empty entropy curve",
+            "\"values_q\":[3204",
+            "\"values_q\":[]},\"x\":[0",
+        ),
+        (
+            "section at the top of the file space",
+            "\"file_off\":64",
+            "\"file_off\":18446744073709551615",
+        ),
+        (
+            "texture run at the top of the VA space",
+            "\"start_va\":4096",
+            "\"start_va\":18446744073709551610",
+        ),
+        (
+            "absurd texture span count",
+            "\"count\":2,\"instr_count_b64\"",
+            "\"count\":4294967295,\"instr_count_b64\"",
+        ),
+        (
+            "file_size zeroed under a full class map",
+            "\"file_size\":1024",
+            "\"file_size\":0",
+        ),
+        (
+            "misaligned digram grid",
+            "\"digram\":{\"counts_b64\":\"",
+            "\"digram\":{\"counts_b64\":\"A",
+        ),
+        (
+            "malformed reloc counts",
+            "\"relocs\":{\"bucket_bytes\":4096,\"base_va\":4096,\"counts_b64\":\"",
+            "\"relocs\":{\"bucket_bytes\":4096,\"base_va\":4096,\"counts_b64\":\"!",
+        ),
+    ];
+
+    for (name, from, to) in patches {
+        assert!(
+            canonical.contains(from),
+            "{name}: patch anchor {from} not found"
+        );
+        let Ok(parsed) = Features::from_json_str(&canonical.replacen(from, to, 1)) else {
+            // Rejected at the parser — also an input error, also not a panic.
+            continue;
+        };
+        assert!(
+            parsed.verify().is_err(),
+            "{name}: verify() blessed a hostile sidecar"
+        );
+        exercise_every_accessor(&parsed);
+    }
+
+    // The canonical value itself must of course still pass both.
+    let good = rich_features();
+    good.verify().expect("the canonical value verifies");
+    exercise_every_accessor(&good);
+}
+
+/// Call every accessor the schema exposes. The assertions are incidental; the
+/// test is that none of these panics on a value that came from untrusted JSON.
+fn exercise_every_accessor(features: &Features) {
+    let file_size = features.input.file_size;
+    let curve = &features.bytes.entropy;
+    for offset in [0u64, 1, 255, 4_096, u64::MAX / 2, u64::MAX] {
+        let _ = curve.window_index_of(offset);
+        let _ = curve.mean_q(file_size, offset, offset.saturating_add(256));
+        let _ = curve.window_range(0, file_size);
+        let _ = curve.window_range(usize::MAX, file_size);
+    }
+    let _ = features.bytes.digram.counts();
+    let _ = features.bytes.trigram.points();
+    let _ = features.bytes.class_map.runs();
+    let _ = features.bytes.class_map.covered_len();
+    let _ = features.bytes.class_map.run_count();
+
+    for section in &features.container.sections {
+        let _ = section.mapped_len();
+        let _ = section.file_range_end();
+        for va in [0u64, section.va, section.va.wrapping_add(1), u64::MAX] {
+            let _ = section.va_to_file_off(va);
+            let _ = section.file_off_to_va(va);
+        }
+    }
+    let _ = features.container.relocs.counts();
+    let _ = features.container.relocs.bucket_count_for(u64::MAX);
+    for import in &features.container.imports {
+        let _ = import.qualified_name();
+    }
+
+    let _ = features.identity.fingerprint_bytes();
+    for function in &features.code.functions {
+        let _ = function.opclass_mix();
+        let _ = function.dominant_opclass();
+        let _ = function.ranges_total_len();
+        let _ = function.norm_hash_bytes();
+    }
+    for run in &features.code.texture.runs {
+        let _ = run.instr_counts();
+        let _ = run.len_sums();
+        let _ = run.len_sq_sums();
+        for index in [0u32, 1, u32::MAX] {
+            let _ = run.span_start_va(index);
+        }
+    }
+    // Serialization is a consumer too.
+    let _ = features.to_canonical_json();
 }
 
 // ---------------------------------------------------------------------------

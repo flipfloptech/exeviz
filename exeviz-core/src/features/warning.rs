@@ -17,7 +17,10 @@ pub struct Warning {
     /// What happened.
     pub code: WarningCode,
     /// Free-form detail; part of the canonical sort key, so it must be
-    /// deterministic (no addresses that move between runs, no timings).
+    /// deterministic (no addresses that move between runs, no timings), and
+    /// middle-truncated to
+    /// [`SYMBOL_NAME_MAX_BYTES`](crate::features::limits::SYMBOL_NAME_MAX_BYTES)
+    /// because details quote names that come from the input.
     pub detail: String,
 }
 

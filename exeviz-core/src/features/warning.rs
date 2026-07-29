@@ -1,0 +1,109 @@
+//! Structured warnings (design §3.7).
+//!
+//! Warnings are **data, not control flow**: they are serialized in `Features`,
+//! echoed to stderr by the CLI, and never change the exit code (§9). Render
+//! code cannot emit them at all — warnings live in `Features`, and `Features`
+//! is what a renderer consumes (B1, §2.2) — which is why the render-side
+//! analogues of two of these codes are PNG `tEXt` keys instead (§7.2.5).
+
+use core::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
+
+/// One structured warning (§3.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Warning {
+    /// What happened.
+    pub code: WarningCode,
+    /// Free-form detail; part of the canonical sort key, so it must be
+    /// deterministic (no addresses that move between runs, no timings).
+    pub detail: String,
+}
+
+impl Warning {
+    /// A warning with the given code and detail.
+    #[must_use]
+    pub fn new(code: WarningCode, detail: impl Into<String>) -> Self {
+        Warning {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    /// Canonical sort key (§3.9): (code rank asc, detail asc bytewise). The
+    /// pair determines the whole record, so the order is total on values.
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        self.code
+            .cmp(&other.code)
+            .then_with(|| self.detail.cmp(&other.detail))
+    }
+}
+
+/// Warning codes (§3.7). Declaration order is the `code rank` of §3.9.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarningCode {
+    /// The file ends before the container says it should (§4.1).
+    TruncatedFile,
+    /// The section table could not be read as declared (§4.1).
+    MalformedSectionTable,
+    /// A section's file range crossed EOF and was clamped (§4.1).
+    SectionClamped,
+    /// Sections claim overlapping file ranges; first claim in §3.9 order wins.
+    OverlappingSections,
+    /// The import table could not be parsed; imports are empty (§4.1).
+    MalformedImports,
+    /// The relocation table could not be parsed; relocs are empty (§4.1).
+    MalformedRelocs,
+    /// No symbol table was present.
+    NoSymbols,
+    /// The §4.9 packer heuristic fired — a warning, never a failure.
+    SuspectedPacker,
+    /// Tier 2 is unavailable for this ISA; `code` is empty-but-present (§9.2).
+    UnsupportedIsaTier2,
+    /// Decode errors ended one or more blocks; `detail` carries the total.
+    DecodeErrors,
+    /// A fixed budget bound the result; the partial set stands (§9.5).
+    BudgetExhausted,
+    /// The analysis-side call-edge cap bound the edge list (§4.5.3). Distinct
+    /// from the render-side chord cap, reported as `exeviz:chords_capped`.
+    EdgeCapReached,
+    /// A function's range list hit the 64-entry cap (§4.4.5).
+    FunctionRangeCapReached,
+    /// The section table exceeded 4,096 entries and was truncated (§4.1).
+    SectionCountCapReached,
+    /// Identity fell back to ByteOnly (§5.6).
+    FingerprintByteOnly,
+    /// Container identification was skipped: `--raw-salvage` (§4.10).
+    RawSalvage,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_sort_by_code_rank_then_detail() {
+        let mut warnings = [
+            Warning::new(WarningCode::RawSalvage, ""),
+            Warning::new(WarningCode::SectionClamped, ".text"),
+            Warning::new(WarningCode::SectionClamped, ".data"),
+            Warning::new(WarningCode::TruncatedFile, "declared 4096, found 512"),
+        ];
+        warnings.sort_by(Warning::canonical_cmp);
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|w| (w.code, w.detail.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (WarningCode::TruncatedFile, "declared 4096, found 512"),
+                (WarningCode::SectionClamped, ".data"),
+                (WarningCode::SectionClamped, ".text"),
+                (WarningCode::RawSalvage, ""),
+            ]
+        );
+    }
+}

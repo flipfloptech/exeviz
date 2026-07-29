@@ -1,0 +1,128 @@
+//! Schema caps, quantization scales, and the deterministic size rules
+//! (design §3, §4.1–§4.8, §10 mechanism 10).
+//!
+//! Every unbounded dimension in `Features` has a cap with a documented
+//! total-order selection rule (§10 mechanism 10); the caps themselves live
+//! here so that the producer (which applies the selection rule) and
+//! [`Features::verify`](crate::features::Features::verify) (which enforces the
+//! resulting bound) cannot drift apart. The quantization constants live here
+//! for the same reason: invariant B2 (§2.2) says every measured quantity is an
+//! integer, and the scale that made it one is part of the schema.
+
+use crate::features::ByteClass;
+
+// --- collection caps (§4.1, §4.4.5, §4.5.3, §4.7) ---------------------------
+
+/// Maximum sections carried; the parser truncates to the first 4,096 in table
+/// order *before* the §3.9 sort and emits `SectionCountCapReached` (§4.1).
+pub const MAX_SECTIONS: usize = 4_096;
+
+/// Maximum discovered functions; exceeding it sets `BudgetExhausted` and
+/// `DiscoveryProvenance::decode_budget_hit` (§4.4.2).
+pub const MAX_FUNCTIONS: usize = 65_536;
+
+/// Maximum decoded instructions across a whole run (§4.4.2). Not a schema
+/// bound — it is the budget that keeps `MAX_FUNCTIONS` reachable only in
+/// theory — but it belongs with the other caps.
+pub const MAX_DECODED_INSTRUCTIONS: u64 = 1_048_576;
+
+/// Maximum ranges per function after coalescing; the smallest-gap merge rule
+/// of §4.4.5 reduces to this cap and emits `FunctionRangeCapReached`.
+pub const MAX_FUNCTION_RANGES: usize = 64;
+
+/// Analysis-side call-edge cap (§4.5.3). Selection is (count desc, from asc,
+/// target rank/index asc); overflow emits `EdgeCapReached`. Distinct from the
+/// render-side chord cap, which is reported in PNG `tEXt` (§7.2.5).
+pub const MAX_CALL_EDGES: usize = 262_144;
+
+/// Maximum entries in [`StringSample::sample`](crate::features::StringSample)
+/// (§3.3, §4.7); selection is (len desc, file_off asc).
+pub const MAX_STRING_SAMPLE: usize = 512;
+
+/// `StringRef::text` is truncated to this many bytes, with non-ASCII escaped
+/// `\xNN` (§3.3, §4.7).
+pub const STRING_TEXT_MAX_BYTES: usize = 64;
+
+/// Minimum run length for a detected string (§3.3): ASCII ≥ 6 printable
+/// characters, UTF-16LE ≥ 6 units.
+pub const STRING_MIN_CHARS: usize = 6;
+
+// --- byte tier (§3.4, §4.2, §4.3) -------------------------------------------
+
+/// Entropy quantization scale: `Features` stores entropy in units of 1/512
+/// bit, so `values_q = round(bits × 512)` (§2.2, §3.4).
+pub const ENTROPY_Q_SCALE: u32 = 512;
+
+/// Maximum quantized entropy: 8 bits × 512 (§3.3, §3.4).
+pub const ENTROPY_Q_MAX: u16 = 4_096;
+
+/// `ByteClass::HighEntropy` threshold: 7.2 bits × 512 (§3.6, §4.6 item 7).
+pub const HIGH_ENTROPY_Q: u16 = 3_686;
+
+/// Smallest entropy window (§3.4). A file below this size is one window.
+pub const ENTROPY_WINDOW_MIN: u32 = 256;
+
+/// Largest entropy window (§3.4).
+pub const ENTROPY_WINDOW_MAX: u32 = 65_536;
+
+/// The window-count target that the §3.4 window-size rule aims for:
+/// `W = clamp(next_pow2(ceil(file_size / 4096)), 256, 65536)`.
+pub const ENTROPY_WINDOW_TARGET_COUNT: u64 = 4_096;
+
+/// Cells in the dense digram grid: 256 × 256 (§3.4).
+pub const DIGRAM_CELLS: usize = 65_536;
+
+/// Maximum sampled trigram points; the stride rule
+/// `max(1, ceil((file_size − 2) / 262_144))` enforces it (§3.4).
+pub const MAX_TRIGRAM_POINTS: u64 = 262_144;
+
+/// Number of byte classes (§3.6). Also the width of `Section::class_tally`.
+pub const BYTE_CLASS_COUNT: usize = ByteClass::ALL.len();
+
+// --- relocation density (§3.3) ----------------------------------------------
+
+/// Starting relocation bucket size, doubled until the bucket count fits
+/// [`MAX_RELOC_BUCKETS`] (§3.3).
+pub const RELOC_BUCKET_MIN_BYTES: u64 = 4_096;
+
+/// Maximum relocation buckets; `bucket_bytes` doubles until the VA span fits
+/// (§3.3). `u64` bucket sizes are what make the doubling terminate for hostile
+/// VA spans.
+pub const MAX_RELOC_BUCKETS: u64 = 65_536;
+
+// --- code tier (§3.5, §14.2) ------------------------------------------------
+
+/// Bytes per `CodeTexture` span (§3.5).
+pub const TEXTURE_SPAN_BYTES: u32 = 256;
+
+/// Most instructions a 256-byte span can hold — one per byte (§3.5). Together
+/// with the two bounds below this is §3.5's proof that all three `TextureRun`
+/// arrays fit `u16`; the producer asserts them in debug builds (§11.8).
+pub const TEXTURE_MAX_INSTR_PER_SPAN: u32 = TEXTURE_SPAN_BYTES;
+
+/// Largest `len_sum` a span can reach: 256 instructions × 15 bytes (§3.5).
+pub const TEXTURE_MAX_LEN_SUM: u32 = TEXTURE_MAX_INSTR_PER_SPAN * INSTR_LEN_MAX;
+
+/// Largest `len_sq_sum` a span can reach: 256 × 15² = 57,600 < 65,536 (§3.5).
+pub const TEXTURE_MAX_LEN_SQ_SUM: u32 = TEXTURE_MAX_INSTR_PER_SPAN * INSTR_LEN_MAX * INSTR_LEN_MAX;
+
+/// Number of opcode classes (§3.5, §14.2).
+pub const OPCLASS_COUNT: usize = 16;
+
+/// Instruction-length histogram width: x86 lengths 1..=15 (§3.5).
+pub const INSTR_LEN_HIST_LEN: usize = 15;
+
+/// Maximum x86 instruction length in bytes (§3.5).
+pub const INSTR_LEN_MAX: u32 = 15;
+
+// --- identity (§3.2, §5) -----------------------------------------------------
+
+/// MinHash sketch lanes (§5.5).
+pub const SKETCH_LANES: usize = 8;
+
+/// Hex characters in a BLAKE3-256 fingerprint or file hash (§3.1, §3.2).
+pub const FINGERPRINT_HEX_LEN: usize = 64;
+
+/// Hex characters in a per-function `norm_hash` — the first 16 bytes of a
+/// BLAKE3 digest (§3.5, §5.3).
+pub const NORM_HASH_HEX_LEN: usize = 32;

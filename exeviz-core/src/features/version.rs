@@ -1,0 +1,38 @@
+//! The version constants that govern compatibility and golden tests
+//! (design §2.5, initial values §14.3).
+//!
+//! Three of the four constants live here — the fourth, `PLATE_VERSION`, is
+//! per-plate and belongs to `exeviz-render` (§2.5). All three are stamped into
+//! the sidecar (`Features::format_version`, `Features::analysis_version`,
+//! `Identity::normalization_version`) and two of them into the PNG `tEXt`
+//! chunks (§7.4.4), which is what makes the CI golden↔version rule of §11.9
+//! mechanical: a golden may only move alongside the bump that owns it.
+
+/// Bumped when the JSON schema *shape* changes (§2.5).
+///
+/// "Shape" means the set of fields, their declaration order (which is the
+/// serialized order, §3.10), or their encodings — anything that changes
+/// sidecar bytes without changing an analysis result. Per §11.9 a
+/// `FEATURES_FORMAT_VERSION`-only bump requires touched *feature* goldens and
+/// leaves every image golden alone.
+pub const FEATURES_FORMAT_VERSION: u32 = 1;
+
+/// Bumped when any analysis output changes for the same input (§2.5).
+///
+/// Classifier tweaks, budget changes, window rules — anything that moves a
+/// value in `Features`. A `NORMALIZATION_VERSION` bump always entails an
+/// `ANALYSIS_VERSION` bump, because `Identity` is analysis output (§11.9).
+pub const ANALYSIS_VERSION: u32 = 1;
+
+/// Bumped when the fingerprint token rules (§5.2) **or** canonical discovery
+/// behavior (§4.4.2) change — i.e. whenever an existing binary's fingerprint
+/// could move (§2.5, §5.5).
+pub const NORMALIZATION_VERSION: u32 = 1;
+
+/// The tool version stamped into `Features::tool_version` (§3.1).
+///
+/// Resolved at compile time from the crate manifest, so reading it is not a
+/// runtime environment read (`std::env::var` is banned by the lint wall,
+/// §10 mechanism 2). Golden feature tests normalize this value away before
+/// byte-comparison (§11.2) so that a release does not churn every golden.
+pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

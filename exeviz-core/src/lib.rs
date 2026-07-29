@@ -28,8 +28,14 @@
 //!   isolated `cargo check -p exeviz-render` CI step is what enforces it,
 //!   because a whole-workspace build unifies features across the graph.
 //!
-//! Nothing is implemented yet: PR 1 is workspace scaffolding. The schema lands
-//! in PR 3, parsing in PR 2, and the pipeline in PRs 4–8.
+//! The schema landed in PR 3; parsing lands in PR 2 and the pipeline in
+//! PRs 4–8, filling the schema's collections in.
+
+pub mod features;
+
+pub use features::{
+    Features, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION,
+};
 
 /// Analysis pipeline (§4) — parsing, disassembly, discovery, fingerprint.
 ///

@@ -1,0 +1,550 @@
+//! Container-derived features (design §3.3) — sections, segments, imports,
+//! exports, relocation density, and the string sample.
+//!
+//! Producers live in PR 2 (`object`-based parsing, §4.1) and PR 7 (strings,
+//! §4.7); this module owns the types, their canonical sort keys (§3.9), and
+//! the integer geometry that both tiers depend on — most importantly the
+//! section-based VA↔file-offset translation of §4.8, which is how VA-native
+//! overlays land on the file-addressed tapestry and how file-offset entropy
+//! windows land on the VA-addressed mandala.
+
+use core::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
+
+use crate::features::codec::{self, CodecError};
+use crate::features::limits::{MAX_RELOC_BUCKETS, RELOC_BUCKET_MIN_BYTES};
+
+/// `Section::perms` / `Segment::perms` bit 2 — readable (§3.3).
+pub const PERM_R: u8 = 0b100;
+/// `Section::perms` / `Segment::perms` bit 1 — writable (§3.3).
+pub const PERM_W: u8 = 0b010;
+/// `Section::perms` / `Segment::perms` bit 0 — executable (§3.3).
+pub const PERM_X: u8 = 0b001;
+
+/// Everything the container parser contributes (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    /// Sorted (va asc, file_off asc, name asc bytewise); indices assigned in
+    /// `finalize()` (§3.9).
+    pub sections: Vec<Section>,
+    /// Sorted (va asc, file_off asc, raw_kind asc) (§3.9).
+    pub segments: Vec<Segment>,
+    /// Sorted (library asc bytewise, symbol asc bytewise) (§3.9).
+    pub imports: Vec<Import>,
+    /// Sorted (va asc, name asc bytewise) (§3.9).
+    pub exports: Vec<Export>,
+    /// Bucketed relocation counts (§3.3).
+    pub relocs: RelocDensity,
+    /// String totals plus the ≤ 512-entry sample (§3.3).
+    pub strings: StringSample,
+}
+
+impl Container {
+    /// The empty container that `--raw-salvage` produces (§4.10): no sections,
+    /// segments, imports or exports, and the vacuous relocation density.
+    #[must_use]
+    pub fn empty() -> Self {
+        Container {
+            sections: Vec::new(),
+            segments: Vec::new(),
+            imports: Vec::new(),
+            exports: Vec::new(),
+            relocs: RelocDensity::empty(),
+            strings: StringSample::empty(),
+        }
+    }
+}
+
+/// One section (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    /// Assigned in `finalize()` after the sort (§3.9); every cross-reference
+    /// (`TextureRun::section`) uses this value.
+    pub index: u32,
+    /// Section name as the container gives it.
+    pub name: String,
+    /// Coarse kind, for ring-1 coloring and classification precedence.
+    pub kind: SectionKind,
+    /// Virtual address.
+    pub va: u64,
+    /// Virtual size.
+    pub vsize: u64,
+    /// File offset of the section's bytes.
+    pub file_off: u64,
+    /// File size, clamped to the actual file size; clamping emits
+    /// `WarningCode::SectionClamped` (§4.1).
+    pub file_size: u64,
+    /// Permission bits: [`PERM_R`] | [`PERM_W`] | [`PERM_X`].
+    pub perms: u8,
+    /// Entropy × 512 (0..=4096): the coverage-weighted mean of the
+    /// `EntropyCurve` windows overlapping this section's file range — the same
+    /// rule as §7.3.4, computed by
+    /// [`EntropyCurve::mean_q`](crate::features::EntropyCurve::mean_q). There
+    /// is no second entropy pass.
+    pub entropy_q: u16,
+    /// Bytes per [`ByteClass`](crate::features::ByteClass) within this
+    /// section's file range, indexed by class discriminant (§3.6).
+    pub class_tally: [u64; 13],
+}
+
+impl Section {
+    /// Canonical sort key (§3.9): (va asc, file_off asc, name asc bytewise).
+    ///
+    /// The trailing `index` comparison is the totality tie-break: before
+    /// `finalize()` it is the producer's provisional index, after it the final
+    /// one, and in both cases it is unique — so no two distinct elements ever
+    /// compare `Equal` (§10 mechanism 3).
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        self.va
+            .cmp(&other.va)
+            .then_with(|| self.file_off.cmp(&other.file_off))
+            .then_with(|| self.name.cmp(&other.name))
+            .then_with(|| self.index.cmp(&other.index))
+    }
+
+    /// Bytes of this section that are backed by the file *and* mapped:
+    /// `min(vsize, file_size)` (§4.8).
+    #[must_use]
+    pub fn mapped_len(&self) -> u64 {
+        self.vsize.min(self.file_size)
+    }
+
+    /// The §4.8 VA→file-offset rule: `off = file_off + (va − va_base)`, valid
+    /// only inside `[va, va + min(vsize, file_size))`.
+    ///
+    /// VAs backed by no file bytes (BSS) translate to nothing, which is why
+    /// this returns `Option` rather than clamping.
+    #[must_use]
+    pub fn va_to_file_off(&self, va: u64) -> Option<u64> {
+        let delta = va.checked_sub(self.va)?;
+        (delta < self.mapped_len()).then(|| self.file_off + delta)
+    }
+
+    /// The §4.8 file-offset→VA rule, the inverse of
+    /// [`Section::va_to_file_off`] over the same mapped prefix.
+    #[must_use]
+    pub fn file_off_to_va(&self, file_off: u64) -> Option<u64> {
+        let delta = file_off.checked_sub(self.file_off)?;
+        (delta < self.mapped_len()).then(|| self.va + delta)
+    }
+
+    /// True when the section carries the executable permission bit.
+    #[must_use]
+    pub fn is_executable(&self) -> bool {
+        self.perms & PERM_X != 0
+    }
+
+    /// True when the section carries the writable permission bit.
+    #[must_use]
+    pub fn is_writable(&self) -> bool {
+        self.perms & PERM_W != 0
+    }
+
+    /// True when the section carries the readable permission bit.
+    #[must_use]
+    pub fn is_readable(&self) -> bool {
+        self.perms & PERM_R != 0
+    }
+}
+
+/// Coarse section kind (§3.3). Thirteen variants, which coincidentally matches
+/// [`ByteClass`](crate::features::ByteClass)'s count but corresponds to
+/// nothing in it: the palette carries two independent anchor sets (§7.4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionKind {
+    /// Executable code.
+    Code,
+    /// Initialized writable data.
+    Data,
+    /// Read-only data.
+    Rodata,
+    /// Uninitialized data (no file bytes).
+    Bss,
+    /// Import directory / PLT-GOT machinery.
+    ImportTable,
+    /// Export directory.
+    ExportTable,
+    /// Relocation tables.
+    Relocations,
+    /// PE resources.
+    Resources,
+    /// DWARF/CodeView debug information.
+    DebugInfo,
+    /// Symbol tables.
+    Symbols,
+    /// String tables.
+    Strings,
+    /// Container headers and tables.
+    Header,
+    /// Anything else.
+    Other,
+}
+
+/// One program header / PE section-characteristics entry (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Segment {
+    /// Assigned in `finalize()` after the sort (§3.9).
+    pub index: u32,
+    /// Coarse kind.
+    pub kind: SegmentKind,
+    /// ELF `p_type` / PE characteristics word, verbatim.
+    pub raw_kind: u32,
+    /// Virtual address.
+    pub va: u64,
+    /// Virtual size.
+    pub vsize: u64,
+    /// File offset.
+    pub file_off: u64,
+    /// File size, clamped like [`Section::file_size`].
+    pub file_size: u64,
+    /// Permission bits, encoded as in [`Section::perms`].
+    pub perms: u8,
+}
+
+impl Segment {
+    /// Canonical sort key (§3.9): (va asc, file_off asc, raw_kind asc), with
+    /// the provisional/final `index` as the totality tie-break.
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        self.va
+            .cmp(&other.va)
+            .then_with(|| self.file_off.cmp(&other.file_off))
+            .then_with(|| self.raw_kind.cmp(&other.raw_kind))
+            .then_with(|| self.index.cmp(&other.index))
+    }
+}
+
+/// Coarse segment kind (§3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentKind {
+    /// `PT_LOAD` / a mapped PE section.
+    Load,
+    /// `PT_DYNAMIC`.
+    Dynamic,
+    /// `PT_INTERP`.
+    Interp,
+    /// `PT_NOTE`.
+    Note,
+    /// `PT_TLS`.
+    Tls,
+    /// `PT_GNU_STACK`.
+    GnuStack,
+    /// `PT_GNU_RELRO`.
+    GnuRelro,
+    /// Anything else.
+    Other,
+}
+
+/// One imported symbol (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    /// Assigned in `finalize()` after the sort (§3.9); `Thunk::import` and
+    /// `CallTarget::Import` reference it.
+    pub index: u32,
+    /// Lower-cased library name: PE DLL name, ELF `DT_NEEDED` match, or `""`
+    /// when unresolvable.
+    pub library: String,
+    /// Symbol name, case preserved.
+    pub symbol: String,
+    /// Aggregated call-graph in-degree from `CallEdge`, recomputed in
+    /// `finalize()` (§3.9 step 3) as the **sum of `CallEdge::count`** over
+    /// edges targeting this import.
+    pub call_count: u32,
+}
+
+impl Import {
+    /// Canonical sort key (§3.9): (library asc bytewise, symbol asc bytewise),
+    /// with the provisional/final `index` as the totality tie-break.
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        self.library
+            .cmp(&other.library)
+            .then_with(|| self.symbol.cmp(&other.symbol))
+            .then_with(|| self.index.cmp(&other.index))
+    }
+
+    /// The `lib!symbol` form used by fingerprint tokens (§5.2), mandala labels
+    /// (§7.2.7) and `exeviz diff` (§8.2).
+    #[must_use]
+    pub fn qualified_name(&self) -> String {
+        format!("{}!{}", self.library, self.symbol)
+    }
+}
+
+/// One exported symbol (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    /// Export name.
+    pub name: String,
+    /// Virtual address.
+    pub va: u64,
+}
+
+impl Export {
+    /// Canonical sort key (§3.9): (va asc, name asc bytewise). Exports carry
+    /// no index, and (va, name) determines the whole record, so this order is
+    /// total on values.
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        self.va
+            .cmp(&other.va)
+            .then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+/// Bucketed relocation density over the loaded VA span (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelocDensity {
+    /// Bucket width: 4096, doubled (power of two) until the bucket count is
+    /// ≤ 65,536. `u64` so the doubling terminates even for hostile VA spans —
+    /// sections near 0 and near 2^63 need `bucket_bytes ≈ 2^48`.
+    pub bucket_bytes: u64,
+    /// Lowest loaded VA.
+    pub base_va: u64,
+    /// base64(LE u16 per bucket), saturating counts.
+    pub counts_b64: String,
+    /// Total relocations, unsaturated.
+    pub total: u64,
+}
+
+impl RelocDensity {
+    /// The vacuous density `--raw-salvage` emits (§4.10):
+    /// `{ bucket_bytes: 4096, base_va: 0, counts_b64: "", total: 0 }`.
+    #[must_use]
+    pub fn empty() -> Self {
+        RelocDensity {
+            bucket_bytes: RELOC_BUCKET_MIN_BYTES,
+            base_va: 0,
+            counts_b64: String::new(),
+            total: 0,
+        }
+    }
+
+    /// The §3.3 bucket-width rule: start at 4,096 and double until the span
+    /// needs no more than 65,536 buckets.
+    #[must_use]
+    pub fn bucket_bytes_for(va_span: u64) -> u64 {
+        let mut bucket_bytes = RELOC_BUCKET_MIN_BYTES;
+        while va_span.div_ceil(bucket_bytes) > MAX_RELOC_BUCKETS {
+            // Doubling terminates: at 2^63 one bucket covers any u64 span.
+            match bucket_bytes.checked_mul(2) {
+                Some(doubled) => bucket_bytes = doubled,
+                None => break,
+            }
+        }
+        bucket_bytes
+    }
+
+    /// Bucket count for a span at this density's bucket width.
+    #[must_use]
+    pub fn bucket_count_for(&self, va_span: u64) -> u64 {
+        if self.bucket_bytes == 0 {
+            0
+        } else {
+            va_span.div_ceil(self.bucket_bytes)
+        }
+    }
+
+    /// Pack per-bucket counts.
+    #[must_use]
+    pub fn from_counts(bucket_bytes: u64, base_va: u64, counts: &[u16], total: u64) -> Self {
+        RelocDensity {
+            bucket_bytes,
+            base_va,
+            counts_b64: codec::encode_u16_le(counts),
+            total,
+        }
+    }
+
+    /// Unpack per-bucket counts.
+    ///
+    /// # Errors
+    /// [`CodecError`] if the field is not base64 of whole LE `u16`s.
+    pub fn counts(&self) -> Result<Vec<u16>, CodecError> {
+        codec::decode_u16_le("container.relocs.counts_b64", &self.counts_b64)
+    }
+}
+
+/// String totals plus a bounded, deterministically selected sample (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StringSample {
+    /// All detected strings: ASCII ≥ 6 printable chars, UTF-16LE ≥ 6 chars.
+    pub total_count: u64,
+    /// Total bytes those strings occupy.
+    pub total_bytes: u64,
+    /// ≤ 512 entries, sorted (len desc, file_off asc) (§3.9).
+    pub sample: Vec<StringRef>,
+}
+
+impl StringSample {
+    /// No strings detected — also the pre-scan state.
+    #[must_use]
+    pub fn empty() -> Self {
+        StringSample {
+            total_count: 0,
+            total_bytes: 0,
+            sample: Vec::new(),
+        }
+    }
+}
+
+/// One sampled string (§3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StringRef {
+    /// File offset of the run.
+    pub file_off: u64,
+    /// Original length in bytes, before truncation of `text`.
+    pub len: u32,
+    /// Encoding the run was detected in.
+    pub kind: StringKind,
+    /// The text, truncated to 64 bytes with non-ASCII escaped `\xNN` (§4.7).
+    pub text: String,
+}
+
+impl StringRef {
+    /// Canonical sort key (§3.9): (len desc, file_off asc), with (kind, text)
+    /// as the totality tie-break — two runs can share an offset and length
+    /// only if they were detected in different encodings.
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        other
+            .len
+            .cmp(&self.len)
+            .then_with(|| self.file_off.cmp(&other.file_off))
+            .then_with(|| self.kind.cmp(&other.kind))
+            .then_with(|| self.text.cmp(&other.text))
+    }
+}
+
+/// Encoding a sampled string was detected in (§3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StringKind {
+    /// Printable ASCII run.
+    Ascii,
+    /// UTF-16LE run of printable ASCII low bytes.
+    Utf16Le,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(va: u64, file_off: u64, vsize: u64, file_size: u64) -> Section {
+        Section {
+            index: 0,
+            name: "s".to_owned(),
+            kind: SectionKind::Code,
+            va,
+            vsize,
+            file_off,
+            file_size,
+            perms: PERM_R | PERM_X,
+            entropy_q: 0,
+            class_tally: [0; 13],
+        }
+    }
+
+    #[test]
+    fn va_and_file_offset_translation_is_the_mapped_prefix() {
+        // vsize > file_size: the BSS-like tail translates to nothing (§4.8).
+        let sec = section(0x1000, 0x400, 0x2000, 0x800);
+        assert_eq!(sec.mapped_len(), 0x800);
+        assert_eq!(sec.va_to_file_off(0x1000), Some(0x400));
+        assert_eq!(sec.va_to_file_off(0x17ff), Some(0xbff));
+        assert_eq!(
+            sec.va_to_file_off(0x1800),
+            None,
+            "past the file-backed prefix"
+        );
+        assert_eq!(sec.va_to_file_off(0x0fff), None, "before the section");
+        assert_eq!(sec.file_off_to_va(0x400), Some(0x1000));
+        assert_eq!(sec.file_off_to_va(0xbff), Some(0x17ff));
+        assert_eq!(sec.file_off_to_va(0xc00), None);
+        // file_size > vsize: the mapped prefix is vsize.
+        let sec = section(0x1000, 0x400, 0x10, 0x800);
+        assert_eq!(sec.mapped_len(), 0x10);
+        assert_eq!(sec.va_to_file_off(0x1010), None);
+    }
+
+    #[test]
+    fn permission_bits_follow_the_documented_encoding() {
+        let sec = section(0, 0, 0, 0);
+        assert!(sec.is_readable() && sec.is_executable() && !sec.is_writable());
+        assert_eq!(PERM_R | PERM_W | PERM_X, 0b111);
+    }
+
+    #[test]
+    fn reloc_bucket_width_doubles_until_the_span_fits() {
+        assert_eq!(RelocDensity::bucket_bytes_for(0), 4_096);
+        assert_eq!(RelocDensity::bucket_bytes_for(4_096 * 65_536), 4_096);
+        assert_eq!(RelocDensity::bucket_bytes_for(4_096 * 65_536 + 1), 8_192);
+        // The hostile case §3.3 calls out: a span from near 0 to near 2^63.
+        let hostile = 1u64 << 63;
+        let bucket = RelocDensity::bucket_bytes_for(hostile);
+        assert_eq!(bucket, 1 << 47, "§3.3's \"≈ 2^48\", exactly");
+        assert!(hostile.div_ceil(bucket) <= MAX_RELOC_BUCKETS);
+        // Terminates even for the full u64 span.
+        let bucket = RelocDensity::bucket_bytes_for(u64::MAX);
+        assert!(u64::MAX.div_ceil(bucket) <= MAX_RELOC_BUCKETS);
+    }
+
+    #[test]
+    fn reloc_counts_round_trip() {
+        let density = RelocDensity::from_counts(4_096, 0x40_0000, &[0, 7, u16::MAX], 9_001);
+        assert_eq!(density.counts().unwrap(), vec![0, 7, u16::MAX]);
+        assert_eq!(RelocDensity::empty().counts().unwrap(), Vec::<u16>::new());
+    }
+
+    #[test]
+    fn string_sample_orders_longest_first() {
+        let mut sample = [
+            StringRef {
+                file_off: 10,
+                len: 6,
+                kind: StringKind::Ascii,
+                text: "aaaaaa".to_owned(),
+            },
+            StringRef {
+                file_off: 4,
+                len: 9,
+                kind: StringKind::Ascii,
+                text: "bbbbbbbbb".to_owned(),
+            },
+            StringRef {
+                file_off: 2,
+                len: 6,
+                kind: StringKind::Ascii,
+                text: "cccccc".to_owned(),
+            },
+        ];
+        sample.sort_by(StringRef::canonical_cmp);
+        assert_eq!(
+            sample.iter().map(|s| s.file_off).collect::<Vec<_>>(),
+            [4, 2, 10]
+        );
+    }
+
+    #[test]
+    fn qualified_import_name() {
+        let import = Import {
+            index: 0,
+            library: "kernel32.dll".to_owned(),
+            symbol: "CreateFileW".to_owned(),
+            call_count: 3,
+        };
+        assert_eq!(import.qualified_name(), "kernel32.dll!CreateFileW");
+    }
+}

@@ -52,6 +52,13 @@ disallowed-types = [
     # §10 — no clock, no ambient state.
     { path = "std::time::SystemTime", reason = "wall-clock reads are a determinism hole (no tIME chunk, no timestamps in output — §2.4, §10)" },
     { path = "std::time::Instant", reason = "clock reads must not influence output; timing belongs in benches only (§10)" },
+    # §4.1 — every `object` API that resolves a name takes one of these, so
+    # banning the type is what stops the *next* such API being reached for
+    # rather than the ones already listed under `disallowed-methods`. The
+    # container parser needs it in exactly one place (an empty table for a
+    # `SectionTable` whose names it never asks for), which carries the
+    # `#[allow]` and the reason.
+    { path = "object::read::StringTable", reason = "an unbounded scan-to-NUL reader; container names come from container::name_at over the table's bytes (§4.1)" },
 ]
 
 disallowed-methods = [
@@ -128,6 +135,34 @@ disallowed-methods = [
     # resolved against the process CWD is the same class of ambient authority.
     # (`std::env::args` stays allowed — it is the CLI's input channel.)
     { path = "std::env::current_dir", reason = "output must not depend on the working directory (§11.4); resolve paths from CLI arguments (§10 mechanism 2)" },
+    # --- §4.1 / §9.6: name resolution that scans without a bound ------------
+    # Every one of these resolves a name by scanning to the next NUL in a
+    # string table whose length is bounded only by the file, and every one of
+    # them is called once per table entry — so a bounded count of unbounded
+    # scans, quadratic in file size. The container parser rediscovered that
+    # defect six times (`.dynsym` names, `DT_NEEDED`, PE import names, PE
+    # export names, section names in both backends, and the symbol-version
+    # table: 72 KiB of input for 18 s of parse). `container::name_at` is the
+    # one bounded reader every call site must use; these are what it replaces.
+    { path = "object::read::StringTable::get", reason = "unbounded scan-to-NUL; use container::name_at over the table's bytes (§4.1)" },
+    { path = "object::read::elf::Sym::name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::read::elf::SectionHeader::name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::read::elf::SectionTable::section_name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::read::elf::SectionTable::versions", reason = "resolves two unbounded names per Vernaux, with no cap on Verneed or Vernaux records (§4.1)" },
+    { path = "object::read::elf::Dyn::string", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::read::pe::ImportTable::name", reason = "unbounded scan-to-NUL; use container::name_at over the section's bytes (§4.1)" },
+    { path = "object::read::pe::ImportTable::hint_name", reason = "unbounded scan-to-NUL, once per thunk; use container::name_at (§4.1)" },
+    { path = "object::read::pe::DelayLoadImportTable::name", reason = "unbounded scan-to-NUL; use container::name_at (§4.1)" },
+    { path = "object::read::pe::DelayLoadImportTable::hint_name", reason = "unbounded scan-to-NUL, once per thunk; use container::name_at (§4.1)" },
+    { path = "object::read::pe::ExportTable::name_from_pointer", reason = "unbounded scan-to-NUL, once per export name; use container::name_at (§4.1)" },
+    { path = "object::read::pe::ExportTable::exports", reason = "materializes one record per address-table entry before any cap can apply (§9.6, §12.1)" },
+    { path = "object::pe::ImageSectionHeader::name", reason = "resolves the /N long form through StringTable::get; use container::name_at (§4.1)" },
+    # The siblings one wrapper deeper: same scan, different spelling.
+    { path = "object::read::elf::SymbolTable::symbol_name", reason = "Sym::name with the string table filled in; use container::name_at (§4.1)" },
+    { path = "object::elf::Verneed::file", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::elf::Vernaux::name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::elf::Verdaux::name", reason = "resolves through StringTable::get; use container::name_at (§4.1)" },
+    { path = "object::read::pe::ExportTable::forward_string", reason = "unbounded scan-to-NUL; a forwarder is a range test, not a string (§4.1)" },
 ]
 
 disallowed-macros = [

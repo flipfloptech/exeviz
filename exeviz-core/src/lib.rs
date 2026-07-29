@@ -28,8 +28,9 @@
 //!   isolated `cargo check -p exeviz-render` CI step is what enforces it,
 //!   because a whole-workspace build unifies features across the graph.
 //!
-//! The schema landed in PR 3; parsing lands in PR 2 and the pipeline in
-//! PRs 4–8, filling the schema's collections in.
+//! The `Features` schema (§3) lives in the `features` module and container
+//! parsing (§4.1) in `container`. The rest of the pipeline (§4.2 onwards)
+//! lands in later PRs, filling the schema's collections in.
 
 pub mod features;
 
@@ -45,3 +46,15 @@ pub use features::{
 /// crate with `types-only` alone.
 #[cfg(feature = "analysis")]
 pub mod analysis {}
+
+// Container parsing (§4.1) — ELF and PE sections, segments, imports, exports,
+// relocations and the entry point, with the clamp/warn policy that keeps
+// hostile inputs from becoming errors. The module documents itself; docs
+// written *here* would resolve their intra-doc links in this scope rather than
+// the module's, which silently breaks every link in `container/mod.rs`.
+//
+// Compiled only under the `analysis` feature: it is built on `object`, so a
+// reference to it from `exeviz-render` fails the isolated
+// `cargo check -p exeviz-render` step (§2.3).
+#[cfg(feature = "analysis")]
+pub mod container;

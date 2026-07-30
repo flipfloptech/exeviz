@@ -12,6 +12,8 @@
 //! token    := control | mnemonic (' ' operand (',' operand)*)?
 //! control  := "call>fn" | "call>?" | "call>" lib!symbol
 //!           | mnemonic ('>' | '<')          -- intra-function branch, by direction
+//!           | mnemonic ">fn" | mnemonic ">ext"
+//!                                           -- conditional branch out of the function
 //!           | "jmp>fn"                      -- tail call to a known local function
 //!           | "j>ext"                       -- tail call to an import or external
 //! operand  := regclass | memory | immediate | "br" | "farbr"
@@ -35,7 +37,10 @@
 //!   underscore is what separates the two languages, so no exact value can
 //!   spell a bucket.
 //! * **An import token always contains `!`**, and `fn`/`?` never do, so
-//!   `call>` is unambiguous even for an import library named `fn`.
+//!   `call>` is unambiguous even for an import library named `fn`. The
+//!   branch forms cannot alias either: `jne>` and `jne>fn` are different
+//!   strings, and a token is delimited by §5.3's `'\n'`, not by a prefix
+//!   match.
 //! * **Names are escaped with
 //!   [`escape_name_for_token`](crate::features::escape_name_for_token)**, which
 //!   is injective *because* it escapes the escape (§5.2). §5.3 joins tokens
@@ -204,11 +209,15 @@ impl Context {
                     None => out.push('?'),
                 }
             }
+            // §5.2 scopes the direction rule to *intra*-function branches, so
+            // a conditional that leaves the function takes the same
+            // address-free form the unconditional arm below takes.
             Flow::ConditionalJump => match insn.target {
-                Some(target) => {
+                Some(target) if claims(ranges, target) => {
                     write_mnemonic(out, mnemonic);
                     out.push(direction(insn.va, target));
                 }
+                Some(target) => self.conditional_tail(out, mnemonic, target),
                 None => self.operands(out, decoded),
             },
             Flow::Jump => match insn.target {
@@ -243,6 +252,35 @@ impl Context {
             out.push_str("fn");
         } else {
             out.push('?');
+        }
+    }
+
+    /// A **conditional branch that leaves the function** — the same
+    /// inter-function reduction [`Context::jump`] applies, with the condition
+    /// kept.
+    ///
+    /// §5.2 says "*intra-function* conditional/unconditional branches reduce
+    /// to mnemonic + direction" and gives inter-function control flow the
+    /// address-free `jmp>fn` / `j>ext` forms. Applying the direction rule to a
+    /// branch whose target is another function encodes `sign(target − va)` —
+    /// the relative placement of two functions the linker orders
+    /// independently — which is precisely the layout §5.1 says must not reach
+    /// a token. It is not a corner case: `/usr/bin/bash` has 1,039 such
+    /// branches and `/usr/bin/gcc` 660, and a relink of two object files in
+    /// the other order moved a fingerprint while every instruction byte but
+    /// one `rel32` stayed put.
+    ///
+    /// The mnemonic **stays**, unlike the unconditional `j>ext` form: a
+    /// condition code is semantics, not layout, and two tail calls that differ
+    /// only in whether they are taken on zero or on carry are two different
+    /// programs. `jmp>fn`/`j>ext` are §5.2's literal spellings for the
+    /// unconditional case and are left exactly as written.
+    fn conditional_tail(&self, out: &mut String, mnemonic: Mnemonic, target: u64) {
+        write_mnemonic(out, mnemonic);
+        if self.canonical_entries.contains(&target) {
+            out.push_str(">fn");
+        } else {
+            out.push_str(">ext");
         }
     }
 
@@ -348,6 +386,26 @@ impl Context {
     /// record the first byte a fixup patches and that byte is the
     /// displacement field's first, so a wider notion would change no real
     /// answer while inventing a width the parse does not carry.
+    ///
+    /// **How rare this is, and what covers it.** Fully linked ELF images have
+    /// no text relocations: instrumented over the five system binaries in the
+    /// dogfooding sweep and every committed fixture, this rule fired **zero**
+    /// times in 1,579,963 tokens. A rule frozen with no production evidence is
+    /// worth nothing, so the corpus now carries the shape deliberately —
+    /// `mixed_ops` in the code-bearing fixtures holds a `mov eax, [abs32]`
+    /// with an `R_X86_64_32` over its displacement, the `-Wl,-z,notext` form —
+    /// and it is load-bearing there: the *rebased* variant names a different
+    /// absolute address, so without this rule its token would move from
+    /// `d17_32` to `d33_64` and §11.6's rebase invariance would fail.
+    /// `corpus_coverage.rs` asserts the relocation is still in `.text`.
+    ///
+    /// Scope, since the freeze fixes it: §5.2 states the rule for
+    /// *displacements* only, so a relocated **immediate** — the
+    /// `mov edi, OFFSET` shape that carries absolute addresses in 32-bit code
+    /// — keeps its bucketed value, which is layout-stable at bucket
+    /// granularity and moves if a rebase crosses `i9_16` ↔ `i17_32` ↔
+    /// `i33_64`. That matches the specification exactly; widening it is a
+    /// `NORMALIZATION_VERSION` 2 question.
     fn displacement_is_relocated(&self, decoded: &Decoded) -> bool {
         let Some((start, end)) = decoded.displacement_field else {
             return false;
@@ -388,11 +446,23 @@ fn is_call(mnemonic: Mnemonic) -> bool {
     mnemonic == Mnemonic::Call
 }
 
-/// `>` forward, `<` backward — §5.2's branch direction, and the only thing a
-/// branch token keeps.
+/// `>` forward, `<` backward — §5.2's branch direction, and the only thing an
+/// **intra-function** branch token keeps.
 ///
 /// A branch to its own address is backward: it is a one-instruction loop, not
 /// a step forward.
+///
+/// Every caller must have established that the target is inside the emitting
+/// function's claimed bytes; direction across a function boundary is layout,
+/// not structure (see [`Context::conditional_tail`]).
+///
+/// One residue is inherent to §5.2's rule rather than to this implementation,
+/// and is recorded so a reader does not mistake it for an oversight: a
+/// function split across sections — `.text` and `.text.unlikely`, which
+/// `/usr/bin/bash` does — has genuinely *intra*-function branches whose
+/// direction depends on which section the linker placed first. Removing that
+/// would mean not implementing §5.2's direction rule; it is a design-scope
+/// note, and a candidate for `NORMALIZATION_VERSION` 2.
 fn direction(va: u64, target: u64) -> char {
     if target > va {
         '>'

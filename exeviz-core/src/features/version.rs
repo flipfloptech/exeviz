@@ -47,9 +47,19 @@ pub const ANALYSIS_VERSION: u32 = 5;
 /// (`scripts/sketch-calibration.py`, 80 generated programs × 7 build variants
 /// plus 100 host binaries) measured **205 same-program pairs at ≤ 5%
 /// function-set delta agreeing on ≥ 6/8 lanes in 100% of cases** (125 of them
-/// with a non-zero delta, also 100%) against a required 90%, and **12 of 8,110
-/// unrelated pairs — 0.15% — agreeing**, against a permitted 1%. 8 lanes and
-/// 6-of-8 stand as specified.
+/// with a non-zero delta, also 100%) against a required 90%.
+///
+/// The unrelated-pair rate is quoted on **host binaries alone**, because
+/// pairs of generated programs are unrelated in an easy way and halve the
+/// figure: **15 of 4,950 host pairs — 0.30% — agree**, against a permitted 1%.
+/// That margin is ~3×, and it is sample-sensitive: an independently drawn
+/// 100-binary sample measured 0.687% during review, so **treat the host rate
+/// as 0.3–0.7%**. The robust statement, identical across both samples, is that
+/// **no pair whose two sides each have ≥ 20 canonical functions agrees**
+/// (0 of 2,701 here, 0 of 2,346 there). Every agreeing pair is a 5–8-function
+/// C-runtime wrapper whose canonical set is four shared glibc startup stubs —
+/// binaries with almost no identity to be wrong about. 8 lanes and 6-of-8
+/// stand as specified.
 ///
 /// From this commit forward every one of the following changes an existing
 /// binary's fingerprint and therefore bumps this constant *and*
@@ -63,7 +73,19 @@ pub const ANALYSIS_VERSION: u32 = 5;
 ///   descent rule, the tail-call rule, the jump-table matcher, a phase-1
 ///   budget, or the range-coalescing cap;
 /// * the §3.3 name cap or the import canonicalization §5.4 hashes, since both
-///   are identity inputs.
+///   are identity inputs;
+/// * **an `iced-x86` upgrade.** This one is not ours and is the easiest to
+///   miss: §5.2's mnemonic *is* iced's generated `Mnemonic` name table
+///   (`identity::tokens` formats it), and every operand fact a token carries —
+///   operand count, `OpKind`, the register-class predicates,
+///   `memory_displ_size`, `get_constant_offsets` — is iced's decode. A minor
+///   version that renames a mnemonic, reclassifies an operand or decodes one
+///   byte sequence differently moves fingerprints with no constant here
+///   moving. §10 mechanism 8 scopes *reproducibility* to the committed
+///   lockfile, which is a different promise. Treat a bump of that dependency
+///   as a fingerprint event: re-cut the goldens and bump this constant.
+///   `identity::tests::mnemonic_spelling_is_pinned` makes the common cases
+///   loud rather than silent.
 ///
 /// PR 13's thunk-chain hardening is the first scheduled item that pays this
 /// price, and the PR plan already says so.

@@ -318,8 +318,10 @@ fn the_corpus_reaches_every_byte_class() {
 /// supposed to: the relinked one holds the same routines at different
 /// addresses, the rebased one holds identical code at a different base.
 ///
-/// PR 8 turns these into fingerprint-equality assertions; until then, the
-/// property they need is that the fixtures are *shaped* right.
+/// The fingerprint-equality assertions over them live in
+/// `fingerprint_properties.rs`, which owns §11.6; this test stays the *shape*
+/// check underneath them — a relinked fixture that stopped moving its routines
+/// would leave those properties green and prove nothing.
 #[test]
 fn the_relinked_and_rebased_variants_are_what_they_claim() {
     let base = analysis::analyze(
@@ -383,4 +385,115 @@ fn the_relinked_and_rebased_variants_are_what_they_claim() {
     let delta = rebased.input.entry_va - base.input.entry_va;
     assert_eq!(delta, 0x1_4000_0000 - 0x40_0000);
     assert_ne!(base.input.file_blake3, rebased.input.file_blake3);
+}
+
+/// **The three §5.2 shapes the corpus could not reach before PR 8's review**,
+/// each of which had a rule frozen over it with no fixture behind it.
+///
+/// This is the file that exists so a coverage hole fails *here* rather than by
+/// leaving a golden green, and all three of these were holes:
+///
+/// | shape | the rule it is the only evidence for | what it hid |
+/// |---|---|---|
+/// | a conditional branch leaving its function | §5.2's intra/inter split | a tokenizer that gave it a *direction*, i.e. the linker's layout — a fingerprint that moved under a pure relink |
+/// | a call resolving to an import | §5.2's `lib!symbol`, the one token carrying input bytes | every §11.6 property proved on a stream that never emitted one |
+/// | a relocation over an instruction displacement | §5.2's `rel` rule | a rule frozen with zero production evidence (0 occurrences across 1.6 M real tokens) |
+///
+/// Each is asserted from the analysis output or from a decode, never from the
+/// tokenizer, so this test cannot agree with a wrong tokenizer.
+#[test]
+fn the_corpus_reaches_the_token_rules_that_have_no_other_evidence() {
+    use exeviz_core::disasm::{Bitness, Decoder, Flow};
+
+    let name = "elf/elf64-x86_64-codegen.elf";
+    let data = common::fixture(name);
+    let features = analysis::analyze(&data, name).expect("parses");
+
+    // --- 1. a conditional branch whose target is another function ----------
+    let entries: std::collections::BTreeSet<u64> = features
+        .code
+        .functions
+        .iter()
+        .filter(|function| function.fingerprint_member)
+        .map(|function| function.entry_va)
+        .collect();
+    let bytes_at = |va: u64, len: u64| -> Option<&[u8]> {
+        let section = features
+            .container
+            .sections
+            .iter()
+            .find(|s| va >= s.va && va + len <= s.va + s.file_size)?;
+        let start = usize::try_from(section.file_off + (va - section.va)).ok()?;
+        data.get(start..start + usize::try_from(len).ok()?)
+    };
+    let mut outbound = Vec::new();
+    for function in &features.code.functions {
+        for &(start, len) in &function.ranges {
+            let Some(window) = bytes_at(start, len) else {
+                continue;
+            };
+            let mut decoder = Decoder::new(Bitness::Bits64, window, start);
+            let mut va = start;
+            while va < start + len {
+                let Some(insn) = decoder.decode(va) else {
+                    break;
+                };
+                let Some(next) = insn.end_va() else { break };
+                if insn.flow == Flow::ConditionalJump {
+                    if let Some(target) = insn.target {
+                        let inside = function
+                            .ranges
+                            .iter()
+                            .any(|(s, l)| target >= *s && target < s + l);
+                        if !inside {
+                            outbound.push((function.name.clone(), va, target));
+                        }
+                    }
+                }
+                va = next;
+            }
+        }
+    }
+    assert!(
+        !outbound.is_empty(),
+        "no fixture has a conditional branch leaving its function — the shape \
+         whose absence hid a fingerprint moving under a relink"
+    );
+    assert!(
+        outbound
+            .iter()
+            .any(|(_, _, target)| entries.contains(target)),
+        "the outbound branches reach no canonical function entry: {outbound:?}"
+    );
+
+    // --- 2. a call that resolves to an import ------------------------------
+    let called: Vec<&str> = features
+        .container
+        .imports
+        .iter()
+        .filter(|import| import.call_count > 0)
+        .map(|import| import.symbol.as_str())
+        .collect();
+    assert!(
+        !called.is_empty(),
+        "no import is called, so §5.2's `call>lib!symbol` token is unreachable"
+    );
+
+    // --- 3. a relocation inside an executable section ----------------------
+    let relocs = &features.container.relocs;
+    let counts = relocs.counts().expect("the density decodes");
+    let text = features
+        .container
+        .sections
+        .iter()
+        .find(|section| section.name == ".text")
+        .expect("a .text");
+    let in_text = counts.iter().enumerate().any(|(bucket, count)| {
+        let low = relocs.base_va + bucket as u64 * relocs.bucket_bytes;
+        *count > 0 && low + relocs.bucket_bytes > text.va && low < text.va + text.vsize
+    });
+    assert!(
+        in_text,
+        "no relocation lands in .text, so §5.2's `rel` rule has no corpus coverage"
+    );
 }

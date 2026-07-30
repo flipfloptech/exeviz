@@ -64,15 +64,16 @@ fn byte_tier_is_bounded_regardless_of_input() {
 
 /// §12.4's **floor**, measured on real analysis output rather than a synthetic
 /// value: "no sidecar is smaller than ~343 KiB … a 52-byte ELF header produces
-/// a 351,220-byte sidecar, 6,754× the input".
+/// a 351,483-byte sidecar, 6,759× the input".
 ///
 /// The exact byte count moved by **+264** in PR 8 and the band below moved
 /// with it, which is worth writing down rather than quietly re-pinning:
 /// §5's identity stopped being a placeholder, so the sketch's eight lanes are
 /// full-width decimals instead of eight `0`s (+135), and this input — 52 bytes
 /// with no executable section — now earns a `fingerprint_byte_only` warning
-/// record (+129). §12.4's two *stated* claims are unchanged: the floor is
-/// 343.2 KiB and the ratio is 6,759×, still "~343 KiB" and "~6,754×".
+/// record (+129). §12.4's own literals were updated in the same change rather
+/// than left to disagree with this test, since the document quotes them
+/// without hedging.
 ///
 /// The floor is the other half of "input-size-independent", and it is the half
 /// a reader sizing storage will be surprised by: the digram grid is dense and

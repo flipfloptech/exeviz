@@ -175,7 +175,7 @@ pub fn run(input: Input<'_>) -> Identified {
         ),
         None => (
             FingerprintKind::Semantic,
-            fingerprint::semantic_fingerprint(&members, input.container),
+            fingerprint::semantic_fingerprint(&members, input.container, &mut budget),
             fingerprint::semantic_sketch(&members),
         ),
     };

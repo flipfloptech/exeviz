@@ -83,6 +83,25 @@ fn canonical_multiset(features: &Features) -> BTreeMap<String, usize> {
     multiset
 }
 
+/// `name → norm_hash` for every *named* canonical function.
+///
+/// The multiset comparison catches any movement; this one says which routine
+/// moved, and the names are stable across a relink by construction.
+fn named_hashes(features: &Features) -> BTreeMap<String, String> {
+    features
+        .code
+        .functions
+        .iter()
+        .filter(|function| function.fingerprint_member)
+        .filter_map(|function| {
+            function
+                .name
+                .clone()
+                .map(|name| (name, function.norm_hash.clone()))
+        })
+        .collect()
+}
+
 /// Replace one occurrence of `needle` with `replacement`, which must be the
 /// same length — so the patch changes the bytes it names and nothing else.
 ///
@@ -115,6 +134,19 @@ fn patch_once(data: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
 /// Link-order invariance (§11.6): the relinked fixture is the same eight
 /// routines in a different order, so the sorted multiset — and therefore the
 /// fingerprint and every lane — is identical.
+///
+/// **The fixture reaches the shape this property is actually about**, which it
+/// did not until PR 8's review: `tail_call` carries a conditional branch to
+/// `sum_loop`, and the two swap places between the linked and relinked orders.
+/// A tokenizer that gives an inter-function branch a *direction* (§5.2 scopes
+/// that rule to intra-function ones) fails here — and failed nowhere before,
+/// because the whole corpus had zero such branches while `/usr/bin/bash` has
+/// 1,039. `corpus_coverage.rs` asserts the shape is still there.
+///
+/// Note what the sketch does *not* do: under that bug, six of the eight lanes
+/// still agreed. Only the fingerprint separates the two images, which is why
+/// this property is asserted on the fingerprint and the per-function hashes
+/// rather than on lane agreement.
 #[test]
 fn link_order_does_not_move_identity() {
     let linked = analyze(CODEGEN, &common::fixture(CODEGEN));
@@ -125,6 +157,13 @@ fn link_order_does_not_move_identity() {
         "the two fixtures are different files"
     );
     assert_eq!(linked.identity.kind, FingerprintKind::Semantic);
+    // By name first: a mismatch here says *which* routine moved, which is the
+    // difference between "identity moved" and a five-minute diagnosis.
+    assert_eq!(
+        named_hashes(&linked),
+        named_hashes(&relinked),
+        "a named routine's norm_hash moved under a relink"
+    );
     assert_eq!(identity(&linked), identity(&relinked));
     assert_eq!(
         canonical_multiset(&linked),
@@ -146,6 +185,15 @@ fn link_order_does_not_move_identity() {
 
 /// Rebase invariance (§11.6): every instruction byte is the same, only
 /// addresses moved — so no token may carry an address.
+///
+/// This is also **§5.2's relocation rule, end to end**. `mixed_ops` holds a
+/// `mov eax, [abs32]` naming `.rodata`, so the rebased variant encodes a
+/// different absolute displacement — 22 bits against 33. The two hash alike
+/// only because a text relocation covers those four bytes and the rule
+/// replaces them with `rel`; delete the relocation and this test fails
+/// (measured: `mixed_ops` moves from `652a1f56…` to `663923d6…`). It is the
+/// rule's only coverage outside a unit test, since fully linked images have no
+/// text relocations at all.
 #[test]
 fn rebasing_does_not_move_identity() {
     let base = analyze(CODEGEN, &common::fixture(CODEGEN));
@@ -236,6 +284,74 @@ fn with_pe_timestamp(data: &[u8], stamp: u32) -> Vec<u8> {
     );
     patched[at..at + 4].copy_from_slice(&stamp.to_le_bytes());
     patched
+}
+
+/// The `lib!symbol` call token, end to end and under hostile bytes.
+///
+/// §5.2's import token is the **only** place input-controlled bytes enter
+/// identity, and PR 3 spent rounds on the two rules that make it safe: the
+/// injective escape (§5.2) and the length-framed blob (§5.4). Both were unit
+/// tested in isolation and neither was exercised by the corpus until
+/// `_start` gained a call through `puts`'s PLT stub — so no §11.6 property
+/// proved anything about a token stream that contains one.
+///
+/// Here the same hostile name is patched into a linked/relinked pair — `!`
+/// (the display form's separator), `\` (the escape) and a control byte (which
+/// §5.3's `'\n'` join would otherwise be at the mercy of) — and identity must
+/// still be link-order invariant, while a *different* name must still move it.
+#[test]
+fn import_tokens_are_stable_under_hostile_names() {
+    // Four bytes, so the patch keeps `.dynstr`'s layout: `!`, a backslash, a
+    // control byte, and one ordinary character.
+    const HOSTILE: &[u8] = b"!\\\x01z";
+
+    let base = analyze(CODEGEN, &common::fixture(CODEGEN));
+    assert!(
+        base.container
+            .imports
+            .iter()
+            .any(|import| import.call_count > 0),
+        "the fixture must actually call an import, or this proves nothing"
+    );
+
+    let patched = |fixture: &str| -> Features {
+        let data = patch_once(
+            &common::fixture(fixture),
+            b"puts\0",
+            &[HOSTILE, b"\0"].concat(),
+        );
+        analyze(fixture, &data)
+    };
+    let left = patched(CODEGEN);
+    let right = patched(RELINKED);
+
+    // The name really did reach the sidecar, unescaped, exactly as read.
+    let symbol = left
+        .container
+        .imports
+        .iter()
+        .map(|import| import.symbol.clone())
+        .find(|symbol| symbol.contains('!'))
+        .expect("the hostile symbol is in the import table");
+    assert_eq!(symbol.as_bytes(), HOSTILE);
+
+    // …and identity is still link-order invariant over the token that quotes
+    // it.
+    assert_eq!(identity(&left), identity(&right));
+    assert_eq!(named_hashes(&left), named_hashes(&right));
+
+    // The name is *part of* identity: changing it moves the fingerprint, both
+    // through the token and through §5.4's import blob.
+    assert_ne!(identity(&base), identity(&left));
+    let other = analyze(
+        CODEGEN,
+        &patch_once(&common::fixture(CODEGEN), b"puts\0", b"!\\\x01y\0"),
+    );
+    assert_ne!(
+        identity(&left),
+        identity(&other),
+        "two hostile names one byte apart must not collide"
+    );
 }
 
 /// ByteOnly triggering (§5.6, §11.6): the packed fixture's canonical discovery

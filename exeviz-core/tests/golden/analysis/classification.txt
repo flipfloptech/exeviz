@@ -78,101 +78,101 @@
    section  .data                off=1896     size=32       zero_run=21 data=11
    section  .bss                 off=1928     size=0        -
 
-## elf/elf64-x86_64-codegen-rebased.elf size=4544 runs=50
-   classes  header=2416 code=268 code_unclaimed=105 import_stub=11 relocation=120 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=73 pad_run=16 data=602
+## elf/elf64-x86_64-codegen-rebased.elf size=4560 runs=48
+   classes  header=2416 code=288 code_unclaimed=85 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=73 pad_run=16 data=594
    strings  count=42 bytes=486 sample=42 longest="deterministic corpus, docs/DESIGN.md 11.1"
    section                       off=0        size=0        -
-   section  .comment             off=2104     size=26       ascii_string=25 zero_run=1
-   section  .symtab              off=2136     size=264      symbol_table=264
-   section  .strtab              off=2400     size=108      symbol_table=108
-   section  .shstrtab            off=2508     size=239      symbol_table=239
+   section  .comment             off=2120     size=26       ascii_string=25 zero_run=1
+   section  .symtab              off=2152     size=264      symbol_table=264
+   section  .strtab              off=2416     size=108      symbol_table=108
+   section  .shstrtab            off=2524     size=239      symbol_table=239
    section  .interp              off=624      size=28       symbol_table=28
    section  .note.gnu.build-id   off=652      size=36       ascii_string=9 data=27
    section  .dynsym              off=688      size=96       symbol_table=96
    section  .dynstr              off=784      size=87       symbol_table=87
    section  .gnu.version         off=872      size=8        data=8
    section  .gnu.version_r       off=880      size=64       data=64
-   section  .rela.dyn            off=944      size=72       relocation=72
-   section  .rela.plt            off=1016     size=48       relocation=48
-   section  .init                off=1064     size=16       code=13 code_unclaimed=3
-   section  .plt                 off=1088     size=48       code_unclaimed=37 import_stub=11
-   section  .text                off=1136     size=320      code=242 code_unclaimed=62 pad_run=16
-   section  .fini                off=1456     size=16       code=13 code_unclaimed=3
-   section  .rodata              off=1472     size=99       ascii_string=65 utf16_string=12 data=22
-   section  .eh_frame            off=1576     size=28       data=28
-   section  .tdata               off=1608     size=8        data=8
-   section  .init_array          off=1616     size=8        data=8
-   section  .tbss                off=1616     size=0        -
-   section  .fini_array          off=1624     size=8        data=8
-   section  .dynamic             off=1632     size=384      zero_run=23 data=361
-   section  .got                 off=2016     size=16       data=16
-   section  .got.plt             off=2032     size=40       zero_run=19 data=21
-   section  .data                off=2072     size=32       zero_run=19 data=13
-   section  .bss                 off=2104     size=0        -
+   section  .rela.dyn            off=944      size=96       relocation=96
+   section  .rela.plt            off=1040     size=48       relocation=48
+   section  .init                off=1088     size=16       code=13 code_unclaimed=3
+   section  .plt                 off=1104     size=48       code_unclaimed=37 import_stub=11
+   section  .text                off=1152     size=320      code=262 code_unclaimed=42 pad_run=16
+   section  .fini                off=1472     size=16       code=13 code_unclaimed=3
+   section  .rodata              off=1488     size=99       ascii_string=65 utf16_string=12 data=22
+   section  .eh_frame            off=1592     size=28       data=28
+   section  .tdata               off=1624     size=8        data=8
+   section  .init_array          off=1632     size=8        data=8
+   section  .tbss                off=1632     size=0        -
+   section  .fini_array          off=1640     size=8        data=8
+   section  .dynamic             off=1648     size=384      zero_run=23 data=361
+   section  .got                 off=2032     size=16       data=16
+   section  .got.plt             off=2048     size=40       zero_run=19 data=21
+   section  .data                off=2088     size=32       zero_run=19 data=13
+   section  .bss                 off=2120     size=0        -
 
-## elf/elf64-x86_64-codegen-relinked.elf size=4544 runs=50
-   classes  header=2416 code=268 code_unclaimed=105 import_stub=11 relocation=120 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=598
+## elf/elf64-x86_64-codegen-relinked.elf size=4560 runs=48
+   classes  header=2416 code=288 code_unclaimed=85 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=590
    strings  count=42 bytes=486 sample=42 longest="deterministic corpus, docs/DESIGN.md 11.1"
    section                       off=0        size=0        -
-   section  .comment             off=2104     size=26       ascii_string=25 zero_run=1
-   section  .symtab              off=2136     size=264      symbol_table=264
-   section  .strtab              off=2400     size=108      symbol_table=108
-   section  .shstrtab            off=2508     size=239      symbol_table=239
+   section  .comment             off=2120     size=26       ascii_string=25 zero_run=1
+   section  .symtab              off=2152     size=264      symbol_table=264
+   section  .strtab              off=2416     size=108      symbol_table=108
+   section  .shstrtab            off=2524     size=239      symbol_table=239
    section  .interp              off=624      size=28       symbol_table=28
    section  .note.gnu.build-id   off=652      size=36       ascii_string=9 data=27
    section  .dynsym              off=688      size=96       symbol_table=96
    section  .dynstr              off=784      size=87       symbol_table=87
    section  .gnu.version         off=872      size=8        data=8
    section  .gnu.version_r       off=880      size=64       data=64
-   section  .rela.dyn            off=944      size=72       relocation=72
-   section  .rela.plt            off=1016     size=48       relocation=48
-   section  .init                off=1064     size=16       code=13 code_unclaimed=3
-   section  .plt                 off=1088     size=48       code_unclaimed=37 import_stub=11
-   section  .text                off=1136     size=320      code=242 code_unclaimed=62 pad_run=16
-   section  .fini                off=1456     size=16       code=13 code_unclaimed=3
-   section  .rodata              off=1472     size=99       ascii_string=65 utf16_string=12 data=22
-   section  .eh_frame            off=1576     size=28       data=28
-   section  .tdata               off=1608     size=8        data=8
-   section  .init_array          off=1616     size=8        data=8
-   section  .tbss                off=1616     size=0        -
-   section  .fini_array          off=1624     size=8        data=8
-   section  .dynamic             off=1632     size=384      zero_run=23 data=361
-   section  .got                 off=2016     size=16       data=16
-   section  .got.plt             off=2032     size=40       zero_run=21 data=19
-   section  .data                off=2072     size=32       zero_run=21 data=11
-   section  .bss                 off=2104     size=0        -
+   section  .rela.dyn            off=944      size=96       relocation=96
+   section  .rela.plt            off=1040     size=48       relocation=48
+   section  .init                off=1088     size=16       code=13 code_unclaimed=3
+   section  .plt                 off=1104     size=48       code_unclaimed=37 import_stub=11
+   section  .text                off=1152     size=320      code=262 code_unclaimed=42 pad_run=16
+   section  .fini                off=1472     size=16       code=13 code_unclaimed=3
+   section  .rodata              off=1488     size=99       ascii_string=65 utf16_string=12 data=22
+   section  .eh_frame            off=1592     size=28       data=28
+   section  .tdata               off=1624     size=8        data=8
+   section  .init_array          off=1632     size=8        data=8
+   section  .tbss                off=1632     size=0        -
+   section  .fini_array          off=1640     size=8        data=8
+   section  .dynamic             off=1648     size=384      zero_run=23 data=361
+   section  .got                 off=2032     size=16       data=16
+   section  .got.plt             off=2048     size=40       zero_run=21 data=19
+   section  .data                off=2088     size=32       zero_run=21 data=11
+   section  .bss                 off=2120     size=0        -
 
-## elf/elf64-x86_64-codegen.elf size=4544 runs=50
-   classes  header=2416 code=268 code_unclaimed=105 import_stub=11 relocation=120 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=598
+## elf/elf64-x86_64-codegen.elf size=4560 runs=48
+   classes  header=2416 code=288 code_unclaimed=85 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=590
    strings  count=42 bytes=486 sample=42 longest="deterministic corpus, docs/DESIGN.md 11.1"
    section                       off=0        size=0        -
-   section  .comment             off=2104     size=26       ascii_string=25 zero_run=1
-   section  .symtab              off=2136     size=264      symbol_table=264
-   section  .strtab              off=2400     size=108      symbol_table=108
-   section  .shstrtab            off=2508     size=239      symbol_table=239
+   section  .comment             off=2120     size=26       ascii_string=25 zero_run=1
+   section  .symtab              off=2152     size=264      symbol_table=264
+   section  .strtab              off=2416     size=108      symbol_table=108
+   section  .shstrtab            off=2524     size=239      symbol_table=239
    section  .interp              off=624      size=28       symbol_table=28
    section  .note.gnu.build-id   off=652      size=36       ascii_string=9 data=27
    section  .dynsym              off=688      size=96       symbol_table=96
    section  .dynstr              off=784      size=87       symbol_table=87
    section  .gnu.version         off=872      size=8        data=8
    section  .gnu.version_r       off=880      size=64       data=64
-   section  .rela.dyn            off=944      size=72       relocation=72
-   section  .rela.plt            off=1016     size=48       relocation=48
-   section  .init                off=1064     size=16       code=13 code_unclaimed=3
-   section  .plt                 off=1088     size=48       code_unclaimed=37 import_stub=11
-   section  .text                off=1136     size=320      code=242 code_unclaimed=62 pad_run=16
-   section  .fini                off=1456     size=16       code=13 code_unclaimed=3
-   section  .rodata              off=1472     size=99       ascii_string=65 utf16_string=12 data=22
-   section  .eh_frame            off=1576     size=28       data=28
-   section  .tdata               off=1608     size=8        data=8
-   section  .init_array          off=1616     size=8        data=8
-   section  .tbss                off=1616     size=0        -
-   section  .fini_array          off=1624     size=8        data=8
-   section  .dynamic             off=1632     size=384      zero_run=23 data=361
-   section  .got                 off=2016     size=16       data=16
-   section  .got.plt             off=2032     size=40       zero_run=21 data=19
-   section  .data                off=2072     size=32       zero_run=21 data=11
-   section  .bss                 off=2104     size=0        -
+   section  .rela.dyn            off=944      size=96       relocation=96
+   section  .rela.plt            off=1040     size=48       relocation=48
+   section  .init                off=1088     size=16       code=13 code_unclaimed=3
+   section  .plt                 off=1104     size=48       code_unclaimed=37 import_stub=11
+   section  .text                off=1152     size=320      code=262 code_unclaimed=42 pad_run=16
+   section  .fini                off=1472     size=16       code=13 code_unclaimed=3
+   section  .rodata              off=1488     size=99       ascii_string=65 utf16_string=12 data=22
+   section  .eh_frame            off=1592     size=28       data=28
+   section  .tdata               off=1624     size=8        data=8
+   section  .init_array          off=1632     size=8        data=8
+   section  .tbss                off=1632     size=0        -
+   section  .fini_array          off=1640     size=8        data=8
+   section  .dynamic             off=1648     size=384      zero_run=23 data=361
+   section  .got                 off=2032     size=16       data=16
+   section  .got.plt             off=2048     size=40       zero_run=21 data=19
+   section  .data                off=2088     size=32       zero_run=21 data=11
+   section  .bss                 off=2120     size=0        -
 
 ## elf/elf64-x86_64-dyn.elf size=4200 runs=40
    classes  header=2416 code=61 code_unclaimed=69 import_stub=22 relocation=120 symbol_table=748 ascii_string=99 zero_run=79 data=586

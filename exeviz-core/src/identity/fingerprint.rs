@@ -21,6 +21,8 @@
 use crate::features::limits::{DIGRAM_CELLS, NORM_HASH_HEX_LEN, SKETCH_LANES};
 use crate::features::{splitmix64, ByteFeatures, Container, NORMALIZATION_VERSION};
 
+use super::Budget;
+
 /// Bytes of a per-function `norm_hash` (§5.3): the first 16 of a BLAKE3 digest.
 pub(super) const NORM_HASH_BYTES: usize = NORM_HASH_HEX_LEN / 2;
 
@@ -85,7 +87,19 @@ impl NormHasher {
 ///
 /// `members` must already be sorted ascending; the caller sorts it once and
 /// reuses the order for [`semantic_sketch`], which does not care.
-pub(super) fn semantic_fingerprint(members: &[NormHash], container: &Container) -> blake3::Hash {
+///
+/// `budget` pays for [`Container::canonical_import_blob`], which is the one
+/// piece of work in this stage that happens inside somebody else's function:
+/// it caps, sorts, deduplicates and re-allocates up to `MAX_IMPORTS` pairs.
+/// It is bounded — the parser admits at most 262,144 import records and
+/// `MAX_IDENTITY_STEPS` already budgets for that many — but "bounded by
+/// somebody else's budget" is the sentence this module's own rule refuses, so
+/// the call is charged like every loop here.
+pub(super) fn semantic_fingerprint(
+    members: &[NormHash],
+    container: &Container,
+    budget: &mut Budget,
+) -> blake3::Hash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(FINGERPRINT_CONTEXT);
     hasher.update(&NORMALIZATION_VERSION.to_le_bytes());
@@ -95,6 +109,7 @@ pub(super) fn semantic_fingerprint(members: &[NormHash], container: &Container) 
     }
     // Length-framed per half, produced by the schema so the encoding exists
     // once (§5.4).
+    budget.steps(container.imports.len() as u64);
     hasher.update(&container.canonical_import_blob());
     hasher.finalize()
 }

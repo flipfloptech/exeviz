@@ -38,6 +38,21 @@ loop, two nested loops, a four-entry jump table in the shape §4.4.2 matches,
 tail call, an indirect call, and at least one instruction in **all sixteen**
 opcode lanes.
 
+PR 8's review found the same kind of hole one layer up, in §5.2's token rules,
+and the same three fixtures close it. Each of these shapes is the corpus's
+**only** evidence for a rule that `NORMALIZATION_VERSION` 1 freezes, and each
+was reached zero times before:
+
+| shape | where | the rule it covers |
+|---|---|---|
+| a conditional branch **leaving** its function (`jne sum_loop`) | `tail_call` | §5.2 scopes the branch-*direction* rule to intra-function branches. Giving this branch a direction encodes where the linker put `sum_loop`, and `codegen`/`codegen-relinked` swap the two routines — so the §11.6 link-order property fails without the rule and passes with it. Real binaries are full of the shape (`bash`: 1,039); the corpus had none, which is exactly how the bug shipped to review. |
+| a direct **call to an import's PLT stub** (`call puts@plt`) | `_start` | §5.2's `call>lib!symbol`, the one token that quotes input bytes. Every §11.6 property used to run over a stream that never emitted one. |
+| a **text relocation over an instruction displacement** (`mov eax, [abs32]` + `R_X86_64_32`) | `mixed_ops` | §5.2's "displacement values that overlap any relocation → `rel`". The `-Wl,-z,notext` shape, and load-bearing: `codegen-rebased` names a different absolute address, so without the rule its token moves and rebase invariance fails. |
+
+`exeviz-core/tests/corpus_coverage.rs` asserts all three are still reachable,
+from the analysis output and from an independent decode — never from the
+tokenizer, so the guard cannot agree with a wrong tokenizer.
+
 ## Well-formed
 
 | File | Shape |
@@ -45,8 +60,8 @@ opcode lanes.
 | `elf/elf64-x86_64-dyn.elf` | ELF64 LSB executable: interpreter, 10 program headers (incl. `PT_TLS`, `PT_GNU_RELRO`, `PT_GNU_STACK`), versioned imports from two libraries, exports, `.rela.dyn` + `.rela.plt`, `.symtab` and `.dynsym` |
 | `elf/elf64-x86_64-so.elf` | ELF64 shared object: `DT_SONAME`, three exports, and a `SHT_RELR` section (the packed relative relocations modern glibc systems ship) |
 | `elf/elf64-x86_64-static-stripped.elf` | ELF64 static executable with no dynamic tables and no symbol tables — the `NoSymbols` path |
-| `elf/elf64-x86_64-codegen.elf` | ELF64 dynamic executable whose `.text` is seven real x86-64 routines: branches, loops, a 4-entry jump table, `syscall`, `hlt` + padding, `int3`, a tail call, an indirect call, all 16 opcode lanes |
-| `elf/elf64-x86_64-codegen-relinked.elf` | the same seven routines in a different order — §11.1's "relinked (shuffled object order)" variant, and what §11.6's link-order invariance property needs |
+| `elf/elf64-x86_64-codegen.elf` | ELF64 dynamic executable whose `.text` is eight real x86-64 routines: branches, loops, a 4-entry jump table, `syscall`, `hlt` + padding, `int3`, a tail call, an indirect call, a call through a PLT stub to an import, a conditional branch out of its function, a relocated absolute displacement, all 16 opcode lanes |
+| `elf/elf64-x86_64-codegen-relinked.elf` | the same eight routines in a different order — §11.1's "relinked (shuffled object order)" variant, and what §11.6's link-order invariance property needs |
 | `elf/elf64-x86_64-codegen-rebased.elf` | the same image at image base `0x140000000` — §11.1's "rebased" variant; every instruction byte is identical, only addresses move |
 | `elf/elf32-i386-dyn.elf` | ELF32 LSB executable using `SHT_REL` (no addends), the 32-bit symbol and relocation layouts |
 | `elf/elf64-aarch64-dyn.elf` | ELF64 AArch64 — Tier 2 is unsupported for this ISA (§9.2), container parsing is not |

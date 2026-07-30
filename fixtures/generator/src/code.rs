@@ -50,6 +50,11 @@ pub struct Addrs {
     pub text_va: u64,
     /// Virtual address of the 4-entry jump table (in `.rodata`).
     pub table_va: u64,
+    /// Virtual address of the **first import's PLT stub** (`.plt + 16`), which
+    /// `_start` calls. §5.2's `lib!symbol` call token is the only place
+    /// attacker-controlled bytes enter identity, and before this the whole
+    /// corpus reached it zero times.
+    pub plt_va: u64,
 }
 
 /// One routine of the code-bearing `.text`.
@@ -128,6 +133,11 @@ pub struct Blob {
     /// Offsets of the jump table's four case labels, in index order — the
     /// values the `.rodata` table holds, relative to the table's own address.
     pub cases: Vec<u64>,
+    /// Offset of the **absolute `disp32` field** in [`Routine::Mixed`], which
+    /// the ELF builder puts a text relocation over (§5.2's `rel` rule).
+    ///
+    /// `None` only if the routine that emits it is absent from `order`.
+    pub abs_disp: Option<u64>,
 }
 
 impl Blob {
@@ -162,12 +172,14 @@ pub fn text_blob(order: &[Routine], addrs: Option<Addrs>) -> Blob {
         routines.push((routine.symbol(), start, asm.here() - start));
     }
     let cases = asm.cases.clone();
+    let abs_disp = asm.abs_disp;
     let bytes = asm.finish();
     assert_eq!(cases.len(), TABLE_ENTRIES, "the dispatch table lost a case");
     Blob {
         bytes,
         routines,
         cases,
+        abs_disp,
     }
 }
 
@@ -194,6 +206,7 @@ fn emit(asm: &mut Asm, routine: Routine) {
 ///   mov  edi, eax
 ///   mov  eax, 2
 ///   call dispatch
+///   call puts@plt         ; §5.2's `call>lib!symbol`, through a verified thunk
 ///   test eax, eax
 ///   jne  .ok
 ///   int3                  ; a trap on a live path, not padding
@@ -211,6 +224,11 @@ fn emit_start(asm: &mut Asm) {
     asm.db(&[0x89, 0xc7]); // mov edi, eax
     asm.db(&[0xb8, 0x02, 0x00, 0x00, 0x00]); // mov eax, 2
     asm.call32("dispatch");
+    // A direct call to `puts`'s PLT stub. §4.4.2 seed 4 verifies the stub
+    // against `ParsedImport::slot_va`, so §5.2 resolves this to
+    // `call>libc.so.6!puts` — the token that carries input bytes into
+    // identity, and the one no fixture reached until now.
+    asm.call_plt();
     asm.db(&[0x85, 0xc0]); // test eax, eax
     asm.jcc8(0x75, "start.ok"); // jne .ok
     asm.db(&[0xcc]); // int3
@@ -367,6 +385,8 @@ fn emit_syscall_exit(asm: &mut Asm) {
 /// ```text
 /// tail_call:
 ///   endbr64
+///   test esi, esi
+///   jne  sum_loop              ; a *conditional* branch out of the function
 ///   test edi, edi
 ///   je   .indirect
 ///   jmp  sum_loop              ; a tail call: `jmp` to another function
@@ -374,8 +394,20 @@ fn emit_syscall_exit(asm: &mut Asm) {
 ///   call qword ptr [rip + 0]   ; an indirect call through a slot
 ///   ret
 /// ```
+///
+/// **The `jne sum_loop` is the shape that hid a bug.** §5.2 reduces
+/// *intra*-function branches to a direction and inter-function ones to
+/// `>fn`/`>ext`; a tokenizer that applies the direction rule to this branch
+/// encodes where the linker put `sum_loop` relative to `tail_call`. The whole
+/// corpus contained zero conditional branches leaving their function, so the
+/// §11.6 link-order property could not see it — while `/usr/bin/bash` has
+/// 1,039 of them. This one flips direction between [`LINKED`] (backward:
+/// `sum_loop` is at index 1, `tail_call` at 5) and [`RELINKED`] (forward: 6
+/// and 3), so the link-order test fails without the fix and passes with it.
 fn emit_tail_call(asm: &mut Asm) {
     asm.db(&[0xf3, 0x0f, 0x1e, 0xfa]); // endbr64
+    asm.db(&[0x85, 0xf6]); // test esi, esi
+    asm.jcc32(0x85, "sum_loop"); // jne sum_loop — out of this function
     asm.db(&[0x85, 0xff]); // test edi, edi
     asm.jcc8(0x74, "tail.indirect"); // je .indirect
     asm.jmp32("sum_loop"); // jmp sum_loop
@@ -451,6 +483,9 @@ fn emit_if_else(asm: &mut Asm) {
 ///   cpuid                  ; System
 ///   emms                   ; Other — the sixteenth lane, and the only one
 ///                          ;         no ordinary instruction reaches
+///   mov  eax, [abs32]      ; an absolute displacement a text relocation
+///                          ;   patches — §5.2's `rel` rule, which no other
+///                          ;   fixture reaches
 ///   nop dword ptr [rax]    ; Nop (multi-byte)
 ///   push rbx ; push rsi ; push rdi ; pop rdi ; pop rsi ; pop rbx
 ///                          ; Stack — and six *printable* bytes, `SVW_^[`,
@@ -475,6 +510,7 @@ fn emit_mixed(asm: &mut Asm) {
     asm.db(&[0x66, 0x0f, 0x38, 0xdc, 0xc1]); // aesenc xmm0, xmm1
     asm.db(&[0x0f, 0xa2]); // cpuid
     asm.db(&[0x0f, 0x77]); // emms — §14.2 lane 15, `Other`
+    asm.mov_abs32(); // mov eax, [rodata] — relocated, see `Asm::mov_abs32`
     asm.db(&[0x0f, 0x1f, 0x00]); // nop dword ptr [rax]
                                  // `SVW_^[` — six printable bytes that are also six instructions.
     asm.db(&[0x53, 0x56, 0x57, 0x5f, 0x5e, 0x5b]);
@@ -509,6 +545,8 @@ struct Asm {
     patches: Vec<Patch>,
     /// Offsets of the jump table's case labels, in table order.
     cases: Vec<u64>,
+    /// Offset of the absolute `disp32` field, once one has been emitted.
+    abs_disp: Option<u64>,
     addrs: Option<Addrs>,
 }
 
@@ -519,6 +557,7 @@ impl Asm {
             labels: Vec::new(),
             patches: Vec::new(),
             cases: Vec::new(),
+            abs_disp: None,
             addrs,
         }
     }
@@ -555,6 +594,56 @@ impl Asm {
     fn call32(&mut self, target: &'static str) {
         self.db(&[0xe8]);
         self.rel32(target);
+    }
+
+    /// `jcc rel32` to a routine's symbol — a conditional branch **out of** the
+    /// emitting routine.
+    ///
+    /// `rel32` rather than [`Asm::jcc8`] because the target is another
+    /// routine, which is hundreds of bytes away; the width is also what keeps
+    /// the sizing and content passes the same length.
+    fn jcc32(&mut self, condition: u8, target: &'static str) {
+        self.db(&[0x0f, condition]);
+        self.rel32(target);
+    }
+
+    /// `call rel32` to the first import's PLT stub.
+    ///
+    /// Resolved against an absolute address rather than a label — the stub is
+    /// outside `.text` — exactly like [`Asm::lea_rip_table`], and against zero
+    /// during the sizing pass.
+    fn call_plt(&mut self) {
+        self.db(&[0xe8]);
+        let at = self.bytes.len();
+        let disp = match self.addrs {
+            Some(addrs) => {
+                let next = addrs.text_va + at as u64 + 4;
+                (addrs.plt_va as i64 - next as i64) as i32
+            }
+            None => 0,
+        };
+        self.db(&disp.to_le_bytes());
+    }
+
+    /// `mov eax, dword ptr [disp32]` — an **absolute** displacement naming
+    /// `.rodata`, whose four encoded bytes the ELF builder covers with a text
+    /// relocation.
+    ///
+    /// This is the corpus's only reach into §5.2's relocation rule
+    /// ("displacement values that overlap any relocation → `rel`"), and the
+    /// pairing is what makes it a real test: the *rebased* fixture holds the
+    /// same instruction with a different absolute address, so without the rule
+    /// the token would move from `d17_32` to `d33_64` and rebase invariance
+    /// (§11.6) would fail. With it, both read `mem(-,-,rel)`.
+    ///
+    /// The offset recorded here is the displacement field's, not the
+    /// instruction's: `8b 04 25 <disp32>` puts it three bytes in.
+    fn mov_abs32(&mut self) {
+        self.db(&[0x8b, 0x04, 0x25]); // mov eax, dword ptr [disp32]
+        assert!(self.abs_disp.is_none(), "one relocated displacement, once");
+        self.abs_disp = Some(self.bytes.len() as u64);
+        let address = self.addrs.map_or(0, |addrs| addrs.table_va as u32);
+        self.db(&address.to_le_bytes());
     }
 
     /// `jmp rel8` to a label inside the current routine.
@@ -665,6 +754,7 @@ mod tests {
         Addrs {
             text_va: 0x40_1000,
             table_va: 0x40_3000,
+            plt_va: 0x40_0450,
         }
     }
 

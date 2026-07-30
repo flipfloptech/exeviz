@@ -369,6 +369,59 @@ fn control_flow_tokens_resolve_their_targets() {
     );
 }
 
+/// **A conditional branch that leaves the function carries no direction.**
+///
+/// §5.2 scopes the direction rule to intra-function branches; applying it to a
+/// `jcc` whose target is another function encodes `sign(target − va)`, which
+/// is where the linker happened to put that function. The regression is
+/// asserted the only way that means anything: the *same* branch, to the same
+/// callee, with the callee placed above and below the emitting function, must
+/// produce the same token.
+#[test]
+fn a_conditional_branch_out_of_the_function_keeps_no_direction() {
+    // `jne` to a canonical function, then `ret`. `OTHER_FUNCTION_VA` is above
+    // `.text`; `BELOW_VA` is below it. Neither is inside `ranges`.
+    let token_for = |target: u64| {
+        let mut asm = Asm::new();
+        asm.jne(target).raw(&[0xc3]);
+        let mut fixture = Fixture::new(&asm.bytes);
+        // Make the target a canonical entry wherever it is.
+        fixture.discovered.functions[1] = function(target, 0x10, true);
+        fixture.tokens()
+    };
+    const BELOW_VA: u64 = 0x400;
+
+    assert_eq!(token_for(OTHER_FUNCTION_VA), ["jne>fn", "ret"]);
+    assert_eq!(
+        token_for(BELOW_VA),
+        ["jne>fn", "ret"],
+        "the direction of an inter-function branch is the linker's, not the program's"
+    );
+
+    // A target no canonical function owns is external, and equally
+    // direction-free.
+    let external = |target: u64| {
+        let mut asm = Asm::new();
+        asm.jne(target).raw(&[0xc3]);
+        Fixture::new(&asm.bytes).tokens()
+    };
+    assert_eq!(external(UNKNOWN_VA), ["jne>ext", "ret"]);
+    assert_eq!(external(BELOW_VA), ["jne>ext", "ret"]);
+
+    // The condition code survives — it is semantics, not layout — so two
+    // branches that differ only in their condition are two tokens.
+    let mut asm = Asm::new();
+    asm.relative(&[0x0f, 0x84], OTHER_FUNCTION_VA).raw(&[0xc3]); // je
+    assert_eq!(Fixture::new(&asm.bytes).tokens(), ["je>fn", "ret"]);
+
+    // …and an *intra*-function conditional still keeps its direction (§5.2),
+    // which is what makes the two rules distinguishable at all.
+    let mut asm = Asm::new();
+    let start = asm.va();
+    asm.raw(&[0x90]).jne(start).raw(&[0xc3]);
+    assert_eq!(Fixture::new(&asm.bytes).tokens(), ["nop", "jne<", "ret"]);
+}
+
 /// The `lib!symbol` token is the **canonical** name — §3.3-capped and escaped
 /// — because that is the string the finished sidecar carries (§5.2).
 #[test]
@@ -388,6 +441,54 @@ fn import_tokens_are_canonical_and_escaped() {
     assert!(token.starts_with("call>libc.so.6!zzz"), "{token}");
     assert!(token.contains("..."), "the §3.3 cap applies: {token}");
     assert!(token.len() < 300, "capped: {token}");
+}
+
+/// **The mnemonic spelling is `iced-x86`'s, and it is a frozen token rule.**
+///
+/// §5.2 says "lowercase iced-x86 mnemonic", so the decoder's generated name
+/// table is part of `NORMALIZATION_VERSION` 1 — a dependency upgrade that
+/// renames one entry moves fingerprints with no constant in this tree moving.
+/// The lockfile pins the version and this pins what the version says, so the
+/// upgrade is loud. Twenty-four opcodes across the shapes tokens are built
+/// from: plain, prefixed, SSE/AVX, x87, system, and the one whose iced name is
+/// not its objdump name.
+#[test]
+fn mnemonic_spelling_is_pinned() {
+    let blob: &[(&[u8], &str)] = &[
+        (&[0x48, 0x89, 0xd8], "mov gpr64,gpr64"),
+        (&[0x48, 0x01, 0xd8], "add gpr64,gpr64"),
+        (&[0x48, 0x29, 0xd8], "sub gpr64,gpr64"),
+        (&[0x48, 0x39, 0xd8], "cmp gpr64,gpr64"),
+        (&[0x48, 0x85, 0xd8], "test gpr64,gpr64"),
+        (&[0x48, 0x31, 0xd8], "xor gpr64,gpr64"),
+        (&[0x48, 0x0f, 0xaf, 0xc3], "imul gpr64,gpr64"),
+        (&[0x48, 0xf7, 0xf3], "div gpr64"),
+        (&[0x48, 0xc1, 0xe0, 0x03], "shl gpr64,i3"),
+        (&[0x48, 0x8d, 0x04, 0x1b], "lea gpr64,mem(gpr64,gpr64,-)"),
+        (&[0x0f, 0xb6, 0xc3], "movzx gpr32,gpr8"),
+        (&[0x48, 0x63, 0xc3], "movsxd gpr64,gpr32"),
+        (&[0x55], "push gpr64"),
+        (&[0x5d], "pop gpr64"),
+        (&[0xc3], "ret"),
+        (&[0xc9], "leave"),
+        (&[0x90], "nop"),
+        (&[0xcc], "int3"),
+        (&[0xf4], "hlt"),
+        (&[0x0f, 0x05], "syscall"),
+        (&[0x0f, 0xa2], "cpuid"),
+        (&[0xf3, 0x0f, 0x1e, 0xfa], "endbr64"),
+        (&[0x66, 0x0f, 0xfe, 0xc1], "paddd xmm,xmm"),
+        (&[0xc5, 0xf4, 0x58, 0xc2], "vaddps ymm,ymm,ymm"),
+        (&[0x66, 0x0f, 0x38, 0xdc, 0xc1], "aesenc xmm,xmm"),
+        // `emms` is the §14.2 `Other` lane, and objdump agrees on the name.
+        (&[0x0f, 0x77], "emms"),
+        // iced calls the 32-bit form `movsxd`; a rename here would be silent.
+        (&[0xf2, 0x0f, 0x59, 0xe5], "mulsd xmm,xmm"),
+    ];
+    for (bytes, expected) in blob {
+        let tokens = Fixture::new(bytes).tokens();
+        assert_eq!(tokens, [*expected], "{bytes:02x?}");
+    }
 }
 
 /// §5.5's lane salts, pinned. They are derived from a context string, so this
@@ -429,14 +530,15 @@ fn the_fingerprint_reads_the_multiset_and_the_imports() {
     let container = Container::empty();
     let a = [1u8; 16];
     let b = [2u8; 16];
-    let base = fingerprint::semantic_fingerprint(&[a, b], &container);
+    let mut budget = Budget::default();
+    let mut hash = |members: &[NormHash], container: &Container| {
+        fingerprint::semantic_fingerprint(members, container, &mut budget)
+    };
+    let base = hash(&[a, b], &container);
     // Duplicates are kept: two functions with identical bodies are two
     // functions, and a set would erase the difference.
-    assert_ne!(
-        base,
-        fingerprint::semantic_fingerprint(&[a, a, b], &container)
-    );
-    assert_ne!(base, fingerprint::semantic_fingerprint(&[a], &container));
+    assert_ne!(base, hash(&[a, a, b], &container));
+    assert_ne!(base, hash(&[a], &container));
 
     // The import half moves it, through the length-framed blob.
     let mut with_import = Container::empty();
@@ -446,10 +548,7 @@ fn the_fingerprint_reads_the_multiset_and_the_imports() {
         symbol: "puts".to_owned(),
         call_count: 0,
     });
-    assert_ne!(
-        base,
-        fingerprint::semantic_fingerprint(&[a, b], &with_import)
-    );
+    assert_ne!(base, hash(&[a, b], &with_import));
 }
 
 /// §5.6's triggers, each on the shape that fires it.

@@ -6,7 +6,9 @@ validated on a real corpus, against stated acceptance criteria:
 
   1. same-program pairs with a **function-set delta ≤ 5%** agree on **≥ 6 of 8
      lanes** in **≥ 90%** of cases;
-  2. **unrelated** pairs agree on ≥ 6 of 8 lanes in **≤ 1%** of cases;
+  2. **unrelated** pairs agree on ≥ 6 of 8 lanes in **≤ 1%** of cases —
+     judged on the **host binaries alone**, since pairs of generated programs
+     are unrelated in an easy way and dilute the rate by roughly half;
   3. ByteOnly low-diversity inputs are reviewed against the same two numbers.
 
 This script is that study, made repeatable. It is **not** a CI test: it needs a
@@ -31,9 +33,13 @@ What it builds and measures
   to a hot function can move more than one `norm_hash`.
 * **Unrelated pairs.** Every distinct pair of *different* programs in the
   generated corpus, plus every distinct pair of the sampled system binaries.
-* **ByteOnly low-diversity inputs.** Mostly-zero, sparse, repeated-pattern and
-  two independent high-entropy files, which §5.6 names as the case where lanes
-  might collide for a bad reason.
+* **ByteOnly low-diversity inputs**, in **two container populations**.
+  Mostly-zero, sparse, repeated-pattern, plain-text and two independent
+  high-entropy payloads — the case §5.6 names as one where lanes might collide
+  for a bad reason — each wrapped both in one shared minimal ELF header and in
+  a per-file varied one. A degenerate payload contributes a single distinct
+  trigram point, so a study with one shared wrapper measures its own harness;
+  the difference between the two rows is the actual finding.
 * **Stripped proximity.** §11.7's two numbers (≥ 75% of the stripped canonical
   multiset shared, ≥ 6/8 lanes) on `strip`ped copies of real binaries, reported
   for PR 13, which owns that threshold.
@@ -215,35 +221,54 @@ def build_corpus(root: Path, programs: int, functions: int, seed: int,
     return [record for record in built if "base" in record["paths"]]
 
 
-def minimal_elf(payload: bytes) -> bytes:
+def minimal_elf(payload: bytes, variant: int = 0) -> bytes:
     """The smallest valid ELF64 that carries `payload` and no executable bytes.
 
     §9.1 refuses a file it cannot identify as ELF or PE, and `--raw-salvage`
     (the documented opt-in) is PR 17's. So a degenerate *payload* is wrapped in
-    a container here: one `PT_LOAD` with no `PF_X`, no section table. Every
-    §5.6 input — file size, digram grid, entropy curve, trigram cloud — is
-    dominated by the payload, and the absence of executable bytes is exactly
-    §5.6's third trigger, so identity is ByteOnly for the reason under study.
+    a container here: one `PT_LOAD` with no `PF_X`, no section table. The
+    absence of executable bytes is exactly §5.6's third trigger, so identity is
+    ByteOnly for the reason under study.
+
+    **`variant` is the correction PR 8's review demanded, and it changes the
+    answer.** A 256 KiB zero-filled payload contributes *one* distinct trigram
+    point; the wrapper contributes ~18. With one shared wrapper across every
+    input, two degenerate files overlap in ~18 of ~20 points and MinHash duly
+    reports Jaccard ≈ 0.8 — a measurement of the harness, not of the payloads.
+    Real files differ in their headers, so `variant` perturbs the fields a
+    linker genuinely varies (`EI_OSABI`, `EI_ABIVERSION`, the `EI_PAD` bytes a
+    toolchain leaves its mark in, `e_entry`, `e_flags`, `p_vaddr`) while
+    changing nothing else about the shape. Both populations are measured, and
+    the difference between them *is* the finding.
     """
     header = bytearray(64)
     header[0:4] = b"\x7fELF"
     header[4] = 2      # ELFCLASS64
     header[5] = 1      # ELFDATA2LSB
     header[6] = 1      # EV_CURRENT
+    if variant:
+        header[7] = variant & 0xff              # EI_OSABI
+        header[8] = (variant >> 8) & 0xff       # EI_ABIVERSION
+        header[9:16] = bytes(
+            (variant * (index + 3)) & 0xff for index in range(7)
+        )                                       # EI_PAD
     header[16:18] = (2).to_bytes(2, "little")    # ET_EXEC
     header[18:20] = (62).to_bytes(2, "little")   # EM_X86_64
     header[20:24] = (1).to_bytes(4, "little")    # e_version
+    header[24:32] = (0x400000 + variant * 0x1000).to_bytes(8, "little")  # e_entry
     header[32:40] = (64).to_bytes(8, "little")   # e_phoff
+    header[48:52] = (variant * 0x0101).to_bytes(4, "little")  # e_flags
     header[52:54] = (64).to_bytes(2, "little")   # e_ehsize
     header[54:56] = (56).to_bytes(2, "little")   # e_phentsize
     header[56:58] = (1).to_bytes(2, "little")    # e_phnum
     header[58:60] = (64).to_bytes(2, "little")   # e_shentsize
+    base = 0x400000 + variant * 0x21000
     phdr = b"".join([
         (1).to_bytes(4, "little"),        # PT_LOAD
         (4).to_bytes(4, "little"),        # PF_R — deliberately not PF_X
         (120).to_bytes(8, "little"),      # p_offset — straight after the phdr
-        (0x400000).to_bytes(8, "little"), # p_vaddr
-        (0x400000).to_bytes(8, "little"), # p_paddr
+        base.to_bytes(8, "little"),       # p_vaddr
+        base.to_bytes(8, "little"),       # p_paddr
         len(payload).to_bytes(8, "little"),
         len(payload).to_bytes(8, "little"),
         (1).to_bytes(8, "little"),        # p_align
@@ -254,33 +279,52 @@ def minimal_elf(payload: bytes) -> bytes:
     return bytes(header) + phdr + payload
 
 
-def low_diversity_inputs(root: Path) -> dict[str, Path]:
-    """§5.6's degenerate cases: inputs whose trigram cloud is nearly empty.
-
-    "Two mostly-zero files can share lanes and thus a coarse look" is the
-    concern §5.6 records and defers to this study, so the corpus contains two
-    of each shape — two zero-filled, two nearly-zero, two single-byte patterns
-    — plus two independent high-entropy files as the control that *should* not
-    collide.
-    """
-    root.mkdir(parents=True, exist_ok=True)
+def low_diversity_payloads() -> dict[str, bytes]:
+    """§5.6's degenerate cases, as payloads: two zero-filled, two nearly-zero,
+    two single-byte sleds, one plain ASCII text, and two independent
+    high-entropy blobs as the control that *should* not collide."""
     rng = random.Random(0xC0FFEE)
-    files = {
+    line = b"exeviz deterministic corpus line\n"
+    return {
         "zeros-a": bytes(256 * 1024),
         "zeros-b": bytes(256 * 1024 + 4096),
         "sparse-a": bytes(256 * 1024 - 8) + b"exeviz\x00\x00",
         "sparse-b": b"exeviz\x00\x00" + bytes(256 * 1024 - 8),
         "pattern-90": b"\x90" * (256 * 1024),
         "pattern-cc": b"\xcc" * (256 * 1024),
+        # Plain text: still low diversity by any normal standard, but with a
+        # real vocabulary (~60 distinct trigrams) rather than one.
+        "text": (line * (256 * 1024 // len(line) + 1))[: 256 * 1024],
         "random-a": bytes(rng.randrange(256) for _ in range(256 * 1024)),
         "random-b": bytes(rng.randrange(256) for _ in range(256 * 1024)),
     }
-    out = {}
-    for name, payload in files.items():
-        path = root / f"{name}.elf"
+
+
+def low_diversity_inputs(root: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+    """The degenerate payloads in **two** container populations.
+
+    `shared` wraps every payload in a byte-identical 120-byte ELF header, as
+    the first version of this study did; `distinct` gives each its own header
+    variation. The pair is the measurement: everything the shared population
+    reports about "unrelated low-diversity inputs colliding" has to be checked
+    against the population where the *container* is not a shared component,
+    because ~18 of the ~20 distinct trigram points in a zero-filled file come
+    from the wrapper.
+    """
+    shared_root = root / "shared-header"
+    distinct_root = root / "distinct-header"
+    shared_root.mkdir(parents=True, exist_ok=True)
+    distinct_root.mkdir(parents=True, exist_ok=True)
+    shared: dict[str, Path] = {}
+    distinct: dict[str, Path] = {}
+    for index, (name, payload) in enumerate(low_diversity_payloads().items()):
+        path = shared_root / f"{name}.elf"
         path.write_bytes(minimal_elf(payload))
-        out[name] = path
-    return out
+        shared[name] = path
+        other = distinct_root / f"{name}.elf"
+        other.write_bytes(minimal_elf(payload, variant=index + 1))
+        distinct[name] = other
+    return shared, distinct
 
 
 def perturbed(path: Path, out: Path, offset: int = -64, width: int = 4) -> Path:
@@ -464,7 +508,7 @@ def main() -> int:
     print("building the same-program corpus…", file=sys.stderr)
     programs = build_corpus(root / "programs", args.programs, args.functions,
                             args.seed, compilers, args.jobs)
-    low = low_diversity_inputs(root / "low-diversity")
+    low, low_distinct = low_diversity_inputs(root / "low-diversity")
     # §5.6's rebuild-proximity claim, on the ByteOnly path: four rewritten
     # bytes must leave the lanes alone even though the fingerprint moves.
     perturbations = {
@@ -478,6 +522,7 @@ def main() -> int:
     for record in programs:
         every.extend(record["paths"].values())
     every.extend(low.values())
+    every.extend(low_distinct.values())
     every.extend(perturbations.values())
     every.extend(system)
     print(f"analyzing {len(every)} inputs…", file=sys.stderr)
@@ -566,11 +611,24 @@ def main() -> int:
             ))
 
     # --- ByteOnly low-diversity -------------------------------------------
-    low_records = [measured[str(path)] for path in low.values() if str(path) in measured]
-    low_pairs = [
-        (f"{Path(l['path']).name}/{Path(r['path']).name}", lane_agreement(l, r), 0.0)
-        for l, r in combinations(low_records, 2)
-    ]
+    def degenerate(population: dict[str, Path]) -> list[dict]:
+        return [measured[str(path)] for path in population.values() if str(path) in measured]
+
+    def degenerate_pairs(records: list[dict]) -> list[tuple[str, int, float]]:
+        return [
+            (
+                f"{Path(l['path']).name.removesuffix('.elf')}/"
+                f"{Path(r['path']).name.removesuffix('.elf')}",
+                lane_agreement(l, r),
+                0.0,
+            )
+            for l, r in combinations(records, 2)
+        ]
+
+    low_records = degenerate(low)
+    low_distinct_records = degenerate(low_distinct)
+    low_pairs = degenerate_pairs(low_records)
+    low_distinct_pairs = degenerate_pairs(low_distinct_records)
 
     # --- ByteOnly perturbation --------------------------------------------
     perturbation_pairs: list[tuple[str, int, float]] = []
@@ -618,9 +676,13 @@ def main() -> int:
             print(f"    {left:<34} {right:<34} {lanes}/8  Δ={delta:.1f}%")
 
     print_table("Acceptance criterion 3 — ByteOnly inputs", [
-        summarize("unrelated low-diversity pairs", low_pairs),
+        summarize("low-diversity, one shared container", low_pairs),
+        summarize("low-diversity, containers differ", low_distinct_pairs),
         summarize("4-byte perturbation (criterion 1)", perturbation_pairs),
     ])
+    print("\n  The two rows above are the finding. A degenerate payload's own")
+    print("  trigram vocabulary is one point; the container supplies the rest,")
+    print("  so a study with one shared wrapper measures the wrapper.")
     if low_records:
         print("\n  distinct trigram points per input (the set the lanes MinHash):")
         for record in low_records:
@@ -631,9 +693,10 @@ def main() -> int:
         for name, lanes, moved in perturbation_detail:
             print(f"    {name:<26} {lanes}/8  fingerprint_moved={moved}")
     if low_pairs:
-        print("\n  unrelated low-diversity pairs, per pair:")
+        print("\n  unrelated low-diversity pairs, per pair (shared → distinct container):")
+        distinct_by_name = {name: lanes for name, lanes, _ in low_distinct_pairs}
         for name, lanes, _ in low_pairs:
-            print(f"    {name:<30} {lanes}/8")
+            print(f"    {name:<28} {lanes}/8 → {distinct_by_name.get(name, 0)}/8")
 
     print("\n## Rebuild and stripped detail\n")
     print(f"  rebuild pairs with an identical fingerprint: "
@@ -647,7 +710,15 @@ def main() -> int:
 
     criterion1 = summarize("", small_delta)
     criterion1b = summarize("", small_nontrivial)
-    criterion2 = summarize("", unrelated_synthetic + unrelated_system)
+    # **The verdict is decided on the host binaries alone.** Pairs of generated
+    # programs are unrelated too, and they agree 0 of thousands — the right
+    # answer and an easy one, drawn from nine templates with large canonical
+    # sets. Averaging them in roughly halves the reported rate and makes the
+    # margin against the 1% limit look larger than the population that matters
+    # supports. Both are printed; only the host row is judged.
+    criterion2 = summarize("", unrelated_system)
+    criterion2_all = summarize("", unrelated_synthetic + unrelated_system)
+    criterion2_substantial = summarize("", unrelated_substantial)
     print("\n## Verdict\n")
     ok1 = criterion1["pairs"] >= 100 and criterion1["percent"] >= 90.0
     ok1b = criterion1b["pairs"] >= 100 and criterion1b["percent"] >= 90.0
@@ -658,9 +729,15 @@ def main() -> int:
     print(f"  1b. the same, excluding Δ=0 rebuilds: "
           f"{criterion1b['pairs']} pairs, {criterion1b['percent']:.1f}% — "
           f"{'PASS' if ok1b else 'FAIL'}")
-    print(f"  2. unrelated pairs agreeing ≥6/8 in ≤1%: "
+    print(f"  2. unrelated **host** pairs agreeing ≥6/8 in ≤1%: "
           f"{criterion2['percent']:.2f}% of {criterion2['pairs']} — "
           f"{'PASS' if ok2 else 'FAIL'}")
+    print(f"       for reference, diluted with the generated corpus: "
+          f"{criterion2_all['percent']:.2f}% of {criterion2_all['pairs']} "
+          f"(not the number to quote)")
+    print(f"       host pairs with ≥{SUBSTANTIAL_FUNCTIONS} canonical functions "
+          f"on both sides: {criterion2_substantial['percent']:.2f}% of "
+          f"{criterion2_substantial['pairs']} — the robust statement")
     print(f"\ncorpus kept at {root}" if args.keep else f"\ncorpus in {root} (temporary)")
     return 0 if (ok1 and ok1b and ok2) else 1
 

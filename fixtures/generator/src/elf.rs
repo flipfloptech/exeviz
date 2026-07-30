@@ -616,6 +616,7 @@ fn rodata_blob(spec: &ElfSpec, addrs: Option<CodeAddrs>) -> Vec<u8> {
             addrs.map(|a| code::Addrs {
                 text_va: a.text_va,
                 table_va: a.table_va,
+                plt_va: a.plt_va,
             }),
         ));
         // `abc` followed by `d\0e\0f\0g\0h\0i\0`: the ASCII run is
@@ -644,6 +645,7 @@ fn rodata_blob(spec: &ElfSpec, addrs: Option<CodeAddrs>) -> Vec<u8> {
 struct CodeAddrs {
     text_va: u64,
     table_va: u64,
+    plt_va: u64,
 }
 
 /// Instruction-ish bytes for a code section. Never executed (§1.5).
@@ -657,6 +659,7 @@ fn code_blob(spec: &ElfSpec, section: &str, addrs: Option<CodeAddrs>) -> Vec<u8>
             let addrs = addrs.map(|a| code::Addrs {
                 text_va: a.text_va,
                 table_va: a.table_va,
+                plt_va: a.plt_va,
             });
             return code::text_blob(order, addrs).bytes;
         }
@@ -746,7 +749,14 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
     let dyn_count = dynamic_entry_count(spec, &vneeds);
     let word = spec.word_size();
     let reloc_size = spec.reloc_size();
-    let dyn_reloc_count: u64 = if spec.dynamic() { 3 } else { 0 };
+    // Three in every dynamic variant, plus — for the code-bearing kinds — the
+    // **text relocation** over `mixed_ops`'s absolute displacement, which is
+    // the corpus's only reach into §5.2's `rel` rule.
+    let dyn_reloc_count: u64 = match (spec.dynamic(), spec.kind.routines().is_some()) {
+        (true, true) => 4,
+        (true, false) => 3,
+        (false, _) => 0,
+    };
     let relr_count: u64 = if spec.kind == ElfKind::SharedObject {
         2
     } else {
@@ -1121,6 +1131,15 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
     let code_addrs = CodeAddrs {
         text_va: layout.addr(".text"),
         table_va: layout.addr(".rodata"),
+        // Entry 0 is `PLT0`; the first import's stub is the one after it, and
+        // `.rela.plt` binds it to `plt_imports()[0]`. Zero for the kinds with
+        // no PLT at all — they are also the kinds with no code-bearing
+        // `.text`, so nothing reads it.
+        plt_va: if layout.has(".plt") {
+            layout.addr(".plt") + 16
+        } else {
+            0
+        },
     };
 
     // --- pass two: content ---------------------------------------------------
@@ -1536,6 +1555,10 @@ fn write_reloc(w: &mut Writer, spec: &ElfSpec, offset: u64, sym: u32, ty: u32, a
     }
 }
 
+/// `R_X86_64_32`: a four-byte absolute address the loader patches — the type a
+/// text relocation over an instruction displacement carries.
+const R_X86_64_32: u32 = 10;
+
 fn write_dyn_relocs(w: &mut Writer, spec: &ElfSpec, layout: &Layout, syms: &[DynSym]) {
     // Relative, GLOB_DAT and a data-relative entry — three in every variant.
     // R_X86_64_RELATIVE, R_386_RELATIVE and R_AARCH64_RELATIVE are all 8;
@@ -1560,6 +1583,26 @@ fn write_dyn_relocs(w: &mut Writer, spec: &ElfSpec, layout: &Layout, syms: &[Dyn
         0,
     );
     write_reloc(w, spec, data, 0, relative, layout.addr(".rodata"));
+
+    // The **text relocation**: four bytes inside `mixed_ops`'s
+    // `mov eax, [abs32]`, which is what a `-Wl,-z,notext` link leaves behind
+    // and the only shape in the corpus that reaches §5.2's `rel` rule. The
+    // offset comes from the assembler's own record rather than from a counted
+    // constant, so moving the instruction moves the relocation with it.
+    if let Some(order) = spec.kind.routines() {
+        let blob = code::text_blob(order, None);
+        let at = blob
+            .abs_disp
+            .expect("the code-bearing blob records its absolute displacement");
+        write_reloc(
+            w,
+            spec,
+            layout.addr(".text") + at,
+            0,
+            R_X86_64_32,
+            layout.addr(".rodata"),
+        );
+    }
 }
 
 fn write_plt_relocs(

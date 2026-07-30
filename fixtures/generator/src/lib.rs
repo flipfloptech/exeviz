@@ -81,6 +81,22 @@ pub fn corpus() -> Vec<Fixture> {
             kind: ElfKind::SharedObject,
         }),
     );
+    // A shared object with no entry point — `e_entry = 0`, the ordinary shape
+    // for one. Byte-for-byte `elf64-x86_64-so.elf` apart from that field, which
+    // is what makes it a *controlled* addition: it isolates the one condition
+    // §7.3.7's entry-marker gate turns on, and nothing else (PR 10 review,
+    // Issue 2). Its four `sh_addr == 0` file-backed sections are what let VA 0
+    // translate to a real file offset through §4.8's map, which is the half
+    // `pe32-i386.dll` (also `entry_va = 0`) cannot supply.
+    add(
+        "elf/elf64-x86_64-so-noentry.elf",
+        elf::build(&ElfSpec {
+            class64: true,
+            endian: Endian::Little,
+            machine: elf::EM_X86_64,
+            kind: ElfKind::SharedObjectNoEntry,
+        }),
+    );
     add(
         "elf/elf64-x86_64-static-stripped.elf",
         elf::build(&ElfSpec {
@@ -258,6 +274,58 @@ mod tests {
             assert_eq!(x.path, y.path);
             assert_eq!(x.bytes, y.bytes, "{} is not reproducible", x.path);
         }
+    }
+
+    /// The no-entry shared object differs from the shared object in **`e_entry`
+    /// and nothing else**.
+    ///
+    /// This is the whole reason the variant is safe. `ElfKind` is consulted in a
+    /// dozen places — section lists, dynamic-tag counts, symbol tables, the
+    /// `SHT_RELR` decision — and a new variant that took the wrong branch in any
+    /// one of them would be a second, uncontrolled difference, so the fixture
+    /// would no longer isolate the condition it exists to isolate. Comparing the
+    /// two images byte for byte is the check that no such branch was missed;
+    /// the compiler covers only the exhaustive matches, not the `if` on the
+    /// kind.
+    ///
+    /// `e_entry` is an `Elf64_Addr` at offset 24 of a 64-bit ELF header.
+    #[test]
+    fn the_no_entry_shared_object_differs_only_in_e_entry() {
+        let corpus = corpus();
+        let find = |path: &str| {
+            corpus
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("{path} is not in the corpus"))
+        };
+        let with = &find("elf/elf64-x86_64-so.elf").bytes;
+        let without = &find("elf/elf64-x86_64-so-noentry.elf").bytes;
+
+        assert_eq!(
+            with.len(),
+            without.len(),
+            "the images must be the same size"
+        );
+        let differing: Vec<usize> = (0..with.len()).filter(|&i| with[i] != without[i]).collect();
+        const E_ENTRY: std::ops::Range<usize> = 24..32;
+        assert!(
+            differing.iter().all(|i| E_ENTRY.contains(i)),
+            "differences outside e_entry at {:?}",
+            differing
+                .iter()
+                .filter(|i| !E_ENTRY.contains(i))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            u64::from_le_bytes(without[E_ENTRY].try_into().expect("eight bytes")),
+            0,
+            "the no-entry variant must carry e_entry = 0"
+        );
+        assert_ne!(
+            u64::from_le_bytes(with[E_ENTRY].try_into().expect("eight bytes")),
+            0,
+            "…and the control must not, or the pair proves nothing"
+        );
     }
 
     #[test]

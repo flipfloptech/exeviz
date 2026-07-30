@@ -19,5 +19,13 @@ exeviz-render = { path = "../exeviz-render" }
 
 clap.workspace = true
 
+[dev-dependencies]
+# Image goldens are BLAKE3 hashes of encoded PNGs (§11.3) — a 2048² tapestry is
+# ~4 MB and committing one per fixture per plate would dwarf the repository.
+# Dev-only: §2.3's dependency policy is about what the shipped binary reaches
+# past `exeviz-core` and `exeviz-render` for, and a test hashing bytes is not
+# that. `blake3` is already in the graph (both library crates use it).
+blake3.workspace = true
+
 [lints]
 workspace = true

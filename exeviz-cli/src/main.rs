@@ -7,9 +7,10 @@
 //! ([`cli::parse`], `try_parse_from`, never `Error::exit`), so a clap upgrade
 //! cannot reshuffle codes.
 //!
-//! Two subcommands are wired: `features` and `fingerprint` (§8.1). `render`
-//! and `plates` land with the tapestry in PR 10 and `diff` in PR 16; `cli.rs`
-//! records which flags belong to which.
+//! Four subcommands are wired: `render`, `features`, `fingerprint` and
+//! `plates` (§8.1). `diff` lands with PR 16; `cli.rs` records which flags
+//! belong to which, and which two §8.1 lists that this build does not accept
+//! yet.
 //!
 //! # The three channels
 //!
@@ -25,6 +26,9 @@ mod cli;
 mod error;
 mod features;
 mod fingerprint;
+mod outfile;
+mod plates;
+mod render;
 
 use cli::{Command, Invocation};
 use error::{CliError, EXIT_SUCCESS};
@@ -43,8 +47,10 @@ fn run() -> Result<(), CliError> {
     match cli::parse(std::env::args_os())? {
         Invocation::Message(text) => print_message(&text),
         Invocation::Run(parsed) => match parsed.command {
+            Command::Render(args) => render::run(&args),
             Command::Features(args) => features::run(&args),
             Command::Fingerprint(args) => fingerprint::run(&args),
+            Command::Plates => plates::run(),
         },
     }
 }

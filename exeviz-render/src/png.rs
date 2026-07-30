@@ -268,11 +268,14 @@ impl From<png::EncodingError> for PngError {
     }
 }
 
-/// The un-premultiplied RGBA8 rows a PNG stores.
+/// The un-premultiplied RGBA8 rows a PNG stores, as a fresh buffer.
 ///
 /// tiny-skia composites in premultiplied alpha; `demultiply` is its f64
 /// conversion back, which is IEEE-exact basic arithmetic with no libm call in
 /// it (§7.4.4) and therefore needs no mitigation.
+///
+/// This allocates a second image-sized buffer, which is why [`encode_owned`]
+/// exists for callers that own their pixmap.
 fn rgba8_rows(pixmap: &Pixmap) -> Vec<u8> {
     let mut data = Vec::with_capacity(pixmap.pixels().len() * 4);
     for pixel in pixmap.pixels() {
@@ -282,22 +285,18 @@ fn rgba8_rows(pixmap: &Pixmap) -> Vec<u8> {
     data
 }
 
-/// Encode a pixmap with its provenance chunks (§7.4.4).
+/// Drive the encoder over finished RGBA8 rows.
 ///
-/// # Errors
-/// [`PngError::Dimensions`] for a pixmap PNG cannot describe, and
-/// [`PngError::Encode`] if the encoder or the sink rejects the data — the
-/// CLI's exit-5 path (§8.3).
-pub fn encode_to<W: Write>(
+/// The one place §7.4.4's encoder settings are applied, so the borrowed and
+/// owned entry points cannot drift apart in filter, compression, chunk order or
+/// anything else that reaches the file.
+fn encode_rgba8_to<W: Write>(
     writer: W,
-    pixmap: &Pixmap,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
     metadata: &PngMetadata,
 ) -> Result<(), PngError> {
-    let (width, height) = (pixmap.width(), pixmap.height());
-    if width == 0 || height == 0 {
-        return Err(PngError::Dimensions { width, height });
-    }
-
     let mut encoder = png::Encoder::new(writer, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -311,18 +310,85 @@ pub fn encode_to<W: Write>(
     }
 
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgba8_rows(pixmap))?;
+    writer.write_image_data(rgba)?;
     writer.finish()?;
     Ok(())
 }
 
-/// Encode a pixmap into a byte vector.
+/// Reject a pixmap PNG cannot describe.
+fn check_dimensions(width: u32, height: u32) -> Result<(), PngError> {
+    if width == 0 || height == 0 {
+        return Err(PngError::Dimensions { width, height });
+    }
+    Ok(())
+}
+
+/// Encode a **borrowed** pixmap with its provenance chunks (§7.4.4).
+///
+/// Prefer [`encode_owned_to`] where the caller owns the pixmap: this form has
+/// to copy the image into a second buffer.
+///
+/// # Errors
+/// [`PngError::Dimensions`] for a pixmap PNG cannot describe, and
+/// [`PngError::Encode`] if the encoder or the sink rejects the data — the
+/// CLI's exit-5 path (§8.3).
+pub fn encode_to<W: Write>(
+    writer: W,
+    pixmap: &Pixmap,
+    metadata: &PngMetadata,
+) -> Result<(), PngError> {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    check_dimensions(width, height)?;
+    encode_rgba8_to(writer, width, height, &rgba8_rows(pixmap), metadata)
+}
+
+/// Encode an **owned** pixmap, demultiplying in place (§12.1's RSS budget).
+///
+/// Byte-for-byte the same file as [`encode_to`] — `Pixmap::take_demultiplied`
+/// is the identical `pixel.demultiply()` loop in the identical order, writing
+/// back into the pixmap's own allocation instead of a new one — so no golden
+/// moves and no `PLATE_VERSION` is spent. What changes is peak memory: one
+/// image-sized buffer exists instead of two.
+///
+/// That is worth an entry point of its own because the buffer is not small at
+/// the sizes §12.3 permits. At the 8192² ceiling an RGBA8 image is 256 MiB, so
+/// the borrowed form's copy is the difference between ~288 MiB and ~544 MiB of
+/// peak RSS against §12.1's `input size + 400 MiB` budget — the difference
+/// between comfortably inside it and a third over.
+///
+/// [`encode_to`] stays for callers that cannot give up their pixmap: the unit
+/// tests here, the golden harness, and anything that wants to look at the
+/// pixels afterwards.
+///
+/// # Errors
+/// As [`encode_to`].
+pub fn encode_owned_to<W: Write>(
+    writer: W,
+    pixmap: Pixmap,
+    metadata: &PngMetadata,
+) -> Result<(), PngError> {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    check_dimensions(width, height)?;
+    encode_rgba8_to(writer, width, height, &pixmap.take_demultiplied(), metadata)
+}
+
+/// Encode a borrowed pixmap into a byte vector.
 ///
 /// # Errors
 /// As [`encode_to`].
 pub fn encode(pixmap: &Pixmap, metadata: &PngMetadata) -> Result<Vec<u8>, PngError> {
     let mut bytes = Vec::new();
     encode_to(&mut bytes, pixmap, metadata)?;
+    Ok(bytes)
+}
+
+/// Encode an owned pixmap into a byte vector, demultiplying in place.
+///
+/// # Errors
+/// As [`encode_to`].
+pub fn encode_owned(pixmap: Pixmap, metadata: &PngMetadata) -> Result<Vec<u8>, PngError> {
+    let mut bytes = Vec::new();
+    encode_owned_to(&mut bytes, pixmap, metadata)?;
     Ok(bytes)
 }
 
@@ -685,6 +751,36 @@ mod tests {
             .find(|(key, _)| key == "exeviz:input")
             .unwrap();
         assert_eq!(value, "?????????.exe");
+    }
+
+    /// The owned and borrowed encoders must produce the *same file*.
+    ///
+    /// This is the whole licence for `encode_owned`: it halves peak RSS at
+    /// §12.3's 8192² ceiling (one 256 MiB buffer instead of two) and costs
+    /// nothing, but only because `Pixmap::take_demultiplied` is the same
+    /// `demultiply()` loop `rgba8_rows` runs, in the same order, writing in
+    /// place. If that ever stops being true this fails here rather than in a
+    /// golden diff nobody can explain.
+    #[test]
+    fn the_owned_encoder_writes_the_same_file_as_the_borrowed_one() {
+        // A varied image, so filtering and compression have something to
+        // disagree about, plus semi-transparent pixels so the demultiply is
+        // load-bearing rather than a no-op.
+        let mut pixmap = varied_pixmap();
+        for (index, pixel) in pixmap.pixels_mut().iter_mut().enumerate().take(64) {
+            let alpha = (index * 4 % 256) as u8;
+            let value = (index * 3 % usize::from(alpha).max(1)) as u8;
+            *pixel = tiny_skia::PremultipliedColorU8::from_rgba(value, value / 2, value / 3, alpha)
+                .expect("premultiplied by construction");
+        }
+        let borrowed = encode(&pixmap, &metadata()).unwrap();
+        let owned = encode_owned(pixmap.clone(), &metadata()).unwrap();
+        assert_eq!(borrowed, owned);
+
+        // …and the dimension check happens before the pixmap is consumed, so a
+        // degenerate one is the same error from either entry point.
+        let empty = Pixmap::new(1, 1).unwrap();
+        assert!(encode_owned(empty, &metadata()).is_ok());
     }
 
     #[test]

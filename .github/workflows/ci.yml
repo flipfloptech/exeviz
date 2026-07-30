@@ -141,6 +141,33 @@ jobs:
             exit 1
           fi
 
+  goldens:
+    # §11.9's golden↔version rule, in both directions: a golden that moved with
+    # no version bump is an undeclared output change, and a version bump with
+    # its goldens untouched is a stale golden. The script carries a self-test,
+    # because a rule wall nobody has seen fire is a comment.
+    name: golden ↔ version rule (§11.9)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The rule compares against a base, so the history has to be there.
+          fetch-depth: 0
+      - name: the rule fires
+        run: ./scripts/golden-version-rule.sh selftest
+      - name: goldens and version constants agree
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="$(git merge-base "origin/${{ github.base_ref }}" HEAD)"
+          else
+            # A push to main: compare against its parent, so a merge commit is
+            # judged on what it brought in.
+            base="$(git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)"
+          fi
+          echo "base: $base"
+          ./scripts/golden-version-rule.sh "$base"
+
   msrv:
     # `rust-version` is a promise to contributors, so it gets checked rather
     # than asserted. It is also why `object` is feature-trimmed (§2.3): the

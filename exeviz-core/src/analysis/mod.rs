@@ -15,7 +15,7 @@
 //! | container parse | §4.1 | [`crate::container`] |
 //! | fused byte pass | §4.2–4.3 | [`crate::bytepass`] |
 //! | function discovery | §4.4 | [`crate::discovery`] |
-//! | CFG metrics | §4.5 | later; the §3.5 fields it owns carry the placeholders `code_features` documents |
+//! | CFG metrics | §4.5 | [`crate::cfg`] |
 //! | classification | §4.6 | later; see `provisional_class_map` below |
 //! | strings | §4.7 | later; `container.strings` is empty |
 //! | packer heuristic | §4.9 | later |
@@ -46,14 +46,14 @@
 use std::path::Path;
 
 use crate::bytepass;
+use crate::cfg;
 use crate::container::{
     self, ContainerArch, ContainerError, ContainerFormat, ContainerParse, ParseWarningCode,
     SectionRole, SegmentRole,
 };
 use crate::discovery;
 use crate::features::limits::{
-    BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, INSTR_LEN_HIST_LEN, MAX_RELOC_BUCKETS,
-    NORM_HASH_HEX_LEN, OPCLASS_COUNT, TEXTURE_SPAN_BYTES,
+    BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, MAX_RELOC_BUCKETS, NORM_HASH_HEX_LEN, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
     Arch, BinaryFormat, ByteClass, ByteFeatures, ClassMap, ClassMapBuilder, CodeFeatures,
@@ -112,7 +112,13 @@ pub fn analyze_with(
     // returns an empty result for an unsupported ISA or an image with no
     // executable bytes, which is exactly §3.1's empty-but-present `code`.
     let discovered = discovery::run(&parse, data, options.discovery);
-    Ok(assemble(data, input_name, &parse, bytes, discovered))
+    // Stage 4 — CFG metrics (§4.5). Reads discovery's function set and
+    // re-walks its claimed bytes; empty-but-present when Tier 2 found
+    // nothing, exactly like the stage before it.
+    let metrics = cfg::run(&parse, data, &discovered);
+    Ok(assemble(
+        data, input_name, &parse, bytes, discovered, metrics,
+    ))
 }
 
 /// What the CLI's analysis flags select (§8.2).
@@ -136,6 +142,7 @@ fn assemble(
     parse: &ContainerParse,
     bytes: bytepass::BytePass,
     discovered: discovery::Discovered,
+    metrics: cfg::CfgMetrics,
 ) -> Features {
     let file_size = data.len() as u64;
     let entropy = bytes.entropy;
@@ -172,8 +179,8 @@ fn assemble(
             trigram: bytes.trigram,
             class_map: provisional_class_map(file_size),
         },
-        code: code_features(&discovered),
-        warnings: warnings(parse, &discovered),
+        code: code_features(&discovered, &metrics),
+        warnings: warnings(parse, &discovered, &metrics),
         finalized: false,
     };
     features.finalize();
@@ -363,65 +370,80 @@ fn exports(parse: &ContainerParse) -> Vec<Export> {
 // Code tier (§3.5) — the discovery → schema mapping
 // ---------------------------------------------------------------------------
 
-/// Map §4.4's discovery output into §3.5's `CodeFeatures`.
+/// Map §4.4's discovery output and §4.5's metrics into §3.5's `CodeFeatures`.
 ///
-/// **Which fields this stage owns, and which it leaves alone**, since the code
-/// tier is filled by three PRs and a reader has to be able to tell them apart:
+/// **Which stage owns which field**, since the code tier is filled by three of
+/// them and a reader has to be able to tell them apart:
 ///
 /// | field | owner | value here |
 /// |---|---|---|
 /// | `entry_va`, `ranges`, `claimed_len`, `name`, `discovery`, `fingerprint_member`, `instr_count` | §4.4 discovery | measured |
-/// | `basic_blocks`, `cfg_edges`, `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`, `len_hist`, `call_edges`, `opclass_totals` | §4.5 CFG metrics | placeholder |
+/// | `basic_blocks`, `cfg_edges`, `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`, `len_hist`, `call_edges`, `opclass_totals` | §4.5 CFG metrics | measured |
 /// | `norm_hash` | §5.3 normalization | placeholder |
 /// | `callees_out`, `callers_in`, `Import::call_count` | `finalize()` (§3.9 step 3) | recomputed there |
 ///
-/// Two placeholders are not zero, and both are forced rather than chosen.
-/// `Features::verify` requires `norm_hash` to be 32 lower-case hex characters,
-/// so it is 32 zeros — a value no BLAKE3 prefix takes. And it requires
-/// `cyclomatic == max(1, cfg_edges − basic_blocks + 2)`, which for
-/// `0 − 0 + 2` is **2**: recording "cyclomatic complexity 2" for a function
-/// nobody has measured would be a number in the sidecar that is simply false,
-/// so the placeholder is `basic_blocks = 1, cfg_edges = 0, cyclomatic = 1` —
-/// the values every function has at least, and the ones the formula agrees
-/// with. PR 6 overwrites all three.
-fn code_features(discovered: &discovery::Discovered) -> CodeFeatures {
+/// One placeholder is left, and it is not zero: `Features::verify` requires
+/// `norm_hash` to be 32 lower-case hex characters, so it is 32 zeros — a value
+/// no BLAKE3 prefix takes. PR 8 replaces it. The `basic_blocks = 1,
+/// cyclomatic = 1` pair PR 5 left here is **gone**: every function now carries
+/// what §4.5 measured for it.
+///
+/// The metrics arrive as a list **parallel to `discovered.functions`**, so the
+/// two are zipped by position rather than looked up by address.
+fn code_features(discovered: &discovery::Discovered, metrics: &cfg::CfgMetrics) -> CodeFeatures {
     CodeFeatures {
         functions: discovered
             .functions
             .iter()
             .enumerate()
-            .map(|(position, function)| Function {
-                index: provisional_index(position),
-                entry_va: function.entry_va,
-                ranges: function.ranges.clone(),
-                claimed_len: function.claimed_len,
-                name: function.name.clone(),
-                discovery: function.discovery,
-                fingerprint_member: function.fingerprint_member,
-                norm_hash: "0".repeat(NORM_HASH_HEX_LEN),
-                instr_count: function.instr_count,
-                basic_blocks: 1,
-                cfg_edges: 0,
-                cyclomatic: 1,
-                loop_depth_max: 0,
-                branch_count: 0,
-                opclass_mix_b64: Function::encode_opclass_mix(&[0; OPCLASS_COUNT]),
-                len_hist: [0; INSTR_LEN_HIST_LEN],
-                callees_out: 0,
-                callers_in: 0,
+            .map(|(position, function)| {
+                let measured = metrics_for(metrics, position);
+                Function {
+                    index: provisional_index(position),
+                    entry_va: function.entry_va,
+                    ranges: function.ranges.clone(),
+                    claimed_len: function.claimed_len,
+                    name: function.name.clone(),
+                    discovery: function.discovery,
+                    fingerprint_member: function.fingerprint_member,
+                    norm_hash: "0".repeat(NORM_HASH_HEX_LEN),
+                    instr_count: function.instr_count,
+                    basic_blocks: measured.basic_blocks,
+                    cfg_edges: measured.cfg_edges,
+                    cyclomatic: measured.cyclomatic,
+                    loop_depth_max: measured.loop_depth_max,
+                    branch_count: measured.branch_count,
+                    opclass_mix_b64: Function::encode_opclass_mix(&measured.opclass_mix),
+                    len_hist: measured.len_hist,
+                    callees_out: 0,
+                    callers_in: 0,
+                }
             })
             .collect(),
-        // §4.5.3's aggregation is PR 6's; discovery follows call *targets* to
-        // find functions but records no edges, and an empty list is the honest
-        // "no call graph yet" rather than a partial one.
-        call_edges: Vec::new(),
+        call_edges: metrics.call_edges.clone(),
         thunks: discovered.thunks.clone(),
         texture: CodeTexture {
             span_bytes: TEXTURE_SPAN_BYTES,
             runs: discovered.texture.clone(),
         },
-        opclass_totals: [0; OPCLASS_COUNT],
+        opclass_totals: metrics.opclass_totals,
     }
+}
+
+/// The §4.5 metrics for one function, by position.
+///
+/// The fallback is §4.5's one-block minimum rather than zeros: a function
+/// exists because it claimed bytes, so `basic_blocks = 0` would be false, and
+/// §4.5.1's closed form would turn it into a cyclomatic complexity of 2 that
+/// is false as well. `cfg::run` produces exactly one entry per discovered
+/// function, so this branch is unreachable — and unreachable is exactly where
+/// an index panic ships (§9.6).
+fn metrics_for(metrics: &cfg::CfgMetrics, position: usize) -> cfg::FunctionMetrics {
+    metrics
+        .functions
+        .get(position)
+        .cloned()
+        .unwrap_or_else(|| cfg::CfgMetrics::none(1).functions.swap_remove(0))
 }
 
 /// Warnings (§3.7), plus the one this stage can state on its own.
@@ -429,13 +451,14 @@ fn code_features(discovered: &discovery::Discovered) -> CodeFeatures {
 /// `UnsupportedIsaTier2` is emitted here, for a non-x86 image, because it is a
 /// fact the container parse establishes and v1 will never decode those
 /// architectures (§1.2, §9.2) — the sidecar should say so rather than leave a
-/// reader to infer it from an empty `code` tier. x86 images get **no** such
-/// warning even though their `code` tier is equally empty today: that is a
-/// missing producer, not a property of the input, and claiming otherwise would
-/// make the sidecar lie about the binary. Discovery does not emit a second one:
-/// it reports its own budget, decode-error and range-cap events and nothing
-/// about the ISA, which the container already established.
-fn warnings(parse: &ContainerParse, discovered: &discovery::Discovered) -> Vec<Warning> {
+/// reader to infer it from an empty `code` tier. Discovery and the CFG stage
+/// emit their own — budget, decode errors, range cap, edge cap — and neither
+/// says anything about the ISA, which the container already established.
+fn warnings(
+    parse: &ContainerParse,
+    discovered: &discovery::Discovered,
+    metrics: &cfg::CfgMetrics,
+) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = parse
         .warnings
         .iter()
@@ -448,6 +471,7 @@ fn warnings(parse: &ContainerParse, discovered: &discovery::Discovered) -> Vec<W
         ));
     }
     warnings.extend(discovered.warnings.iter().cloned());
+    warnings.extend(metrics.warnings.iter().cloned());
     warnings
 }
 

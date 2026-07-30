@@ -27,7 +27,8 @@ pub const FEATURES_FORMAT_VERSION: u32 = 1;
 /// |---|---|
 /// | 1 | the byte tier and the container mapping (PR 4) |
 /// | 2 | the code tier: two-phase discovery, thunks and `CodeTexture` (PR 5) |
-pub const ANALYSIS_VERSION: u32 = 2;
+/// | 3 | CFG metrics: blocks, edges, cyclomatic, loop depth, the §14.2 opcode-class table, and the call graph (PR 6) |
+pub const ANALYSIS_VERSION: u32 = 3;
 
 /// Bumped when the fingerprint token rules (§5.2) **or** canonical discovery
 /// behavior (§4.4.2) change — i.e. whenever an existing binary's fingerprint

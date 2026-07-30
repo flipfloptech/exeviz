@@ -1112,12 +1112,9 @@ impl Features {
                 previous_end = Some(end);
                 total = total.saturating_add(len);
             }
-            // §4.5.1's closed form, in i64 so the subtraction cannot
-            // underflow: cyclomatic = max(1, cfg_edges − basic_blocks + 2).
-            let expected = (i64::from(function.cfg_edges) - i64::from(function.basic_blocks) + 2)
-                .max(1)
-                .try_into()
-                .unwrap_or(u32::MAX);
+            // §4.5.1's closed form, through the one implementation of it the
+            // producer also calls (`Function::cyclomatic_for`).
+            let expected = Function::cyclomatic_for(function.cfg_edges, function.basic_blocks);
             if function.cyclomatic != expected {
                 return Err(FinalizeError::Cyclomatic {
                     function: function.index,

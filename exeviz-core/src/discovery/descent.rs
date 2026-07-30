@@ -35,7 +35,7 @@ use iced_x86::{
 };
 
 use crate::disasm::{Bitness, Decoder, Flow, Insn};
-use crate::features::limits::{MAX_DECODED_INSTRUCTIONS, MAX_FUNCTIONS};
+use crate::features::limits::{MAX_DECODED_INSTRUCTIONS, MAX_FUNCTIONS, MAX_FUNCTION_RANGES};
 use crate::features::Discovery;
 
 use super::image::{ClaimSet, ImageView, Region};
@@ -181,6 +181,16 @@ pub struct DiscoveredFunction {
     pub entry_va: u64,
     /// Coalesced, capped claimed ranges (§4.4.5).
     pub ranges: Vec<(u64, u64)>,
+    /// The claimed intervals **before** §4.4.5's cap merged any of them, and
+    /// `None` when the cap did not fire — which is every function in every
+    /// real binary measured, so the common case costs nothing.
+    ///
+    /// PR 6 re-walks a function's bytes by decoding each claimed interval
+    /// linearly (§4.5.1), which is exact only because an interval is tiled by
+    /// the instructions that claimed it. A capped range spans a gap holding
+    /// somebody else's bytes and breaks that, so the CFG stage reads
+    /// [`DiscoveredFunction::claimed_ranges`] rather than `ranges`.
+    pub exact_ranges: Option<Vec<(u64, u64)>>,
     /// Exact claimed bytes, which may exceed the ranges' span only downward
     /// (§3.5): a capped range spans gaps this does not count.
     pub claimed_len: u64,
@@ -193,6 +203,30 @@ pub struct DiscoveredFunction {
     pub discovery: Discovery,
     /// True iff phase 1 found it (§4.4.2).
     pub fingerprint_member: bool,
+    /// `(indirect jump VA, target VA)` for every entry of every jump table
+    /// `Descent::jump_table` resolved inside this function, sorted and
+    /// deduplicated.
+    ///
+    /// A jump table is the one intra-function control-flow edge the
+    /// instruction does not name, and matching it is §4.4.2's bounded
+    /// `lea`/`movsxd` pattern — a rule with a `NORMALIZATION_VERSION` on it
+    /// (§5.5) and a history of inventing phantom code when it is written
+    /// twice. So the CFG stage (§4.5.1) is handed the answer rather than
+    /// deriving a second one: these are the edges out of an `IndirectJump`
+    /// block. Every target the matcher validated is recorded, including ones
+    /// the descent did not queue because the bytes were already this
+    /// function's — those are edges too.
+    pub table_targets: Vec<(u64, u64)>,
+}
+
+impl DiscoveredFunction {
+    /// The exact claimed intervals: [`DiscoveredFunction::exact_ranges`] when
+    /// §4.4.5's cap fired, and `ranges` — which is then the same list —
+    /// otherwise.
+    #[must_use]
+    pub fn claimed_ranges(&self) -> &[(u64, u64)] {
+        self.exact_ranges.as_deref().unwrap_or(&self.ranges)
+    }
 }
 
 /// Budgets shared by both phases (§4.4.2).
@@ -435,6 +469,8 @@ impl<'data, 'view> Descent<'data, 'view> {
         // the `jmp` that needs it. See `jump_table` for why a stale entry
         // here cannot produce a phantom target.
         let mut lea_targets: BTreeMap<Register, u64> = BTreeMap::new();
+        // Jump-table edges for §4.5.1; see `DiscoveredFunction::table_targets`.
+        let mut table_targets: Vec<(u64, u64)> = Vec::new();
         blocks.insert(entry_va);
 
         while let Some(block) = blocks.pop_first() {
@@ -530,6 +566,7 @@ impl<'data, 'view> Descent<'data, 'view> {
                     }
                     Flow::IndirectJump => {
                         for target in self.jump_table(&mine, &lea_targets, &step) {
+                            table_targets.push((insn.va, target));
                             if self.is_own_block(target, entry_va) {
                                 queue(&mut blocks, &visited, target);
                             }
@@ -554,16 +591,24 @@ impl<'data, 'view> Descent<'data, 'view> {
             // function, and the budget slot is not returned: the work was done.
             return;
         }
-        let (ranges, capped) = cap_ranges(mine.ranges());
+        let exact = mine.ranges();
+        // Kept only when §4.4.5's cap is about to merge gaps away, so the
+        // second copy exists for the functions that need it and no others.
+        let exact_ranges = (exact.len() > MAX_FUNCTION_RANGES).then(|| exact.clone());
+        let (ranges, capped) = cap_ranges(exact);
         self.range_cap_hit |= capped;
+        table_targets.sort_unstable();
+        table_targets.dedup();
         self.functions.push(DiscoveredFunction {
             entry_va,
             ranges,
+            exact_ranges,
             claimed_len,
             name: None,
             instr_count,
             discovery,
             fingerprint_member,
+            table_targets,
         });
     }
 

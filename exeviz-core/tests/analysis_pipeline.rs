@@ -20,7 +20,7 @@ use exeviz_core::bytepass;
 use exeviz_core::container::ContainerError;
 use exeviz_core::discovery;
 use exeviz_core::features::{
-    Arch, BinaryFormat, Discovery, Features, FingerprintKind, WarningCode,
+    Arch, BinaryFormat, CallTarget, Discovery, Features, FingerprintKind, Function, WarningCode,
 };
 
 /// Analyze a fixture by relative path.
@@ -174,12 +174,13 @@ fn input_and_identity_carry_what_this_stage_knows() {
     assert!(!provenance.seeds_used.is_empty());
 }
 
-/// The code tier as this stage produces it (§3.5): discovery's fields are
-/// measured, and the fields PR 6 and PR 8 own carry their documented
-/// placeholders. Both halves are asserted, because a later PR filling one of
-/// them in is exactly when this test should be updated.
+/// The code tier as the pipeline produces it (§3.5): discovery's extents
+/// (§4.4) and the CFG metrics over them (§4.5) are both measured, and
+/// `norm_hash` is the one field still carrying a documented placeholder. Both
+/// halves are asserted, because PR 8 filling the last one in is exactly when
+/// this test should be updated.
 #[test]
-fn the_code_tier_is_discovery_plus_documented_placeholders() {
+fn the_code_tier_is_measured_except_for_the_norm_hash() {
     let features = analyze("elf/elf64-x86_64-dyn.elf");
     let code = &features.code;
     assert!(!code.functions.is_empty(), "an x86-64 image decodes");
@@ -196,17 +197,56 @@ fn the_code_tier_is_discovery_plus_documented_placeholders() {
     assert!(entry.claimed_len > 0);
     assert!(code.functions.iter().any(|f| f.name.is_some()));
 
+    // §5.3's `norm_hash` is the one placeholder left in the code tier.
+    // Everything else is measured: §4.4 owns the extents, §4.5 the metrics.
+    let mut mix_total = vec![0u64; 16];
     for function in &code.functions {
         assert_eq!(function.norm_hash, "0".repeat(32), "§5.3 is PR 8's");
-        assert_eq!(function.basic_blocks, 1, "§4.5.1 is PR 6's");
-        assert_eq!(function.cfg_edges, 0);
-        assert_eq!(function.cyclomatic, 1);
-        assert_eq!(function.branch_count, 0);
-        assert_eq!(function.len_hist, [0; 15]);
-        assert_eq!(function.opclass_mix().unwrap(), vec![0; 16]);
+        assert!(
+            function.basic_blocks >= 1,
+            "a function with claimed bytes has at least one block (§4.5.1)"
+        );
+        assert_eq!(
+            function.cyclomatic,
+            Function::cyclomatic_for(function.cfg_edges, function.basic_blocks),
+            "§4.5.1's closed form"
+        );
+        // Every claimed instruction is classified once and measured once
+        // (§3.5, §14.2).
+        let mix = function.opclass_mix().unwrap();
+        let classified: u64 = mix.iter().map(|count| u64::from(*count)).sum();
+        let lengths: u64 = function
+            .len_hist
+            .iter()
+            .map(|count| u64::from(*count))
+            .sum();
+        assert_eq!(classified, u64::from(function.instr_count));
+        assert_eq!(lengths, u64::from(function.instr_count));
+        for (slot, count) in mix_total.iter_mut().zip(mix.iter()) {
+            *slot += u64::from(*count);
+        }
     }
-    assert!(code.call_edges.is_empty(), "§4.5.3 is PR 6's");
-    assert_eq!(code.opclass_totals, [0; 16]);
+    assert_eq!(
+        code.opclass_totals.to_vec(),
+        mix_total,
+        "§3.5's totals are the sum of the per-function mixtures"
+    );
+    // The committed corpus is hand-assembled straight-line code (§11.1), so
+    // the branching, looping and jump-table shapes are covered by the unit
+    // tests in `cfg/tests.rs` rather than here. What this fixture does prove
+    // end to end is that §4.5.3's call graph reaches the schema: `_start`
+    // calls `helper`, and that edge survives `finalize()`'s reindexing.
+    assert!(!code.call_edges.is_empty(), "§4.5.3's call graph");
+    for edge in &code.call_edges {
+        assert!(edge.count > 0);
+        if let CallTarget::Function(index) = edge.to {
+            assert!((index as usize) < code.functions.len());
+        }
+    }
+    assert!(
+        code.functions.iter().any(|f| f.callees_out > 0),
+        "§3.9 step 3 recomputes the out-degree from the edge list"
+    );
 
     // §3.5's texture: one run per executable section, geometry checked by
     // `verify()`, and the instructions actually landed in it.

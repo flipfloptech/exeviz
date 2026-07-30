@@ -74,6 +74,14 @@ pub mod disasm;
 #[cfg(feature = "analysis")]
 pub mod discovery;
 
+// CFG metrics (§4.5) — basic blocks and edges, Cooper–Harvey–Kennedy
+// dominators and natural loops, the §14.2 opcode-class table, and §4.5.3's
+// call-edge aggregation. The module documents itself.
+//
+// Compiled only under the `analysis` feature: it decodes through `iced-x86`.
+#[cfg(feature = "analysis")]
+pub mod cfg;
+
 // Container parsing (§4.1) — ELF and PE sections, segments, imports, exports,
 // relocations and the entry point, with the clamp/warn policy that keeps
 // hostile inputs from becoming errors. The module documents itself; docs

@@ -143,6 +143,28 @@ impl Function {
             .then_with(|| self.len_hist.cmp(&other.len_hist))
     }
 
+    /// §4.5.1's closed form: `max(1, cfg_edges − basic_blocks + 2)`.
+    ///
+    /// One implementation, called by both the producer (§4.5) and
+    /// `Features::verify` (§3.9 step 4) — a second one that happened to agree
+    /// would be two rules, and the whole point of verifying a derived field
+    /// is that the check is not a copy of the computation.
+    ///
+    /// The subtraction is done in `i64`: `cfg_edges` and `basic_blocks` are
+    /// independent `u32`s in a sidecar that may have arrived from anywhere,
+    /// so `0 − 4_294_967_295 + 2` has to be a number rather than a panic
+    /// (§9.6). The `max(1)` is §4.5.1's, and it is what makes the formula
+    /// total: a single-block function has `0 − 1 + 2 = 1`, and a
+    /// hand-crafted sidecar claiming more blocks than edges cannot report a
+    /// complexity below 1.
+    #[must_use]
+    pub fn cyclomatic_for(cfg_edges: u32, basic_blocks: u32) -> u32 {
+        (i64::from(cfg_edges) - i64::from(basic_blocks) + 2)
+            .max(1)
+            .try_into()
+            .unwrap_or(u32::MAX)
+    }
+
     /// Canonical range order (§3.9): (start VA asc), with length as the
     /// totality tie-break (coalescing makes equal starts impossible).
     #[must_use]

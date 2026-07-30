@@ -46,20 +46,25 @@
 //!
 //! # What this module hands to later PRs
 //!
-//! * **PR 6 (CFG metrics, §4.5)** gets [`Discovered::functions`] — entry VAs
-//!   and exact claimed ranges to re-walk — plus [`crate::disasm`] to walk them
-//!   with, and [`Discovered::thunks`] to resolve a call through a stub to an
-//!   import. Its fields on `Function` are the ones left at their §3.5
-//!   placeholder values here: `basic_blocks`, `cfg_edges`, `cyclomatic`,
-//!   `loop_depth_max`, `branch_count`, `opclass_mix_b64`, `len_hist`, and the
-//!   whole `call_edges` list.
+//! * **[`crate::cfg`] (CFG metrics, §4.5)** gets [`Discovered::functions`] —
+//!   entry VAs and the *exact* claimed intervals to re-walk
+//!   ([`DiscoveredFunction::claimed_ranges`], which is the pre-cap list, since
+//!   §4.4.5's merge would otherwise hand it bytes this function does not own)
+//!   — plus [`crate::disasm`] to walk them with,
+//!   [`DiscoveredFunction::table_targets`] for the intra-function edges an
+//!   indirect jump does not name, and [`Discovered::thunks`] to resolve a call
+//!   through a stub to an import. It fills `basic_blocks`, `cfg_edges`,
+//!   `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`,
+//!   `len_hist`, `call_edges` and `opclass_totals`.
 //! * **PR 8 (fingerprint, §5)** gets the `fingerprint_member` flag and the
 //!   provenance block; `norm_hash` is left at its placeholder, because §5.3
 //!   defines it over the normalized token stream, which is PR 8's.
 
 mod descent;
 mod ehframe;
-mod image;
+// §4.8's VA→file view. `pub(crate)` because the CFG stage (§4.5) reads the
+// image through the same translation discovery does — one rule, not two.
+pub(crate) mod image;
 mod prologue;
 mod ranges;
 mod seeds;

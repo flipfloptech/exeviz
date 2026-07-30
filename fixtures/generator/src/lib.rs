@@ -88,6 +88,20 @@ pub fn corpus() -> Vec<Fixture> {
             kind: ElfKind::StaticStripped,
         }),
     );
+    // An unstripped PIE with debug info: `ET_DYN` at base 0, code near
+    // `0x1000`, and 16 KiB of non-allocated `.debug_info` plus its symbol
+    // tables — the shape of a locally built binary, and the one that makes a
+    // consumer treating `sh_addr == 0` as an address shadow the whole image
+    // (docs/DESIGN.md §4.8).
+    add(
+        "elf/elf64-x86_64-pie-unstripped.elf",
+        elf::build(&ElfSpec {
+            class64: true,
+            endian: Endian::Little,
+            machine: elf::EM_X86_64,
+            kind: ElfKind::PieUnstripped,
+        }),
+    );
     add(
         "elf/elf32-i386-dyn.elf",
         elf::build(&ElfSpec {

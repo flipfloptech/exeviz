@@ -18,7 +18,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::container::{ContainerParse, ParsedSection, SegmentRole, PERM_X};
+use crate::container::{
+    ContainerFormat, ContainerParse, ParsedSection, SegmentRole, PERM_R, PERM_X,
+};
 
 /// Total file-backed bytes the region list may cover.
 ///
@@ -84,9 +86,14 @@ impl<'data> ImageView<'data> {
     /// malformed-input case the corpus contains, not a hypothetical.
     pub(crate) fn build(parse: &ContainerParse, data: &'data [u8]) -> Self {
         let mut candidates: Vec<Region<'data>> = Vec::new();
-        if parse.sections.iter().any(|section| mapped_len(section) > 0) {
-            let mut order: Vec<(usize, &ParsedSection)> =
-                parse.sections.iter().enumerate().collect();
+        let mapped: Vec<(usize, &ParsedSection)> = parse
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, section)| is_mapped(parse.format, section))
+            .collect();
+        if mapped.iter().any(|(_, section)| mapped_len(section) > 0) {
+            let mut order = mapped;
             order.sort_by(|(left_index, left), (right_index, right)| {
                 left.va
                     .cmp(&right.va)
@@ -256,6 +263,36 @@ impl<'data> ImageView<'data> {
 /// rule, which `Section::mapped_len` states on the schema side.
 fn mapped_len(section: &ParsedSection) -> u64 {
     section.vsize.min(section.file.len)
+}
+
+/// Is this section part of the loaded address space at all?
+///
+/// §4.8's VA↔offset rule is defined over *mapped* sections, and a section with
+/// no address is not in the address space — but "has an address" is a
+/// per-format question and getting it wrong deletes code silently:
+///
+/// * **ELF.** A non-allocated section (`.symtab`, `.strtab`, `.shstrtab`,
+///   `.comment`, every `.debug_*`) has `sh_addr == 0` and a size that is
+///   routinely megabytes. Admitted as a region it lands at VA 0, and the
+///   first-claim trim then shadows every allocated section of a PIE or shared
+///   object, whose VAs start just above 0. Measured before this filter:
+///   `/usr/bin/bpftool` (unstripped, 3.0 MB) produced **zero** functions with
+///   no warning, a `g++ -O0 -g` build produced zero, `/usr/bin/bpftrace` lost
+///   45% of its functions, and 28 of 7,148 system ELF64 files were affected —
+///   low only because system binaries are stripped, while everything a
+///   developer builds locally is not. `SHF_ALLOC` is exactly this question,
+///   and the ELF backend already records it as `PERM_R` (an allocated section
+///   is readable once mapped; ELF has no separate read flag).
+/// * **PE.** Every section of an image is mapped by the loader, and the
+///   characteristics word says what the *permissions* are, not whether the
+///   section exists in the address space. A section without
+///   `IMAGE_SCN_MEM_READ` is unusual, but it is still mapped, and dropping an
+///   execute-only section would be this same bug in the other format.
+fn is_mapped(format: ContainerFormat, section: &ParsedSection) -> bool {
+    match format {
+        ContainerFormat::Elf32 | ContainerFormat::Elf64 => section.perms & PERM_R != 0,
+        ContainerFormat::Pe32 | ContainerFormat::Pe32Plus => true,
+    }
 }
 
 fn slice_of(data: &[u8], start: u64, len: u64) -> Option<&[u8]> {

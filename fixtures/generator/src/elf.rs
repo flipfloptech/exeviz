@@ -104,6 +104,19 @@ pub enum ElfKind {
     SharedObject,
     /// Statically linked and stripped: no dynamic tables, no symbol tables.
     StaticStripped,
+    /// Position-independent executable, **unstripped and with debug info**:
+    /// `ET_DYN` with a `PT_INTERP`, code at a low virtual address, and
+    /// non-allocated sections (`.debug_info`, `.symtab`, `.strtab`) whose
+    /// total size is far larger than the address its code starts at.
+    ///
+    /// That combination is what a locally built binary looks like, and it is
+    /// the shape that broke discovery: a non-allocated section has
+    /// `sh_addr == 0`, so treating it as part of the address space put a
+    /// multi-kilobyte region at VA 0 that shadowed every real section of the
+    /// image, and the code tier came back empty with no warning. No other
+    /// fixture crosses that threshold — the rest are `ET_EXEC` at `0x400000`,
+    /// or have shadows of a few hundred bytes against code at `0x1000`.
+    PieUnstripped,
 }
 
 /// Everything that varies between the ELF fixtures.
@@ -126,7 +139,7 @@ impl ElfSpec {
 
     fn base(&self) -> u64 {
         match self.kind {
-            ElfKind::SharedObject => 0,
+            ElfKind::SharedObject | ElfKind::PieUnstripped => 0,
             _ if self.class64 => 0x40_0000,
             _ => 0x0804_8000,
         }
@@ -134,7 +147,7 @@ impl ElfSpec {
 
     fn etype(&self) -> u16 {
         match self.kind {
-            ElfKind::SharedObject => ET_DYN,
+            ElfKind::SharedObject | ElfKind::PieUnstripped => ET_DYN,
             _ => ET_EXEC,
         }
     }
@@ -268,7 +281,7 @@ impl Layout {
 
 fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
     match spec.kind {
-        ElfKind::DynExec => vec![
+        ElfKind::DynExec | ElfKind::PieUnstripped => vec![
             DynSym {
                 name: "puts",
                 define: None,
@@ -402,7 +415,7 @@ fn verneeds(spec: &ElfSpec) -> Vec<Verneed> {
 /// Static symbols (`.symtab`) as (name, section, offset, size, binding, type).
 fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
     match spec.kind {
-        ElfKind::DynExec => vec![
+        ElfKind::DynExec | ElfKind::PieUnstripped => vec![
             ("fixture.c", None, 0, 0, 0, STT_FILE),
             ("helper", Some(".text"), 0x38, 0x10, 0, STT_FUNC),
             ("_start", Some(".text"), 0, 0x20, STB_GLOBAL, STT_FUNC),
@@ -451,7 +464,7 @@ fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
 /// PLT-relocated imports, in `.rela.plt` order.
 fn plt_imports(spec: &ElfSpec) -> Vec<&'static str> {
     match spec.kind {
-        ElfKind::DynExec => vec!["puts", "cos"],
+        ElfKind::DynExec | ElfKind::PieUnstripped => vec!["puts", "cos"],
         ElfKind::SharedObject => vec!["puts"],
         ElfKind::StaticStripped => Vec::new(),
     }
@@ -583,7 +596,7 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
         });
     };
     push("", 0, 0, 0, 0, "", 0, 0);
-    if spec.kind == ElfKind::DynExec {
+    if matches!(spec.kind, ElfKind::DynExec | ElfKind::PieUnstripped) {
         push(
             ".interp",
             SHT_PROGBITS,
@@ -847,6 +860,20 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
         0,
         COMMENT.len() as u64,
     );
+    // A non-allocated debug section, large enough that a consumer treating
+    // `sh_addr == 0` as an address would shadow the whole image (§4.8).
+    if spec.kind == ElfKind::PieUnstripped {
+        push(
+            ".debug_info",
+            SHT_PROGBITS,
+            0,
+            1,
+            0,
+            "",
+            0,
+            DEBUG_INFO_LEN as u64,
+        );
+    }
     if !stab.is_empty() {
         let nsym = 1 + stab.len() as u64;
         let first_global = 1 + stab.iter().take_while(|e| e.4 == 0).count() as u32;
@@ -955,6 +982,7 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
                 w.word(wide, 0);
             }
             ".comment" => w.bytes(COMMENT),
+            ".debug_info" => w.bytes(&debug_info_blob()),
             ".symtab" => write_symbols(&mut w, spec, &layout, &stab, &strtab),
             ".strtab" => w.bytes(strtab.bytes()),
             ".shstrtab" => w.bytes(shstrtab.bytes()),
@@ -992,10 +1020,29 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
 
 const COMMENT: &[u8] = b"exeviz-fixtures synthetic\0";
 
+/// Size of the synthetic `.debug_info` in [`ElfKind::PieUnstripped`].
+///
+/// 16 KiB: comfortably past the image's own code addresses (its `.text` sits
+/// near `0x1000`), which is the whole point of the fixture, while keeping the
+/// committed file small.
+const DEBUG_INFO_LEN: usize = 16 * 1024;
+
+/// Deterministic filler for that section — DWARF-shaped enough to be
+/// plausible, and byte-stable, which is all a fixture needs.
+fn debug_info_blob() -> Vec<u8> {
+    let mut out = Vec::with_capacity(DEBUG_INFO_LEN);
+    while out.len() < DEBUG_INFO_LEN {
+        let index = out.len() as u32;
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+    out.truncate(DEBUG_INFO_LEN);
+    out
+}
+
 fn program_header_count(spec: &ElfSpec) -> usize {
     match spec.kind {
         // PHDR, INTERP, LOAD×2, DYNAMIC, NOTE, TLS, GNU_EH_FRAME, GNU_RELRO, GNU_STACK
-        ElfKind::DynExec => 10,
+        ElfKind::DynExec | ElfKind::PieUnstripped => 10,
         ElfKind::SharedObject => 9,
         // PHDR, LOAD×2, NOTE, GNU_EH_FRAME, GNU_STACK
         ElfKind::StaticStripped => 6,

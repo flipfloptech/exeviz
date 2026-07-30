@@ -29,7 +29,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use iced_x86::{Mnemonic, OpKind, Register};
+use iced_x86::{
+    ConditionCode, InstructionInfoFactory, InstructionInfoOptions, Mnemonic, OpAccess, OpKind,
+    Register,
+};
 
 use crate::disasm::{Bitness, Decoder, Flow, Insn};
 use crate::features::limits::{MAX_DECODED_INSTRUCTIONS, MAX_FUNCTIONS};
@@ -51,13 +54,21 @@ const MAX_BLOCKS_PER_FUNCTION: usize = 65_536;
 /// Entries read from one jump table (§4.4.2).
 const MAX_JUMP_TABLE_ENTRIES: usize = 4_096;
 
-/// How far back a jump-table pattern match will look for the `lea` that
-/// established the table's base, in instructions.
+/// How far back a jump-table pattern match will look for the `lea`, the load,
+/// the `add` and the guard, in instructions.
 ///
-/// The classic sequence is four instructions long (`lea` / bounds check /
+/// The classic sequence is five instructions long (`cmp` / branch / `lea` /
 /// `movsxd` / `add` / `jmp`); compilers interleave a few unrelated
-/// instructions into it, and eight is past every form observed while
+/// instructions into it, and sixteen is past every form observed while
 /// dogfooding without being a licence to match anything.
+///
+/// **What bounds the loop is the byte window, not this count**: the walk
+/// starts `MAX_INSTRUCTION_LEN × JUMP_TABLE_LOOKBACK = 240` bytes before the
+/// jump (or at the start of the claimed range holding it, whichever is
+/// nearer) and decodes forward one instruction at a time, keeping the last
+/// `JUMP_TABLE_LOOKBACK + 1` steps. So a single indirect jump can cost up to
+/// 240 decodes, not 16 — which is why they are charged to
+/// [`Budget::lookback`] rather than being free.
 const JUMP_TABLE_LOOKBACK: usize = 16;
 
 /// One decoded instruction plus the operand facts [`Descent::find_table_base`]
@@ -82,7 +93,75 @@ struct Step {
     /// The second operand's immediate value, when it has one — the switch
     /// guard's `N`.
     immediate: Option<u64>,
+    /// The branch condition, for the conditional jump that consumes a guard's
+    /// flags (`ConditionCode::None` for everything that is not one).
+    condition_code: ConditionCode,
+    /// Does this instruction write any flag? Used to tell whether a `cmp`'s
+    /// result is still live at the branch that follows it.
+    modifies_flags: bool,
+    /// Which general-purpose registers this instruction writes, as
+    /// [`gpr_bit`] indices. `0` when the decode did not ask for write
+    /// tracking.
+    writes_gprs: u16,
 }
+
+/// Bit position of a general-purpose register in [`Step::writes_gprs`], or
+/// `None` for everything else (a table base is always a GPR).
+fn gpr_bit(register: Register) -> Option<u16> {
+    const GPRS: [Register; 16] = [
+        Register::RAX,
+        Register::RCX,
+        Register::RDX,
+        Register::RBX,
+        Register::RSP,
+        Register::RBP,
+        Register::RSI,
+        Register::RDI,
+        Register::R8,
+        Register::R9,
+        Register::R10,
+        Register::R11,
+        Register::R12,
+        Register::R13,
+        Register::R14,
+        Register::R15,
+    ];
+    GPRS.iter()
+        .position(|candidate| *candidate == register)
+        .map(|position| 1u16 << position)
+}
+
+/// Does this step destroy whatever `register` held?
+///
+/// Either the instruction writes it, or it is a call and the register is
+/// caller-saved — an ABI fact no encoding carries, and the reason a
+/// hoisted table base has to be re-checked across calls.
+fn clobbers(step: &Step, register: Register) -> bool {
+    if let Some(bit) = gpr_bit(register) {
+        if step.writes_gprs & bit != 0 {
+            return true;
+        }
+    }
+    matches!(step.insn.flow, Flow::Call | Flow::IndirectCall) && CALLER_SAVED.contains(&register)
+}
+
+/// The registers a call may clobber, under either x86-64 ABI.
+///
+/// System V passes in `rdi`/`rsi`/`rdx`/`rcx`/`r8`/`r9` and Win64 in
+/// `rcx`/`rdx`/`r8`/`r9`; both clobber `rax`, `r10` and `r11`. The union is
+/// cleared because the image does not say which ABI it follows, and the cost
+/// of clearing one register too many is a table that is not followed.
+const CALLER_SAVED: &[Register] = &[
+    Register::RAX,
+    Register::RCX,
+    Register::RDX,
+    Register::RSI,
+    Register::RDI,
+    Register::R8,
+    Register::R9,
+    Register::R10,
+    Register::R11,
+];
 
 /// Queue an intra-function block, under the per-function bound.
 fn queue(blocks: &mut BTreeSet<u64>, visited: &BTreeSet<u64>, target: u64) {
@@ -136,6 +215,13 @@ pub(crate) struct Budget {
     /// for 800× as much table walking. §9.6's rule is that the budget bounds
     /// *work*, and this is work.
     table_reads: u64,
+    /// Instructions re-decoded by the jump-table lookback, across the run.
+    ///
+    /// A fourth counter for the same reason as the third: a `jmp reg` costs
+    /// one charged instruction and buys up to `JUMP_TABLE_LOOKBACK` decodes of
+    /// the instructions in front of it, so the instruction cap does not bound
+    /// this work either.
+    lookback_decodes: u64,
     /// A budget bound the result (§3.2's `decode_budget_hit`).
     pub(crate) hit: bool,
 }
@@ -149,6 +235,7 @@ impl Default for Budget {
             // image read plus a range test, which is comparable work to a
             // decode, and no real image comes near either.
             table_reads: MAX_DECODED_INSTRUCTIONS,
+            lookback_decodes: MAX_DECODED_INSTRUCTIONS,
             hit: false,
         }
     }
@@ -175,6 +262,32 @@ impl Budget {
         }
         self.table_reads -= 1;
         true
+    }
+
+    /// Charge one lookback decode — the re-decode of the instructions leading
+    /// up to an indirect jump (`Descent::trailing_steps`). False once spent.
+    ///
+    /// These are real decodes and were previously free, which is the shape
+    /// §9.6 exists to refuse. Measured before this counter: two 64 MiB inputs
+    /// consuming the *same* 1,048,576 charged instructions took 0.28 s (a
+    /// stream of `call`s) and 4.28 s (a stream of `jmp reg`) — a 15×
+    /// amplification bounded by nothing but the input's shape.
+    fn lookback(&mut self) -> bool {
+        if self.lookback_decodes == 0 {
+            self.hit = true;
+            return false;
+        }
+        self.lookback_decodes -= 1;
+        true
+    }
+
+    /// Record that a budget stopped work that was still available.
+    ///
+    /// Refusals set `hit` themselves; this is for the callers that *check*
+    /// before asking — phase 2's scan abandons the remaining bytes when the
+    /// budget is spent, and §4.4.2 requires that to be reported (§9.5).
+    pub(crate) fn note_hit(&mut self) {
+        self.hit = true;
     }
 
     /// Is there room for another function?
@@ -215,6 +328,9 @@ pub(crate) struct Descent<'data, 'view> {
     pub(crate) range_cap_hit: bool,
     /// One decoder per region, reused across blocks.
     decoders: Vec<Option<Decoder<'data>>>,
+    /// `iced-x86`'s register-usage analyser, reused across instructions (it
+    /// owns the vectors it fills, so constructing it once is the whole point).
+    info: InstructionInfoFactory,
 }
 
 impl<'data, 'view> Descent<'data, 'view> {
@@ -235,6 +351,7 @@ impl<'data, 'view> Descent<'data, 'view> {
             decode_errors: 0,
             range_cap_hit: false,
             decoders: (0..image.regions().len()).map(|_| None).collect(),
+            info: InstructionInfoFactory::new(),
         }
     }
 
@@ -251,6 +368,11 @@ impl<'data, 'view> Descent<'data, 'view> {
     /// Is a §4.4.2 budget spent? Phase 2 stops scanning when it is.
     pub(crate) fn budget_exhausted(&self) -> bool {
         self.budget.exhausted()
+    }
+
+    /// Record that a budget stopped work that was still available (§9.5).
+    pub(crate) fn note_budget_hit(&mut self) {
+        self.budget.note_hit();
     }
 
     /// Drain a worklist, creating one function per unclaimed seed address.
@@ -336,7 +458,7 @@ impl<'data, 'view> Descent<'data, 'view> {
                 if !self.budget.instruction() {
                     break;
                 }
-                let Some(step) = self.decode_step(va) else {
+                let Some(step) = self.decode_step(va, !lea_targets.is_empty()) else {
                     break;
                 };
                 let insn = step.insn;
@@ -355,14 +477,28 @@ impl<'data, 'view> Descent<'data, 'view> {
                 mine.insert(va, end);
                 instr_count = instr_count.saturating_add(1);
                 self.texture.record(self.image, va, insn.len);
+                // Keep the hoisted-base map honest. A stale entry is the one
+                // way it can mislead — the whole-table validation is then the
+                // only thing between a wrong base and phantom code — so every
+                // write to a register drops what was recorded for it, not
+                // just another `lea`:
+                //
+                //  * registers `iced-x86` reports the instruction writing
+                //    (`mov r12, [rsp]`, `pop r12`, `xor r12, r12`), which is
+                //    only computed when the map has something to lose;
+                //  * the caller-saved set at every call, which no
+                //    instruction-level analysis can know because it is an ABI
+                //    fact rather than an encoding one. Both SysV and Win64
+                //    sets are cleared, since the image does not say which it
+                //    follows.
+                if !lea_targets.is_empty() {
+                    lea_targets.retain(|register, _| !clobbers(&step, *register));
+                }
                 if step.mnemonic == Mnemonic::Lea && step.op0_register != Register::None {
                     match step.ip_rel_target {
                         Some(target) => {
                             lea_targets.insert(step.op0_register, target);
                         }
-                        // A `lea` of something else into the register makes
-                        // whatever was there stale, and a stale entry that is
-                        // never removed is the one way this map could mislead.
                         None => {
                             lea_targets.remove(&step.op0_register);
                         }
@@ -393,7 +529,7 @@ impl<'data, 'view> Descent<'data, 'view> {
                         break;
                     }
                     Flow::IndirectJump => {
-                        for target in self.jump_table(&mine, &lea_targets, va) {
+                        for target in self.jump_table(&mine, &lea_targets, &step) {
                             if self.is_own_block(target, entry_va) {
                                 queue(&mut blocks, &visited, target);
                             }
@@ -550,8 +686,16 @@ impl<'data, 'view> Descent<'data, 'view> {
         &mut self,
         mine: &ClaimSet,
         lea_targets: &BTreeMap<Register, u64>,
-        jump_va: u64,
+        jump: &Step,
     ) -> Vec<u64> {
+        // `jmp [mem]` — every PLT stub, every IAT thunk — cannot be the
+        // register-dispatch form, so it never pays for the lookback. Checked
+        // from the instruction already decoded rather than after re-decoding
+        // sixteen more.
+        if jump.op0_register == Register::None {
+            return Vec::new();
+        }
+        let jump_va = jump.insn.va;
         let Some(region) = self.image.region_containing(jump_va) else {
             return Vec::new();
         };
@@ -639,11 +783,18 @@ impl<'data, 'view> Descent<'data, 'view> {
         // … preceded by the `lea` that materialized it, in the window or
         // hoisted out of it …
         let mut bases: Vec<u64> = Vec::new();
-        let windowed = before[..load_position].iter().rev().find_map(|step| {
-            (step.mnemonic == Mnemonic::Lea && step.op0_register == base_register)
-                .then_some(step.ip_rel_target)
-                .flatten()
-        });
+        let mut windowed = None;
+        for step in before[..load_position].iter().rev() {
+            if step.mnemonic == Mnemonic::Lea && step.op0_register == base_register {
+                windowed = step.ip_rel_target;
+                break;
+            }
+            // Something else wrote the base after the `lea` that set it, so
+            // whatever that `lea` computed is not what the dispatch reads.
+            if clobbers(step, base_register) {
+                break;
+            }
+        }
         bases.extend(windowed);
         if let Some(hoisted) = lea_targets.get(&base_register) {
             if Some(*hoisted) != windowed {
@@ -671,18 +822,76 @@ impl<'data, 'view> Descent<'data, 'view> {
                 guarded.push(step.op1_register);
             }
         }
-        let bound = before[..load_position].iter().rev().find_map(|step| {
-            (step.mnemonic == Mnemonic::Cmp && guarded.contains(&step.op0_register))
-                .then_some(step.immediate)
-                .flatten()
-        })?;
-        let entries = usize::try_from(bound.saturating_add(1))
+        let (cmp_position, cmp) =
+            before[..load_position]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, step)| {
+                    step.mnemonic == Mnemonic::Cmp && guarded.contains(&step.op0_register)
+                })?;
+        let entries = self.table_entry_count(cmp, &before[cmp_position + 1..])?;
+        Some((bases, entries))
+    }
+
+    /// How many entries the guard promises, read from the **branch that
+    /// consumes the `cmp`'s flags** rather than from the `cmp` alone.
+    ///
+    /// This is the second half of §4.4.2's "bounded", and getting it wrong put
+    /// phantom code in the canonical set. The two forms in the wild differ by
+    /// one entry and by one letter:
+    ///
+    /// ```text
+    /// cmp  i, N ; ja  default   ; GCC:  falls through for i <= N  ⇒ N + 1 entries
+    /// cmp  i, N ; jae default   ; LLVM: falls through for i <  N  ⇒ N     entries
+    /// ```
+    ///
+    /// Measured before the fix: on `/usr/bin/just` (Rust, so LLVM) 47 of the
+    /// first 60 matched dispatches use `jae`, and reading one entry too many
+    /// picked up the *next* table's first entry against this table's base —
+    /// 156 canonical instruction starts `objdump -d` disputes, one of them
+    /// 16 bytes off a real label and two bytes into an immediate.
+    ///
+    /// The inverted spellings (`jbe`/`jb` jumping *to* the dispatch rather
+    /// than away from it) carry the same two boundaries, so the rule is about
+    /// the boundary and not about the branch's direction: `a`/`be` include
+    /// `N`, `ae`/`b` exclude it.
+    ///
+    /// Everything else is refused. A signed form (`jg`, `jle`) does not bound
+    /// an index the table walk treats as unsigned, and `jne`/`je` bound
+    /// nothing at all — the PR's own rule is that a table with no recoverable
+    /// bound is not followed, and a `cmp` whose branch guards something else
+    /// entirely is exactly that case. (Constructed: `cmp $7,%rbp; jne skip`
+    /// in front of a real 2-entry table read 8 entries, claimed 3 phantom
+    /// starts, and — first claim being permanent — truncated one neighbouring
+    /// function to 4 bytes and stole two islands from another.)
+    ///
+    /// `after` is the window between the `cmp` and the jump. Anything in it
+    /// that writes flags kills the comparison, so the branch that follows is
+    /// consuming something else and the bound is not recoverable.
+    fn table_entry_count(&self, cmp: &Step, after: &[Step]) -> Option<usize> {
+        let bound = cmp.immediate?;
+        let mut branch = None;
+        for step in after {
+            if step.insn.flow == Flow::ConditionalJump {
+                branch = Some(step);
+                break;
+            }
+            if step.modifies_flags {
+                return None;
+            }
+        }
+        let entries = match branch?.condition_code {
+            // `i <= N` is in range.
+            ConditionCode::a | ConditionCode::be => bound.checked_add(1)?,
+            // `i < N` is in range.
+            ConditionCode::ae | ConditionCode::b => bound,
+            _ => return None,
+        };
+        let entries = usize::try_from(entries)
             .unwrap_or(MAX_JUMP_TABLE_ENTRIES)
             .min(MAX_JUMP_TABLE_ENTRIES);
-        if entries == 0 {
-            return None;
-        }
-        Some((bases, entries))
+        (entries > 0).then_some(entries)
     }
 
     /// Decode the last [`JUMP_TABLE_LOOKBACK`] instructions ending at
@@ -703,7 +912,14 @@ impl<'data, 'view> Descent<'data, 'view> {
         let mut steps: Vec<Step> = Vec::with_capacity(JUMP_TABLE_LOOKBACK + 1);
         let mut va = start;
         while va <= jump_va {
-            let Some(step) = self.decode_step(va) else {
+            if !self.budget.lookback() {
+                return Vec::new();
+            }
+            // Write tracking on: the windowed table-base candidate is only
+            // valid if nothing between the `lea` and the load overwrote the
+            // register, which is the same liveness question the hoisted map
+            // answers with `clobbers`.
+            let Some(step) = self.decode_step(va, true) else {
                 return Vec::new();
             };
             let Some(end) = step.insn.end_va() else {
@@ -733,11 +949,36 @@ impl<'data, 'view> Descent<'data, 'view> {
     /// One call rather than a decode followed by a re-decode: the operand
     /// detail lives on the raw `iced-x86` instruction, which is only valid
     /// until the next decode through the same decoder.
-    fn decode_step(&mut self, va: u64) -> Option<Step> {
+    fn decode_step(&mut self, va: u64, track_writes: bool) -> Option<Step> {
         let index = self.region_index(va)?;
-        let decoder = self.decoder(index)?;
-        let insn = decoder.decode(va)?;
-        let raw = decoder.last();
+        // Copied out of the decoder (`Instruction` is `Copy`) so the borrow
+        // ends here and the info factory — another field of `self` — can run.
+        let (insn, raw) = {
+            let decoder = self.decoder(index)?;
+            let insn = decoder.decode(va)?;
+            (insn, *decoder.last())
+        };
+        let mut writes_gprs = 0u16;
+        if track_writes {
+            for used in self
+                .info
+                .info_options(&raw, InstructionInfoOptions::NO_MEMORY_USAGE)
+                .used_registers()
+            {
+                if matches!(
+                    used.access(),
+                    OpAccess::Write
+                        | OpAccess::CondWrite
+                        | OpAccess::ReadWrite
+                        | OpAccess::ReadCondWrite
+                ) {
+                    if let Some(bit) = gpr_bit(used.register().full_register()) {
+                        writes_gprs |= bit;
+                    }
+                }
+            }
+        }
+        let raw = &raw;
         // Full registers throughout, so `eax` and `rax` compare equal: the
         // chain mixes widths (`movsxd rax, dword ptr [...]`) and comparing the
         // sub-register names would break the match on exactly the form the
@@ -764,6 +1005,9 @@ impl<'data, 'view> Descent<'data, 'view> {
                     | OpKind::Immediate32to64
             )
             .then(|| raw.immediate(1)),
+            condition_code: raw.condition_code(),
+            modifies_flags: raw.rflags_modified() != 0,
+            writes_gprs,
         })
     }
 

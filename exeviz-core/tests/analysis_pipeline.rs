@@ -464,3 +464,43 @@ fn check_hostile(label: &str, data: &[u8]) {
         "{label}"
     );
 }
+
+/// An unstripped PIE keeps its code tier (§4.8).
+///
+/// The fixture is `ET_DYN` at base 0 with its `.text` at `0x4e0` and 16 KiB of
+/// non-allocated `.debug_info` at `sh_addr == 0`. Treating a section with no
+/// address as part of the address space put that 16 KiB at VA 0, where
+/// first-claim trimming deleted every real section behind it — and the result
+/// was a valid, warning-free sidecar with an empty code tier, which is
+/// indistinguishable from a genuinely codeless input. Measured on the fixture:
+/// 6 canonical functions with the rule, 0 without it.
+#[test]
+fn an_unstripped_pie_keeps_its_code_tier() {
+    let features = analyze("elf/elf64-x86_64-pie-unstripped.elf");
+    assert!(
+        !features.code.functions.is_empty(),
+        "the shadow ate the code tier"
+    );
+    assert!(features.identity.discovery.canonical_function_count > 0);
+    assert!(features
+        .code
+        .functions
+        .iter()
+        .any(|f| f.entry_va == features.input.entry_va));
+    // The non-allocated sections are still *sections* — they just are not
+    // addresses. They carry no texture run, because they are not executable.
+    let debug = features
+        .container
+        .sections
+        .iter()
+        .find(|s| s.name == ".debug_info")
+        .expect("the fixture has one");
+    assert_eq!(debug.va, 0);
+    assert_eq!(debug.perms, 0);
+    assert!(!features
+        .code
+        .texture
+        .runs
+        .iter()
+        .any(|run| run.section == debug.index));
+}

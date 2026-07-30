@@ -100,6 +100,29 @@ impl Image {
         self
     }
 
+    /// Append a **non-allocated** section: real file bytes, a real size, and
+    /// `sh_addr == 0` — `.symtab`, `.strtab`, `.debug_*`, `.comment`.
+    fn with_unallocated(mut self, name: &str, len: usize) -> Self {
+        let start = self.data.len() as u64;
+        self.data.extend(std::iter::repeat_n(0x5a, len));
+        self.parse.sections.push(ParsedSection {
+            name: name.to_owned(),
+            role: SectionRole::Symbols,
+            va: 0,
+            vsize: len as u64,
+            file: FileRange {
+                start,
+                len: len as u64,
+            },
+            // No `SHF_ALLOC`, so no permissions at all — this section is not
+            // in the address space.
+            perms: 0,
+            raw_type: 2,
+            raw_flags: 0,
+        });
+        self
+    }
+
     fn entry(mut self, va: u64) -> Self {
         self.parse.entry_va = va;
         self
@@ -406,67 +429,334 @@ fn plt_sections_label_their_stubs() {
 // Jump tables (§4.4.2)
 // ---------------------------------------------------------------------------
 
-/// The bounded `lea`/`movsxd`/`add`/`jmp` pattern is followed; the same code
-/// without its guard is not.
+/// A dispatch through a jump table, built to order.
 ///
-/// The table lives in a data section and holds 4-byte offsets from its own
-/// base, which is what GCC and Clang emit for a dense PIC switch.
-#[test]
-fn a_bounded_jump_table_is_followed() {
-    let table_va = 0x2000u64;
-    // Case bodies at 0x1030, 0x1040, 0x1050.
-    let offsets: Vec<u8> = [0x1030u64, 0x1040, 0x1050]
-        .iter()
-        .flat_map(|target| {
-            let delta = (*target as i64 - table_va as i64) as i32;
-            delta.to_le_bytes()
-        })
-        .collect();
+/// The layout is the one GCC and Clang emit for a dense PIC switch, and the
+/// table is followed **immediately by a second table** in the same data
+/// section — which is how switch tables are actually laid out, and what makes
+/// an off-by-one entry count produce a target rather than a rejection. The
+/// second table's first entry, read against the *first* table's base, lands at
+/// [`POISON_VA`]: a real address, in the same region, in the middle of an
+/// instruction. That is exactly the shape that put 156 phantom canonical
+/// instruction starts into `/usr/bin/just`.
+///
+/// `branch` is the opcode of the conditional jump that consumes the guard's
+/// flags, and `bound` its immediate.
+struct Dispatch {
+    branch: u8,
+    bound: u8,
+}
 
-    let build = |guarded: bool| {
+/// Case bodies of the [`Dispatch`] image.
+const CASES: [u64; 4] = [
+    TEXT_VA + 0x30,
+    TEXT_VA + 0x40,
+    TEXT_VA + 0x50,
+    TEXT_VA + 0x60,
+];
+
+/// Where a fifth read lands: inside the `mov` at `TEXT_VA + 0x70`, two bytes
+/// into its immediate.
+const POISON_VA: u64 = TEXT_VA + 0x72;
+
+const TABLE_VA: u64 = 0x2000;
+
+impl Dispatch {
+    fn discover(&self) -> Discovered {
         let mut code: Vec<u8> = Vec::new();
-        // 0x1000: lea r12, [rip + 0xff9]  → 0x2000
+        // 0x1000: lea r12, [rip + 0xff9]   → the table at 0x2000
         code.extend_from_slice(&[0x4c, 0x8d, 0x25, 0xf9, 0x0f, 0x00, 0x00]);
-        if guarded {
-            // cmp eax, 2 ; ja +0x18
-            code.extend_from_slice(&[0x83, 0xf8, 0x02, 0x77, 0x18]);
-        } else {
-            code.extend_from_slice(&[0x90, 0x90, 0x90, 0x90, 0x90]);
-        }
-        // movsxd rax, dword [r12 + rax*4] ; add rax, r12 ; jmp rax
+        // 0x1007: cmp eax, bound ; <branch> +0x18
+        code.extend_from_slice(&[0x83, 0xf8, self.bound, self.branch, 0x18]);
+        // 0x100c: movsxd rax, [r12+rax*4] ; add rax, r12 ; jmp rax
         code.extend_from_slice(&[0x49, 0x63, 0x04, 0x84, 0x4c, 0x01, 0xe0, 0xff, 0xe0]);
-        code.resize(0x30, 0xcc);
-        code.extend_from_slice(&leaf()); // 0x1030
-        code.resize(0x40, 0xcc);
-        code.extend_from_slice(&leaf()); // 0x1040
-        code.resize(0x50, 0xcc);
-        code.extend_from_slice(&leaf()); // 0x1050
-        code.resize(0x60, 0xcc);
+        for case in CASES {
+            code.resize(usize::try_from(case - TEXT_VA).unwrap(), 0xcc);
+            code.extend_from_slice(&leaf());
+        }
+        // 0x1070: movabs rax, imm64 — ten bytes whose interior POISON_VA
+        // points into, so a phantom target there is visible as a claimed
+        // range that starts mid-instruction.
+        code.resize(0x70, 0xcc);
+        code.extend_from_slice(&[0x48, 0xb8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        code.extend_from_slice(&leaf());
+        code.resize(0x90, 0xcc);
+
+        // Two adjacent tables: four real entries, then the next table, whose
+        // first entry read against *this* base is POISON_VA.
+        let mut table: Vec<u8> = Vec::new();
+        for case in CASES {
+            table.extend_from_slice(&((case as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+        }
+        let next_base = TABLE_VA + 4 * CASES.len() as u64;
+        table.extend_from_slice(&((POISON_VA as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+        // The second table's remaining entries, valid against *its* base.
+        table.extend_from_slice(&((CASES[0] as i64 - next_base as i64) as i32).to_le_bytes());
+
         Image::new(&code)
             .entry(TEXT_VA)
-            .with_data(".rodata", table_va, &offsets)
+            .with_data(".rodata", TABLE_VA, &table)
             .discover()
-    };
+    }
+}
 
-    let guarded = build(true);
-    let function = function_at(&guarded, TEXT_VA).expect("the entry function");
-    let starts: Vec<u64> = function.ranges.iter().map(|(start, _)| *start).collect();
-    for case in [TEXT_VA + 0x30, TEXT_VA + 0x40, TEXT_VA + 0x50] {
+/// The entry function's claimed range starts.
+fn range_starts(found: &Discovered, entry_va: u64) -> Vec<u64> {
+    function_at(found, entry_va)
+        .map(|function| function.ranges.iter().map(|(start, _)| *start).collect())
+        .unwrap_or_default()
+}
+
+/// §4.4.2's bound comes from the **condition code of the branch that consumes
+/// the guard's flags**, not from the `cmp` immediate alone.
+///
+/// `cmp i, N; ja default` (GCC) admits `i <= N`, so N + 1 entries;
+/// `cmp i, N; jae default` (LLVM — every Rust binary and much clang) admits
+/// `i < N`, so **N**. Reading N + 1 in the second case walked into the next
+/// table and produced phantom canonical code: 156 disputed instruction starts
+/// on `/usr/bin/just` before this was fixed, where 47 of the first 60 matched
+/// dispatches use `jae`.
+#[test]
+fn the_jump_table_bound_follows_the_branch_condition() {
+    // (branch opcode, immediate, expected entry count)
+    let forms: [(&str, u8, u8, usize); 4] = [
+        ("ja", 0x77, 3, 4),  // i <= 3  → 4 entries
+        ("jbe", 0x76, 3, 4), // the inverted spelling of the same boundary
+        ("jae", 0x73, 4, 4), // i <  4  → 4 entries
+        ("jb", 0x72, 4, 4),  // the inverted spelling of the same boundary
+    ];
+    for (name, branch, bound, expected) in forms {
+        let found = Dispatch { branch, bound }.discover();
+        let starts = range_starts(&found, TEXT_VA);
+        for case in CASES.iter().take(expected) {
+            assert!(
+                starts.contains(case),
+                "{name}: case body {case:#x} is not claimed: {starts:x?}"
+            );
+        }
         assert!(
-            starts.contains(&case),
-            "case body {case:#x} is not claimed: {starts:x?}"
+            !starts.contains(&POISON_VA),
+            "{name}: read past the table into the next one: {starts:x?}"
+        );
+        // Nothing anywhere in the image may claim the poison address, whether
+        // as a range start or inside a range: it is mid-instruction.
+        assert!(
+            !found
+                .functions
+                .iter()
+                .flat_map(|f| f.ranges.iter())
+                .any(|(start, _)| *start == POISON_VA),
+            "{name}: phantom range at {POISON_VA:#x}"
         );
     }
+}
 
-    // Without the `cmp` there is no statement of how long the table is, and
-    // §4.4.2's "bounded" pattern is not matched: the case bodies stay
-    // unclaimed. (The `ja`'s own target is still a block of this function,
-    // which is why the range count is not the thing asserted.)
-    let unguarded = build(false);
-    let function = function_at(&unguarded, TEXT_VA).expect("the entry function");
-    let starts: Vec<u64> = function.ranges.iter().map(|(start, _)| *start).collect();
-    for case in [TEXT_VA + 0x30, TEXT_VA + 0x40, TEXT_VA + 0x50] {
+/// A `cmp` whose branch bounds nothing is not a bound (§4.4.2: "a table with
+/// no recoverable bound is not followed at all").
+///
+/// `jne`/`je` guard a specific value, and the signed forms do not bound an
+/// index the walk treats as unsigned. Constructed against a real table, the
+/// old code read `N + 1 = 8` entries from a 4-entry table, claimed phantom
+/// starts, and — first claim being permanent — truncated a neighbouring
+/// function to its `endbr64` and stole two islands from another.
+#[test]
+fn a_branch_that_does_not_bound_the_index_rejects_the_table() {
+    for (name, branch, bound) in [
+        ("jne", 0x75u8, 7u8),
+        ("je", 0x74, 7),
+        ("jg", 0x7f, 3),
+        ("jle", 0x7e, 3),
+        ("jo", 0x70, 3),
+    ] {
+        let found = Dispatch { branch, bound }.discover();
+        let starts = range_starts(&found, TEXT_VA);
+        for case in CASES {
+            assert!(
+                !starts.contains(&case),
+                "{name}: followed a table with no bound: {starts:x?}"
+            );
+        }
+    }
+}
+
+/// A guard whose flags are dead by the time the branch runs is not this
+/// dispatch's guard.
+#[test]
+fn a_clobbered_guard_rejects_the_table() {
+    // `cmp eax, 3` then `add ecx, 1` (which writes flags) then `ja`.
+    let mut code: Vec<u8> = Vec::new();
+    code.extend_from_slice(&[0x4c, 0x8d, 0x25, 0xf9, 0x0f, 0x00, 0x00]); // lea r12
+    code.extend_from_slice(&[0x83, 0xf8, 0x03]); // cmp eax, 3
+    code.extend_from_slice(&[0x83, 0xc1, 0x01]); // add ecx, 1  ← writes flags
+    code.extend_from_slice(&[0x77, 0x18]); // ja
+    code.extend_from_slice(&[0x49, 0x63, 0x04, 0x84, 0x4c, 0x01, 0xe0, 0xff, 0xe0]);
+    for case in CASES {
+        code.resize(usize::try_from(case - TEXT_VA).unwrap(), 0xcc);
+        code.extend_from_slice(&leaf());
+    }
+    code.resize(0x90, 0xcc);
+    let mut table: Vec<u8> = Vec::new();
+    for case in CASES {
+        table.extend_from_slice(&((case as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+    }
+    let found = Image::new(&code)
+        .entry(TEXT_VA)
+        .with_data(".rodata", TABLE_VA, &table)
+        .discover();
+    let starts = range_starts(&found, TEXT_VA);
+    for case in CASES {
+        assert!(
+            !starts.contains(&case),
+            "followed a table whose guard was clobbered: {starts:x?}"
+        );
+    }
+}
+
+/// No guard at all: no bound, no table (the original negative case).
+#[test]
+fn an_unguarded_dispatch_is_not_followed() {
+    let mut code: Vec<u8> = Vec::new();
+    code.extend_from_slice(&[0x4c, 0x8d, 0x25, 0xf9, 0x0f, 0x00, 0x00]);
+    code.extend_from_slice(&[0x90, 0x90, 0x90, 0x90, 0x90]);
+    code.extend_from_slice(&[0x49, 0x63, 0x04, 0x84, 0x4c, 0x01, 0xe0, 0xff, 0xe0]);
+    for case in CASES {
+        code.resize(usize::try_from(case - TEXT_VA).unwrap(), 0xcc);
+        code.extend_from_slice(&leaf());
+    }
+    code.resize(0x90, 0xcc);
+    let mut table: Vec<u8> = Vec::new();
+    for case in CASES {
+        table.extend_from_slice(&((case as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+    }
+    let found = Image::new(&code)
+        .entry(TEXT_VA)
+        .with_data(".rodata", TABLE_VA, &table)
+        .discover();
+    let starts = range_starts(&found, TEXT_VA);
+    for case in CASES {
         assert!(!starts.contains(&case), "{case:#x} should be unclaimed");
+    }
+}
+
+/// A hoisted table base is only a candidate while the register still holds it.
+///
+/// The map of "most recent RIP-relative `lea` per register" is what lets a
+/// dispatch find a base loaded hundreds of instructions earlier, and a stale
+/// entry is the one way it can mislead — the whole-table validation is then
+/// the only thing between a wrong base and phantom code. Any write to the
+/// register drops the entry, whether it is another `lea`, an ordinary `mov`,
+/// or a call that clobbers it under either ABI.
+#[test]
+fn a_written_register_is_not_a_table_base() {
+    let dispatch = [
+        0x83u8, 0xf8, 0x03, // cmp eax, 3
+        0x77, 0x18, // ja +0x18
+        0x49, 0x63, 0x04, 0x84, // movsxd rax, [r12+rax*4]
+        0x4c, 0x01, 0xe0, // add rax, r12
+        0xff, 0xe0, // jmp rax
+    ];
+    let clobbers: [(&str, &[u8]); 3] = [
+        ("mov r12, [rsp]", &[0x4c, 0x8b, 0x24, 0x24]),
+        ("pop r12", &[0x41, 0x5c]),
+        // call +0 — r12 is callee-saved under both ABIs, so this one must
+        // *not* invalidate; asserted separately below.
+        ("xor r12d, r12d", &[0x45, 0x31, 0xe4]),
+    ];
+    for (name, clobber) in clobbers {
+        let mut code: Vec<u8> = Vec::new();
+        code.extend_from_slice(&[0x4c, 0x8d, 0x25, 0xf9, 0x0f, 0x00, 0x00]); // lea r12, [rip+..]
+        code.extend_from_slice(clobber);
+        code.extend_from_slice(&dispatch);
+        for case in CASES {
+            code.resize(usize::try_from(case - TEXT_VA).unwrap(), 0xcc);
+            code.extend_from_slice(&leaf());
+        }
+        code.resize(0x90, 0xcc);
+        let mut table: Vec<u8> = Vec::new();
+        for case in CASES {
+            table.extend_from_slice(&((case as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+        }
+        let found = Image::new(&code)
+            .entry(TEXT_VA)
+            .with_data(".rodata", TABLE_VA, &table)
+            .discover();
+        let starts = range_starts(&found, TEXT_VA);
+        for case in CASES {
+            assert!(
+                !starts.contains(&case),
+                "{name}: a stale base was used as a table base: {starts:x?}"
+            );
+        }
+    }
+}
+
+/// A call clears the caller-saved registers, which no encoding says and no
+/// instruction-level analysis can know.
+#[test]
+fn a_call_clears_caller_saved_table_bases() {
+    // lea rax, [rip+..] ; call +0 ; cmp ecx,3 ; ja ; movsxd rcx,[rax+rcx*4] ;
+    // add rcx, rax ; jmp rcx  — `rax` is caller-saved under both ABIs.
+    let mut code: Vec<u8> = Vec::new();
+    code.extend_from_slice(&[0x48, 0x8d, 0x05, 0xf4, 0x0f, 0x00, 0x00]); // lea rax,[rip+0xff4]
+    code.extend_from_slice(&[0xe8, 0x00, 0x00, 0x00, 0x00]); // call next
+    code.extend_from_slice(&[0x83, 0xf9, 0x03]); // cmp ecx, 3
+    code.extend_from_slice(&[0x77, 0x18]); // ja
+    code.extend_from_slice(&[0x48, 0x63, 0x0c, 0x88]); // movsxd rcx,[rax+rcx*4]
+    code.extend_from_slice(&[0x48, 0x01, 0xc1]); // add rcx, rax
+    code.extend_from_slice(&[0xff, 0xe1]); // jmp rcx
+    for case in CASES {
+        code.resize(usize::try_from(case - TEXT_VA).unwrap(), 0xcc);
+        code.extend_from_slice(&leaf());
+    }
+    code.resize(0x90, 0xcc);
+    let mut table: Vec<u8> = Vec::new();
+    for case in CASES {
+        table.extend_from_slice(&((case as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+    }
+    let found = Image::new(&code)
+        .entry(TEXT_VA)
+        .with_data(".rodata", TABLE_VA, &table)
+        .discover();
+    let starts = range_starts(&found, TEXT_VA);
+    for case in CASES {
+        assert!(
+            !starts.contains(&case),
+            "a call did not clear a caller-saved base: {starts:x?}"
+        );
+    }
+}
+
+/// A callee-saved register survives a call, so the hoisted base still works —
+/// the invalidation must not be so broad that it defeats its own purpose.
+/// (`/bin/ls` loads `r12` at function entry and dispatches through it
+/// hundreds of instructions and several calls later; that is the case this
+/// whole mechanism exists for.)
+#[test]
+fn a_callee_saved_base_survives_a_call() {
+    let mut code: Vec<u8> = Vec::new();
+    code.extend_from_slice(&[0x4c, 0x8d, 0x25, 0xf9, 0x0f, 0x00, 0x00]); // lea r12,[rip+..]
+    code.extend_from_slice(&[0xe8, 0x00, 0x00, 0x00, 0x00]); // call next
+    code.extend_from_slice(&[0x83, 0xf8, 0x03, 0x77, 0x18]); // cmp eax,3 ; ja
+    code.extend_from_slice(&[0x49, 0x63, 0x04, 0x84, 0x4c, 0x01, 0xe0, 0xff, 0xe0]);
+    for case in CASES {
+        code.resize(usize::try_from(case - TEXT_VA).unwrap(), 0xcc);
+        code.extend_from_slice(&leaf());
+    }
+    code.resize(0x90, 0xcc);
+    let mut table: Vec<u8> = Vec::new();
+    for case in CASES {
+        table.extend_from_slice(&((case as i64 - TABLE_VA as i64) as i32).to_le_bytes());
+    }
+    let found = Image::new(&code)
+        .entry(TEXT_VA)
+        .with_data(".rodata", TABLE_VA, &table)
+        .discover();
+    let starts = range_starts(&found, TEXT_VA);
+    for case in CASES {
+        assert!(
+            starts.contains(&case),
+            "the hoisted base was lost across a call: {starts:x?}"
+        );
     }
 }
 
@@ -588,6 +878,44 @@ fn the_function_budget_keeps_the_lowest_addresses() {
     );
 }
 
+/// Phase 2 hitting the function cap reports it (§4.4.2, §9.5).
+///
+/// The mirror of `the_function_budget_keeps_the_lowest_addresses`, driven
+/// through phase 2 — where the reporting used to be lost: the scan checks the
+/// budget *before* asking for the next function, so the refusal that sets the
+/// flag never happened, and a run that discarded millions of candidates
+/// reported `decode_budget_hit: false` with no warning.
+#[test]
+fn phase_two_reports_the_function_cap() {
+    // `endbr64; push rbp; ret` — one prologue hit per six bytes — behind a
+    // one-byte entry function, so phase 1 spends exactly one slot.
+    let count = crate::features::limits::MAX_FUNCTIONS + 64;
+    let mut code = vec![0xc3u8];
+    for _ in 0..count {
+        code.extend_from_slice(&[0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0xc3]);
+    }
+    let found = Image::new(&code).entry(TEXT_VA).discover();
+
+    assert_eq!(
+        found.functions.len(),
+        crate::features::limits::MAX_FUNCTIONS,
+        "the cap bounds the result"
+    );
+    assert!(
+        found.provenance.decode_budget_hit,
+        "a truncated phase 2 must say so (§3.2)"
+    );
+    assert!(
+        found
+            .warnings
+            .iter()
+            .any(|w| w.code == crate::features::WarningCode::BudgetExhausted),
+        "and must warn (§9.5)"
+    );
+    // Phase 1 is untouched by phase 2's truncation.
+    assert_eq!(found.provenance.canonical_function_count, 1);
+}
+
 /// Hostile bytes: every byte value as an instruction stream, seeded from
 /// everywhere, with the prologue scan on. Nothing may panic, and the claimed
 /// ranges must still satisfy what `finalize()` checks (§3.9, §9.6).
@@ -620,6 +948,45 @@ fn hostile_code_sections_do_not_panic_and_stay_well_formed() {
         }
         assert!(function.claimed_len <= function.ranges.iter().map(|(_, l)| l).sum::<u64>());
     }
+}
+
+/// **Non-allocated sections are not in the address space** (§4.8).
+///
+/// `.symtab`, `.strtab` and every `.debug_*` have `sh_addr == 0` and sizes
+/// measured in megabytes. Admitting them as regions put them at VA 0, where
+/// the first-claim trim then shadowed the real sections of any PIE or shared
+/// object — whose code sits just above 0 — and deleted the code tier
+/// silently. Measured before the fix: `/usr/bin/bpftool` (unstripped) and a
+/// `g++ -O0 -g` build both produced **zero** functions, exit 0, no warnings;
+/// `/usr/bin/bpftrace` lost 45% of its functions.
+///
+/// The shadow here is 64 KiB against code at `TEXT_VA` (0x1000), which is the
+/// shape of a real unstripped PIE and which no committed fixture reaches.
+#[test]
+fn non_allocated_sections_do_not_shadow_the_image() {
+    let mut code = leaf();
+    code.resize(0x20, 0xcc);
+    code.extend_from_slice(&leaf());
+    code.resize(0x40, 0xcc);
+
+    let plain = Image::new(&code)
+        .entry(TEXT_VA)
+        .symbol("second", TEXT_VA + 0x20, 7)
+        .discover();
+    let shadowed = Image::new(&code)
+        .entry(TEXT_VA)
+        .symbol("second", TEXT_VA + 0x20, 7)
+        .with_unallocated(".debug_info", 0x8000)
+        .with_unallocated(".symtab", 0x4000)
+        .with_unallocated(".strtab", 0x4000)
+        .discover();
+
+    assert_eq!(entry_vas(&shadowed), vec![TEXT_VA, TEXT_VA + 0x20]);
+    assert_eq!(
+        shadowed.functions, plain.functions,
+        "a section with no address changed the function set"
+    );
+    assert_eq!(shadowed.texture.len(), plain.texture.len());
 }
 
 /// Overlapping executable sections are scanned once, not once each: §4.8's

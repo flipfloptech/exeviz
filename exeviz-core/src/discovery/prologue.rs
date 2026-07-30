@@ -198,6 +198,15 @@ pub(crate) fn scan(descent: &mut Descent<'_, '_>, bitness: Bitness) {
             worklist.insert(va, Discovery::PrologueScan);
             descent.run(&mut worklist, false);
             if descent.budget_exhausted() {
+                // §4.4.2: "exceeding either sets `BudgetExhausted` and
+                // `decode_budget_hit`". A refusal sets it by itself, but this
+                // return abandons the rest of the image *before* asking for
+                // anything, so the flag has to be set here — the last descent
+                // may have consumed the final slot without being refused, and
+                // then 11.7 million unexamined candidates went unreported
+                // (measured: exactly `MAX_FUNCTIONS` records with
+                // `decode_budget_hit: false`).
+                descent.note_budget_hit();
                 return;
             }
             // Advance past whatever the descent claimed here, or by one byte

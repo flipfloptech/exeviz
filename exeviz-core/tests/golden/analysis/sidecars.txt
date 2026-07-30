@@ -13,6 +13,7 @@
 elf/elf32-i386-dyn.elf                     371485  3a21738feb7fea74f94457d35f1d0868b816b17f0bfc2cfc01e79df7b7491c11
 elf/elf64-aarch64-dyn.elf                  373783  79bddf4d0eee5a865804c18373175f3ea19223436fdbb1f5bf8df18a7648809b
 elf/elf64-x86_64-dyn.elf                   376990  86ba999b816666f5d5de788ab55f444ae49bde386a3bb198295440a551d62704
+elf/elf64-x86_64-pie-unstripped.elf        443155  11be35fd8f3dd886b5c7f42a6a9aaae8c0f628fbb7e7885ef57c2cf2ac320630
 elf/elf64-x86_64-so.elf                    376740  bd2aff0b14fe8863496970deee866872addf4151dd8b6f6f1fa2b17d6e3da2c6
 elf/elf64-x86_64-static-stripped.elf       363378  f5250ed42fc57c2cdd9755f8c2a85f2b63149366416860689ab7115b84d002ea
 elf/elf64be-ppc64-exec.elf                 373725  da141d80f77a5c449901af7f08f49d6c3cdc05964713c77bbd4b7dfa17990fae

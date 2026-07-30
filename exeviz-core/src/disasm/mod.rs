@@ -32,7 +32,9 @@
 //! `iced-x86` is a table-driven pure-Rust decoder with no floating point. Two
 //! runs on two machines decode the same bytes identically (§10).
 
-use iced_x86::{Decoder as IcedDecoder, DecoderOptions, FlowControl, Instruction, Register};
+use iced_x86::{
+    Decoder as IcedDecoder, DecoderOptions, FlowControl, Instruction, Mnemonic, Register,
+};
 
 use crate::container::ContainerArch;
 
@@ -101,9 +103,12 @@ pub enum Flow {
     ConditionalJump,
     /// `ret`, `iret`, `retf`: does not fall through.
     Return,
-    /// `int3`, `int n`, `ud2`, `hlt`, and anything else that leaves the block
-    /// without naming a successor. Padding between functions is usually a run
-    /// of these (§3.6 class 10).
+    /// `int3`, `ud2`, `hlt`, and anything else that leaves the block without
+    /// naming a successor. Padding between functions is usually a run of
+    /// these (§3.6 class 10).
+    ///
+    /// **`int n` is not one of these** — see [`Flow::Sequential`]'s producer
+    /// in `Decoder::summarize`.
     Trap,
     /// The bytes are not an instruction (§9.4). Ends the block and counts.
     Invalid,
@@ -281,6 +286,20 @@ impl<'data> Decoder<'data> {
             FlowControl::IndirectBranch => Flow::IndirectJump,
             FlowControl::ConditionalBranch => Flow::ConditionalJump,
             FlowControl::Return => Flow::Return,
+            // `int n` returns to the instruction after it — it is the syscall
+            // mechanism of every 32-bit Linux binary, one of the two ISAs
+            // Tier 2 covers, and treating it as a block end truncated every
+            // function at its first `int $0x80`. Its siblings genuinely do
+            // not name a successor: `int3` is a breakpoint (and the byte
+            // functions are padded with), `int1` is ICEBP, `into` traps only
+            // on overflow but is a one-byte relic no compiler emits, and
+            // `ud2` is `FlowControl::Exception`.
+            //
+            // The cost of the other direction is bounded and small: the
+            // Windows fail-fast forms (`int 0x29`, `int 0x2c`) do not return,
+            // so descent decodes whatever follows them — in practice the
+            // padding that ends the function, which traps immediately.
+            FlowControl::Interrupt if instruction.mnemonic() == Mnemonic::Int => Flow::Sequential,
             FlowControl::Interrupt | FlowControl::Exception => Flow::Trap,
             // A transaction's abort target is not static control flow, and
             // `xend`/`xabort` fall through like any other instruction.

@@ -167,3 +167,40 @@ fn bitness_follows_the_container_arch() {
         None
     );
 }
+
+/// `int n` returns; `int3`, `int1` and `ud2` do not.
+///
+/// `int $0x80` is the syscall mechanism of every 32-bit Linux binary — one of
+/// the two ISAs Tier 2 covers — and classifying it as a block end truncated
+/// every function at its first syscall. Its siblings genuinely name no
+/// successor, and `int3` is also the byte functions are padded with, so
+/// getting the distinction wrong in the other direction would run descent
+/// through the padding into the next function.
+#[test]
+fn int_n_falls_through_but_int3_does_not() {
+    for bitness in [Bitness::Bits32, Bitness::Bits64] {
+        let mut decoder = Decoder::new(bitness, &[0xcd, 0x80, 0xcc, 0xf1, 0x0f, 0x0b], 0x1000);
+        let int80 = decoder.decode(0x1000).expect("int 0x80");
+        assert_eq!(int80.len, 2);
+        assert_eq!(int80.flow, Flow::Sequential, "{bitness:?}: int n returns");
+        assert!(int80.flow.falls_through());
+        assert!(!int80.flow.ends_block());
+
+        let int3 = decoder.decode(0x1002).expect("int3");
+        assert_eq!(int3.flow, Flow::Trap, "{bitness:?}: int3 is a breakpoint");
+        let int1 = decoder.decode(0x1003).expect("int1");
+        assert_eq!(int1.flow, Flow::Trap);
+        let ud2 = decoder.decode(0x1004).expect("ud2");
+        assert_eq!(ud2.flow, Flow::Trap);
+    }
+}
+
+/// The 64-bit `syscall` instruction was never affected — `iced-x86` reports it
+/// as a call, which falls through — but it is the other half of the same
+/// question, so it is pinned here too.
+#[test]
+fn syscall_falls_through() {
+    let mut decoder = Decoder::new(Bitness::Bits64, &[0x0f, 0x05], 0x1000);
+    let insn = decoder.decode(0x1000).expect("syscall");
+    assert!(insn.flow.falls_through());
+}

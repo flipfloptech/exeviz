@@ -38,13 +38,14 @@ mod support;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::process::Command;
 
 use exeviz_core::analysis;
 use exeviz_core::features::Features;
 use exeviz_render::plate::{ArcWeighting, RenderOpts};
 use exeviz_render::plates::{self, PlateRef};
 use exeviz_render::png::{self, PngMetadata};
-use support::{all_fixtures, fixtures_dir, GOLDEN_TOOL_VERSION};
+use support::{all_fixtures, fixtures_dir, scratch, EXEVIZ, GOLDEN_TOOL_VERSION};
 
 const REGENERATE: &str = "regenerate with: cargo test -p exeviz-cli --test golden_images \
                           -- --ignored regenerate";
@@ -151,6 +152,17 @@ fn header() -> String {
          # A row may move only alongside the owning plate's PLATE_VERSION bump, or an\n\
          # upstream ANALYSIS_VERSION / NORMALIZATION_VERSION bump \
          (§11.9; scripts/golden-version-rule.sh).\n\
+         # A row *added* for a new fixture needs no bump: a new input is not a moved\n\
+         # output, and the rule compares the rows both sides have.\n\
+         #\n\
+         # NOT A PALETTE FREEZE. The anchors these hashes were cut from are PR 9's\n\
+         # placeholders: Resolved Question 2's print proof (all eight families proofed\n\
+         # on paper, signed off per family) is still open. The PR plan made it PR 10's\n\
+         # gate; it is an artefact outside an implementer's control, so it is carried\n\
+         # to **PR 12**, whose furniture work already bumps both PLATE_VERSIONs and\n\
+         # regenerates every row — the change rides that bump at zero marginal cost.\n\
+         # Read this table as \"what the code currently draws\", not as \"what was\n\
+         # chosen\".\n\
          #\n\
          # plate      size  fixture                                      \
          blake3(png)\n"
@@ -235,6 +247,63 @@ fn the_table_covers_every_fixture_and_plate_at_both_sizes() {
         golden.len(),
         plates::all().len() * (fixtures.len() + 1),
         "the table has rows nothing produces; {REGENERATE}"
+    );
+}
+
+/// **The shipped binary writes the bytes this table records.**
+///
+/// Everything above calls the library directly, which pins the plate and the
+/// encoder but *not* the path a user takes. Those diverged the moment
+/// `render` started encoding through `png::encode_owned` (the owned,
+/// demultiply-in-place form that halves peak RSS at §12.3's 8192² ceiling)
+/// while this harness kept calling `png::encode`. The two are documented as
+/// byte-identical and unit-tested as byte-identical; this is the end-to-end
+/// half, so a golden can never again describe something no user receives.
+///
+/// One fixture is enough: the divergence would be in the encoder, which is
+/// input-independent. Rendering all of them a second time through 29 process
+/// spawns would buy nothing and cost a minute.
+#[test]
+fn the_binary_writes_what_the_golden_table_records() {
+    let fixture = "elf/elf64-x86_64-dyn.elf";
+    let directory = scratch("golden-cli");
+    let sidecar = directory.join("normalized.json");
+    let png = directory.join("cli.png");
+
+    // The table normalizes `tool_version`, so the sidecar handed to the binary
+    // has to carry the same token — otherwise the `tEXt` chunk differs and the
+    // hashes cannot be compared at all.
+    let path = fixtures_dir().join(fixture);
+    let data = std::fs::read(&path).expect("a fixture");
+    let mut features = analysis::analyze(&data, fixture).expect("it analyzes");
+    features.tool_version = GOLDEN_TOOL_VERSION.to_owned();
+    std::fs::write(&sidecar, features.to_canonical_json()).expect("scratch write");
+
+    let status = Command::new(EXEVIZ)
+        .args([
+            "render",
+            "--features",
+            sidecar.to_str().expect("utf-8"),
+            "--size",
+            &FAST_SIZE.to_string(),
+            "--out",
+            png.to_str().expect("utf-8"),
+        ])
+        .status()
+        .expect("running exeviz");
+    assert!(status.success(), "render failed: {status}");
+
+    let written = blake3::hash(&std::fs::read(&png).expect("written"))
+        .to_hex()
+        .to_string();
+    let prefix = format!("{:<10} {:<5} {:<44} ", "tapestry", FAST_SIZE, fixture);
+    let row = read_golden()
+        .into_iter()
+        .find(|line| line.starts_with(&prefix))
+        .expect("a golden row for this fixture");
+    assert!(
+        row.ends_with(&written),
+        "the binary wrote {written}, the table records\n  {row}\n{REGENERATE}"
     );
 }
 

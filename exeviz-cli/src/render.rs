@@ -16,17 +16,17 @@
 //!
 //! # The flags this subcommand takes today
 //!
-//! §8.1 lists seven; this PR wires five of them —
-//! `--plate/--out/--size/--features/--emit-features/--no-furniture` and
-//! `--no-prologue-scan`. Two are deliberately absent, on the same principle
-//! `cli.rs` already applies to `--raw-salvage`: a flag that changes nothing
-//! would be a quieter lie than one that is not accepted.
+//! §8.1 lists seven; this PR wires six of them —
+//! `--plate/--out/--size/--arc-weighting/--features/--emit-features/--no-furniture`
+//! and `--no-prologue-scan`. One is deliberately absent: `--raw-salvage`
+//! selects an analysis pipeline that does not exist yet (PR 17), and accepting
+//! a flag that selects nothing would be a quieter lie than rejecting it.
 //!
-//! * `--arc-weighting` is mandala section-arc geometry (§7.2.1). §8.2 says the
-//!   tapestry ignores it, and the mandala is PR 11 — so today the flag could
-//!   only ever be a no-op. PR 11 wires it with the plate that consumes it.
-//! * `--raw-salvage` selects an analysis pipeline that does not exist yet
-//!   (PR 17).
+//! `--arc-weighting` is accepted and passed straight into `RenderOpts`. §8.2
+//! specifies it that way — "Accepted with any plate selection; plates without
+//! VA-arc geometry (the tapestry) ignore it" — so a plate ignoring it is the
+//! documented behaviour rather than a no-op flag. PR 11's mandala reads the
+//! same field with no CLI change.
 //!
 //! # Output paths
 //!
@@ -90,7 +90,12 @@ pub(crate) fn run(args: &RenderArgs) -> Result<(), CliError> {
             .render(&features, &opts)
             .map_err(|error| render_error(*plate, &error))?;
         let metadata = PngMetadata::new(&features, *plate);
-        let bytes = png::encode(&pixmap, &metadata).map_err(|error| {
+        // `encode_owned`: the CLI is the one caller that owns its pixmap and
+        // has no further use for it, and at §12.3's 8192² ceiling the borrowed
+        // form's second RGBA buffer is 256 MiB of peak RSS for nothing. The
+        // encoded bytes are identical either way (§7.4.4's settings live in one
+        // place, and `take_demultiplied` is the same loop in place).
+        let bytes = png::encode_owned(pixmap, &metadata).map_err(|error| {
             CliError::Output(format!("encoding the {} plate: {error}", plate.id()))
         })?;
         let path = destination.path_for(plate.id());
@@ -342,6 +347,7 @@ mod tests {
             plate: None,
             out: None,
             size: 2_048,
+            arc_weighting: exeviz_render::ArcWeighting::Sqrt,
             features: None,
             emit_features: None,
             no_furniture: false,

@@ -39,6 +39,28 @@
 //! §8.2 says so outright: it is mandala section-arc geometry, and the tapestry
 //! has no VA arcs. It is accepted with any plate selection and ignored by this
 //! one.
+//!
+//! # Output-defining decisions this plate froze, and where they live
+//!
+//! Four things decide pixels that §7.3 does not fix, and all four are now in
+//! committed golden hashes. They are listed here because a reader looking for
+//! "why does it draw *that*" arrives at this module, and because §2.4 exists so
+//! that a deviation is met where the rule lives — an index is the closest a
+//! plate can get to that from inside the code.
+//!
+//! | Decision | Design text | Where it is specified |
+//! |---|---|---|
+//! | entry marker also requires `entry_va != 0` | §7.3.7 says only `format != Raw` | `draw_entry_marker`, below |
+//! | grain is a nine-rung ladder | §7.3.5 says continuous `±(0.006 × level)` | `color::GRAIN_LADDER_HALF` |
+//! | entropy keys the colour at `e_q >> 4` | §7.3.5 does not quantize | `color::ENTROPY_SHIFT` |
+//! | cell → pixel is an exact integer box filter | §7.3.1 says only "nearest-edge alignment" | `GridRegion`, `Coverage`, below |
+//!
+//! Only the first contradicts the design's text rather than filling a gap in
+//! it, so only the first needs a doc edit: **§7.3.7's normative sentence should
+//! read `format != Raw` *and* `entry_va != 0`**, with the reasoning
+//! `draw_entry_marker` records. That edit is not made here because this PR's
+//! copy of the design predates a rewrite it cannot see; it is the one design
+//! change this plate is asking for.
 
 mod cells;
 mod color;

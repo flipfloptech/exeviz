@@ -36,12 +36,27 @@
 #        short-field-name migration is exactly that, and must pass with every
 #        image golden untouched.
 #
-# Two exemptions, both structural rather than convenient:
+# Three exemptions, all structural rather than convenient:
 #
 #   * A **new plate** (one whose PLATE_VERSION did not exist at the base) may
 #     add its goldens freely: there is nothing for it to have bumped.
 #   * An image-golden row recording `error` carries no PNG — the fixture is one
 #     §9.1 refuses to identify — so rule 4 cannot require it to change.
+#   * A **new fixture** may add its goldens freely. Every rule here is about
+#     "the same input now produces different output"; a golden keyed on a
+#     fixture the base did not have is a *new input*, not a moved output.
+#     Without this, adding one fixture would demand a PLATE_VERSION bump for a
+#     plate nobody touched — and PR 14 turns every fuzzing crash into a
+#     committed fixture, so it fires early and often.
+#
+#     Two granularities, because the two golden shapes differ. Image goldens are
+#     one row per (plate, size, fixture), so the comparison is over the rows both
+#     sides have, keyed exactly. Feature goldens are whole documents and
+#     line-oriented tables, so the test is **whether the diff deletes anything**:
+#     a purely additive change is a new input, while a moved output always
+#     replaces a line (or a file). Both are conservative in the same direction —
+#     adding a fixture *and* moving an existing golden in one change still
+#     fires.
 #
 # Usage:
 #   scripts/golden-version-rule.sh [BASE]     # BASE defaults to origin/main
@@ -89,6 +104,11 @@ plates_on_disk() {
     done
 }
 
+# The (plate, size, fixture) key of a golden row — everything but the hash.
+row_key() {
+    awk '{ print $1, $2, $3 }'
+}
+
 # Non-comment, non-blank lines of the image-golden table, at a ref or on disk.
 image_rows() {
     local ref="$1" text
@@ -99,6 +119,19 @@ image_rows() {
         text=$(git show "$ref:$IMAGE_GOLDEN" 2>/dev/null) || return 0
     fi
     grep -vE '^\s*(#|$)' <<<"$text" || true
+}
+
+# The subset of `rows` whose (plate, size, fixture) key is in `keys`, sorted so
+# the two sides are comparable.
+join_rows() {
+    local rows="$1" keys="$2"
+    [ -n "$rows" ] || return 0
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        if grep -qxF "$(row_key <<<"$row")" <<<"$keys"; then
+            printf '%s\n' "$row"
+        fi
+    done <<<"$rows" | sort
 }
 
 # Did anything under a path change between BASE and the working tree?
@@ -113,6 +146,20 @@ changed() {
         return 0
     fi
     [ -n "$(git ls-files --others --exclude-standard -- "$path")" ]
+}
+
+# Did any *existing* golden content change under a path?
+#
+# True when the diff deletes a line or a file — which is what moving a golden
+# always does, since a changed value replaces the line that held it. A purely
+# additive diff (a new golden file, rows appended for a new fixture) is a new
+# input and answers false. Untracked files contribute no deletions, which is the
+# right answer for the same reason.
+moved() {
+    local base="$1" path="$2" deleted
+    deleted=$(git diff --numstat "$base" -- "$path" |
+        awk '$2 ~ /^[0-9]+$/ { total += $2 } END { print total + 0 }')
+    [ "${deleted:-0}" -gt 0 ]
 }
 
 # --- the rules ---------------------------------------------------------------
@@ -136,16 +183,18 @@ check() {
     if [ "$norm_before" != "$norm_after" ]; then norm_bumped=1; fi
     local upstream_bumped=$((analysis_bumped | norm_bumped))
 
-    local features_changed=0
-    if changed "$base" "$FEATURE_GOLDEN_DIR"; then features_changed=1; fi
+    # "Moved", not merely "changed": rows appended for a new fixture are a new
+    # input, and neither licence nor obligation attaches to them.
+    local features_moved=0
+    if moved "$base" "$FEATURE_GOLDEN_DIR"; then features_moved=1; fi
 
     # --- rule 1 -------------------------------------------------------------
-    if [ "$features_changed" = 1 ] && [ "$fmt_bumped" = 0 ] && [ "$analysis_bumped" = 0 ]; then
+    if [ "$features_moved" = 1 ] && [ "$fmt_bumped" = 0 ] && [ "$analysis_bumped" = 0 ]; then
         fail "feature goldens changed with no ANALYSIS_VERSION or FEATURES_FORMAT_VERSION bump (§11.9 rule 1)"
     fi
 
     # --- rule 4/5, feature half ---------------------------------------------
-    if { [ "$upstream_bumped" = 1 ] || [ "$fmt_bumped" = 1 ]; } && [ "$features_changed" = 0 ]; then
+    if { [ "$upstream_bumped" = 1 ] || [ "$fmt_bumped" = 1 ]; } && [ "$features_moved" = 0 ]; then
         fail "a version constant was bumped but the feature goldens are untouched — stale (§11.9 rules 4, 5)"
     fi
 
@@ -169,8 +218,16 @@ check() {
 
         plate_rows_before=$(grep -E "^${id}[[:space:]]" <<<"$rows_before" || true)
         plate_rows_after=$(grep -E "^${id}[[:space:]]" <<<"$rows_after" || true)
+        # Rows for fixtures both sides have. A row added (a new fixture) or
+        # removed (a retired one) is not a moved output, so it is not this
+        # rule's business — see the exemptions at the top.
+        common_keys=$(comm -12 \
+            <(row_key <<<"$plate_rows_before" | sort -u) \
+            <(row_key <<<"$plate_rows_after" | sort -u))
+        shared_before=$(join_rows "$plate_rows_before" "$common_keys")
+        shared_after=$(join_rows "$plate_rows_after" "$common_keys")
 
-        if [ "$plate_rows_before" != "$plate_rows_after" ]; then
+        if [ "$shared_before" != "$shared_after" ]; then
             # --- rule 2 ---
             if [ "$plate_bumped" = 0 ] && [ "$upstream_bumped" = 0 ]; then
                 fail "image goldens for plate \`$id\` changed with no PLATE_VERSION bump and no upstream ANALYSIS_VERSION/NORMALIZATION_VERSION bump (§11.9 rule 2)"
@@ -187,10 +244,15 @@ check() {
     # Every row that carries a PNG must have moved: the bumped constant is in
     # the tEXt chunks of every one of them. `error` rows carry no PNG.
     if [ "$upstream_bumped" = 1 ] && [ -n "$rows_before" ]; then
-        local unchanged
+        # Rows carrying a PNG, present on both sides, that did not move. A row
+        # the base did not have cannot be stale.
+        local unchanged common
+        common=$(comm -12 \
+            <(grep -v ' error$' <<<"$rows_before" | row_key | sort -u) \
+            <(grep -v ' error$' <<<"$rows_after" | row_key | sort -u))
         unchanged=$(comm -12 \
-            <(grep -v ' error$' <<<"$rows_before" | sort) \
-            <(grep -v ' error$' <<<"$rows_after" | sort) || true)
+            <(join_rows "$(grep -v ' error$' <<<"$rows_before")" "$common") \
+            <(join_rows "$(grep -v ' error$' <<<"$rows_after")" "$common") || true)
         if [ -n "$unchanged" ]; then
             fail "ANALYSIS_VERSION/NORMALIZATION_VERSION bumped, but $(wc -l <<<"$unchanged") image golden row(s) are unchanged — every PNG embeds those constants, so all of them must move (§11.9 rule 4):"$'\n'"$(head -3 <<<"$unchanged")"
         fi
@@ -282,6 +344,37 @@ EOF
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/FEATURES_FORMAT_VERSION: u32 = 1/FEATURES_FORMAT_VERSION: u32 = 2/' "$VERSION_FILE"
     expect pass "a FEATURES_FORMAT_VERSION-only bump leaves image goldens alone (rule 5)"
+    reset
+
+    # --- the new-fixture exemption ---
+    printf '{"golden":1,"extra":true}\n' >"$FEATURE_GOLDEN_DIR/added.json"
+    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    expect pass "a new fixture adds a feature golden and an image row, no bump"
+    rm -f "$FEATURE_GOLDEN_DIR/added.json"
+    reset
+
+    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    expect pass "a new fixture adds a row without any version bump"
+    reset
+
+    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$IMAGE_GOLDEN"
+    expect fail "a new row does not license moving an existing one (rule 2)"
+    reset
+
+    # …and a new fixture does not excuse an upstream bump from moving the rest.
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$IMAGE_GOLDEN"
+    expect fail "an ANALYSIS_VERSION bump still requires every pre-existing row to move"
+    reset
+
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    sed -i 's/aaaa/cccc/;s/bbbb/eeee/' "$IMAGE_GOLDEN"
+    expect pass "…and passes once they all have, new row included"
     reset
 
     if [ "$wrong" -ne 0 ]; then

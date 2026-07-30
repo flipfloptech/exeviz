@@ -470,7 +470,7 @@ fn identity_does_not_depend_on_the_prologue_scan() {
 /// The second half is what makes the first half worth asserting — a constant
 /// fingerprint would pass every invariance property in this file.
 ///
-/// **Three groups of fixtures do share a fingerprint, and each one is §5
+/// **Four groups of fixtures do share a fingerprint, and each one is §5
 /// working rather than failing.** The corpus is generated, and several
 /// fixtures are the *same image* with something identity is not allowed to see
 /// changed:
@@ -480,6 +480,7 @@ fn identity_does_not_depend_on_the_prologue_scan() {
 /// | the codegen trio | link order, image base | §5.1's two headline invariances |
 /// | `pe64-x86_64.exe` + `pe64-overlapping-sections.exe` | a second section claiming the same file bytes | the malformed variant is built from the same code and the same import table; §4.1 clamps, and the canonical set survives |
 /// | `elf64-x86_64-dyn.elf` + `pie-unstripped` + `huge-sizes` + `overlapping-sections` | 16 KiB of `.debug_info`, `ET_DYN` at base 0, `sh_size`/`p_memsz` lies, overlapping claims | debug information, rebasing and a damaged section table are all outside §5.2's inputs |
+/// | `elf64-x86_64-so.elf` + `so-noentry` | `e_entry`, and nothing else | the two images differ in exactly eight header bytes (the fixture generator asserts it). `e_entry` is a §4.4.2 *seed*, not a §5.2 token: with `e_entry = 0` the `Entry` seed points outside every executable section and is discarded, and the exports and dynamic symbols still reach the same functions — so the canonical multiset is unchanged and §5.4 hashes the same bytes. A shared object having no entry point is not a fact about what its code *does* |
 ///
 /// The groups are asserted **exactly**, and each is also required to share its
 /// canonical multiset and its canonical import list — so a fingerprint
@@ -488,7 +489,7 @@ fn identity_does_not_depend_on_the_prologue_scan() {
 #[test]
 fn identity_is_deterministic_and_discriminating() {
     /// Fixtures that must share a fingerprint, and only these.
-    const EQUAL_GROUPS: [&[&str]; 3] = [
+    const EQUAL_GROUPS: [&[&str]; 4] = [
         &[CODEGEN, REBASED, RELINKED],
         &[
             "malformed/pe64-overlapping-sections.exe",
@@ -500,6 +501,7 @@ fn identity_is_deterministic_and_discriminating() {
             "malformed/elf64-huge-sizes.elf",
             "malformed/elf64-overlapping-sections.elf",
         ],
+        &["elf/elf64-x86_64-so-noentry.elf", "elf/elf64-x86_64-so.elf"],
     ];
 
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();

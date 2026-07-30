@@ -7,6 +7,17 @@
 #
 # A row may move only alongside the owning plate's PLATE_VERSION bump, or an
 # upstream ANALYSIS_VERSION / NORMALIZATION_VERSION bump (§11.9; scripts/golden-version-rule.sh).
+# A row *added* for a new fixture needs no bump: a new input is not a moved
+# output, and the rule compares the rows both sides have.
+#
+# NOT A PALETTE FREEZE. The anchors these hashes were cut from are PR 9's
+# placeholders: Resolved Question 2's print proof (all eight families proofed
+# on paper, signed off per family) is still open. The PR plan made it PR 10's
+# gate; it is an artefact outside an implementer's control, so it is carried
+# to **PR 12**, whose furniture work already bumps both PLATE_VERSIONs and
+# regenerates every row — the change rides that bump at zero marginal cost.
+# Read this table as "what the code currently draws", not as "what was
+# chosen".
 #
 # plate      size  fixture                                      blake3(png)
 tapestry   512   elf/elf32-i386-dyn.elf                       a11b7f095960e9052fb20a57d6217f23ffa2eb8c632f5a3c7377eaaef7bdc2f3
@@ -16,6 +27,7 @@ tapestry   512   elf/elf64-x86_64-codegen-relinked.elf        c9a90783a33966f815
 tapestry   512   elf/elf64-x86_64-codegen.elf                 51ac7c58783db7a64839f15ce7ee33db0007d96144e4178d53ea7773fcbbf25d
 tapestry   512   elf/elf64-x86_64-dyn.elf                     71f9c752ba6b0fbffad9b75561b21a46d02ba719c4f5b220d1a531cb342fae95
 tapestry   512   elf/elf64-x86_64-pie-unstripped.elf          6057d77bc88814ce125b1b96855fab9678d52349c7b7053b5f7073a08003ff3b
+tapestry   512   elf/elf64-x86_64-so-noentry.elf              9590c7e1e06621b65c67816dc9890e5b69007d9df9583e41dfa8a777233e341e
 tapestry   512   elf/elf64-x86_64-so.elf                      595ba66f82e398ec0bea366d9f4e61b91fe39942013e5c1d54b972c3281b4d46
 tapestry   512   elf/elf64-x86_64-static-stripped.elf         5eba994ec72c67252b3d03ecb93967dc564cb42ac0abdabd46925cb0ba522296
 tapestry   512   elf/elf64be-ppc64-exec.elf                   cef448a1190285cb7d67c127a04a909ec95ce70f3477af560d497672be0ac4be

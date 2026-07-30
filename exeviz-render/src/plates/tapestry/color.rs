@@ -23,10 +23,19 @@
 //! An Oklch → sRGB conversion is not free: it is three cube roots, three
 //! transfer-function `pow`s and a gamut test (§7.4.2). At `k = 11` there are
 //! 4,194,304 cells, and converting per cell would cost more than §12.1's whole
-//! 1 s budget for a 2048² plate on its own. §7.4.2 already states the intended
-//! shape — "a plate that colors four million tapestry cells does 26
+//! 1 s budget for a 2048² plate on its own. §7.4.2 states the shape the design
+//! wants — "a plate that colors four million tapestry cells does 26
 //! conversions' worth of work, not four million" — and this is what delivers
 //! it: the stack above is evaluated over a **finite key space** and cached.
+//!
+//! Not literally 26, though, and the honest number is worth stating: 26 is
+//! §7.4.2's count of palette *anchors*, and the tapestry's key is the product of
+//! class, tint, grain rung and entropy slot. Measured on real material, the
+//! number of conversions actually performed — distinct keys reached — is **210
+//! for a 90 KiB utility and 505 for a 1 MiB one with grain off**, multiplied by
+//! up to nine when grain is on. Four orders of magnitude below four million,
+//! one above 26, and the argument for the table is unaffected: ~500 conversions
+//! instead of 4,194,304.
 //!
 //! Making the key space finite quantizes two of the four inputs. Both choices
 //! are output-defining, so both are constants here rather than tuning knobs:
@@ -45,6 +54,37 @@
 //! Neither quantization touches what the *cell entropy is* (§7.3.4 stays
 //! exact, and it is what the ownership and class sweeps see); they bound only
 //! how many distinct colors the field can contain.
+//!
+//! # The grain layer is the plate's largest cost, and it is not a render cost
+//!
+//! Worth recording where the knob is rather than where the time appears. Grain
+//! is per **cell**, and at `k = 11` a cell is 0.9 px on a 2048² canvas — so
+//! per-cell jitter becomes per-*pixel* noise, which is precisely what a Paeth
+//! filter cannot predict and a deflate stream cannot compress. Measured at
+//! 2048², holding everything else fixed and moving only sketch lane 5:
+//!
+//! ```text
+//! 4.96 MiB input, grain level 1:  1.440 s   PNG 2,217,244 bytes
+//! 4.96 MiB input, grain level 0:  0.553 s   PNG   755,979 bytes
+//! 1.0  MiB input, grain level 3:  1.676 s   PNG 3,381,589 bytes
+//! 1.0  MiB input, grain level 0:  0.245 s   PNG   470,326 bytes
+//! ```
+//!
+//! So §12.1's "5 MiB … ≤ 1.0 s" is met with headroom at level 0 and missed at
+//! level 1, and which one a binary gets is decided by its fingerprint. What the
+//! grain buys at level 1 is a mean per-channel difference of **0.17 of an 8-bit
+//! code** — below the quantization threshold over 99% of the canvas.
+//!
+//! The conclusion to *avoid* is "the encoder is the bottleneck, so this is
+//! PR 15's problem": the encoder's workload is set here. The knob is
+//! `PLATE_VERSION`-priced and is therefore deliberately **not** turned in this
+//! PR — PR 13 replaces the tapestry's colour model and geometry wholesale, and
+//! spending a version bump on a layer that is about to be rewritten would buy
+//! nothing. It is recorded here so the rewrite inherits the measurement instead
+//! of rediscovering it. Options that keep §7.3.5's intent: scale the amplitude
+//! (or the rung count) by cells-per-pixel, so the texture stays visible where
+//! cells are large and vanishes where they are sub-pixel; or apply the grain
+//! per output pixel-block rather than per cell.
 
 use exeviz_core::features::{ByteClass, OpClass};
 

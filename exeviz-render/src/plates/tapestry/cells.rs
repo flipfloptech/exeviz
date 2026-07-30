@@ -272,16 +272,73 @@ struct Claim {
     function: u32,
 }
 
+/// §12.3's cap on how many claims may compete for one cell.
+///
+/// §12.3 is a property of the render stage, not advice: "no render dimension
+/// scales unboundedly with input size". The sweep's cost is
+/// `Σ_cells |active(cell)|`, and without a bound on `|active|` that term is not
+/// bounded by anything — the schema permits 65,536 functions × 64 ranges
+/// (§4.4.2, §4.4.5), and a sidecar in which they all cover the same bytes turns
+/// a 0.04 s render into minutes. `render --features` is a shipped input path
+/// (§8.2) taking user-supplied data, so that is reachable, not theoretical.
+///
+/// The cap is therefore a cap in the design's own sense (§10 mechanism 10:
+/// "every unbounded dimension has a cap with a documented total-order selection
+/// rule"), and it is modelled on §7.3.6's outline cap rather than §7.2.5's
+/// chord cap: a documented selection order, and **no new PNG `tEXt` key** —
+/// §7.4.4 fixes that list, and §7.3.6 sets the precedent that a tapestry-side
+/// cap is not reported there.
+///
+/// **Selection rule.** Claims are considered strictly in sweep order —
+/// `(start asc, end asc, function asc)`, the total order [`OwnerSweep::new`]
+/// sorts into. A claim becomes a candidate when the sweep reaches it *and* the
+/// active set has room; it stops being one when it ends. A claim that finds the
+/// set full stays at the head of the queue and is admitted at the first later
+/// cell with room, or skipped once it has ended. Every step of that is a pure
+/// function of the claim list, so the result is reproducible.
+///
+/// **Why 64.** It is §4.4.5's cap on ranges per function, which is the largest
+/// number of claims one function can contribute anywhere: even a single
+/// pathological function whose whole coalesced range set lands on one cell is
+/// counted in full. Distinct functions cannot overlap in *VA* space at all
+/// (§4.4.2's first-claim byte ownership), so reaching this cap needs sections
+/// whose **file** ranges overlap (§4.1 permits them) or a hand-edited sidecar;
+/// no well-formed input comes near it. The bound it buys is
+/// `4^11 × 64 ≈ 2.7 × 10^8` tally steps — a constant, which is what §12.3 asks
+/// for.
+pub(super) const MAX_CELL_CANDIDATE_CLAIMS: usize = 64;
+
 /// §7.3.5's cell-ownership rule as an interval sweep.
+///
+/// Two costs are bounded here, and they are separate problems:
+///
+/// * the **per-candidate tally** was a linear scan over the candidate list,
+///   making the sweep `O(cells × active²)`. It is now a dense array indexed by
+///   function position with a `touched` list for the reset, so accumulating one
+///   claim is `O(1)` and the per-cell cost is `O(|active|)`;
+/// * `|active|` itself is bounded by [`MAX_CELL_CANDIDATE_CLAIMS`].
+///
+/// Together those make the whole sweep `O(claims + cells × 64)`, both terms
+/// bounded by schema constants. Neither changes the outcome for any input where
+/// the cap does not bind, which is every input `exeviz-core` can produce.
 #[derive(Debug, Default)]
 pub(super) struct OwnerSweep {
     claims: Vec<Claim>,
-    /// First claim not yet admitted to `active`.
+    /// First claim the sweep has not yet considered.
     pending: usize,
-    /// Claims that may still overlap the current cell.
+    /// Claims that may still overlap the current cell; never longer than
+    /// [`MAX_CELL_CANDIDATE_CLAIMS`].
     active: Vec<u32>,
-    /// Per-cell scratch: bytes each candidate function accrued.
-    tally: Vec<(u32, u64)>,
+    /// Per-cell byte tally, indexed by function position. Dense so that
+    /// accumulating a claim is an array write rather than a search.
+    tally: Vec<u64>,
+    /// Which entries of `tally` the current cell touched, so the reset is
+    /// `O(|active|)` and not `O(functions)`.
+    touched: Vec<u32>,
+    /// Did [`MAX_CELL_CANDIDATE_CLAIMS`] ever bind? Observable by tests; the
+    /// plate draws nothing differently, exactly as §7.3.6's outline cap does
+    /// not.
+    capped: bool,
 }
 
 impl OwnerSweep {
@@ -319,14 +376,17 @@ impl OwnerSweep {
                 }
             }
         }
-        // (start asc, end asc, function asc) — the sweep needs start order and
-        // the rest keeps the sort total, hence reproducible, on equal starts.
+        // (start asc, end asc, function asc) — the sweep needs start order, the
+        // rest keeps the sort total (hence reproducible) on equal starts, and
+        // it is the selection order MAX_CELL_CANDIDATE_CLAIMS documents.
         claims.sort_unstable();
         OwnerSweep {
             claims,
             pending: 0,
-            active: Vec::new(),
-            tally: Vec::new(),
+            active: Vec::with_capacity(MAX_CELL_CANDIDATE_CLAIMS),
+            tally: vec![0; functions.len()],
+            touched: Vec::with_capacity(MAX_CELL_CANDIDATE_CLAIMS),
+            capped: false,
         }
     }
 
@@ -336,14 +396,52 @@ impl OwnerSweep {
         self.claims.is_empty()
     }
 
+    /// Did [`MAX_CELL_CANDIDATE_CLAIMS`] bind anywhere in this sweep?
+    ///
+    /// Test-only: nothing the plate draws depends on it, exactly as nothing
+    /// depends on §7.3.6's outline cap binding.
+    #[cfg(test)]
+    pub(super) fn capped(&self) -> bool {
+        self.capped
+    }
+
+    /// How many claims are candidates for the cell just resolved. Test-only:
+    /// the bound this reports is [`MAX_CELL_CANDIDATE_CLAIMS`]'s whole purpose.
+    #[cfg(test)]
+    pub(super) fn active_len(&self) -> usize {
+        self.active.len()
+    }
+
     /// The function owning `range`, or `None` when no-owner wins (§7.3.5).
     pub(super) fn owner(&mut self, range: CellRange) -> Option<u32> {
         if range.is_empty() || self.claims.is_empty() {
             return None;
         }
-        // Admit every claim that starts before the cell ends …
+        // Retire first, so a claim that ended frees room for the next one. Each
+        // claim leaves at most once, and `active` is capped, so this is O(64).
+        let claims = &self.claims;
+        self.active
+            .retain(|&index| claims[index as usize].end > range.start);
+
+        // Then admit, strictly in sweep order. Three outcomes per head claim:
+        // it starts past this cell (stop — nothing later can be live either),
+        // it already ended (skip it permanently), or it is live (admit it, if
+        // there is room). Everything that advances `pending` does so once for
+        // the whole sweep, and the "no room" case is O(1) and retried at the
+        // next cell — so the loop costs O(claims) in total plus O(1) per cell.
         while let Some(claim) = self.claims.get(self.pending) {
             if claim.start >= range.end {
+                break;
+            }
+            if claim.end <= range.start {
+                self.pending += 1;
+                continue;
+            }
+            if self.active.len() >= MAX_CELL_CANDIDATE_CLAIMS {
+                // §12.3's bound binding. The claim keeps its place at the head
+                // of the queue rather than being dropped, so it is still a
+                // candidate at the first later cell with room.
+                self.capped = true;
                 break;
             }
             // The claim count is bounded by 65,536 functions × 64 ranges
@@ -353,14 +451,12 @@ impl OwnerSweep {
             }
             self.pending += 1;
         }
-        // … and retire every claim that ended before it began. Each claim
-        // enters and leaves once, so the sweep stays linear in the number of
-        // (claim, cell) overlaps.
-        let claims = &self.claims;
-        self.active
-            .retain(|&index| claims[index as usize].end > range.start);
 
-        self.tally.clear();
+        // Tally into the dense array. One indexed write per candidate; the
+        // `touched` list is what keeps the reset proportional to the candidates
+        // rather than to the function count.
+        self.touched.clear();
+        let claims = &self.claims;
         let mut owned = 0_u64;
         for &index in &self.active {
             let claim = claims[index as usize];
@@ -371,14 +467,20 @@ impl OwnerSweep {
             }
             let bytes = hi - lo;
             owned = owned.saturating_add(bytes);
-            match self.tally.iter_mut().find(|(f, _)| *f == claim.function) {
-                Some((_, total)) => *total += bytes,
-                None => self.tally.push((claim.function, bytes)),
+            let Some(slot) = self.tally.get_mut(claim.function as usize) else {
+                continue;
+            };
+            // A zero slot is an untouched one: `bytes` is never zero here, so
+            // the two cannot be confused.
+            if *slot == 0 {
+                self.touched.push(claim.function);
             }
+            *slot = slot.saturating_add(bytes);
         }
 
         let mut best: Option<(u32, u64)> = None;
-        for &(function, bytes) in &self.tally {
+        for &function in &self.touched {
+            let bytes = self.tally[function as usize];
             // A tie among functions resolves to the lower index (§7.3.5).
             let better = match best {
                 None => true,
@@ -390,6 +492,10 @@ impl OwnerSweep {
                 best = Some((function, bytes));
             }
         }
+        for &function in &self.touched {
+            self.tally[function as usize] = 0;
+        }
+
         let (function, bytes) = best?;
         // Overlapping claims (only reachable through overlapping sections) can
         // over-count `owned`; saturating leaves no-owner at zero, which is the
@@ -690,6 +796,118 @@ mod tests {
         // …and every function claimed at least one cell.
         let claimed: std::collections::BTreeSet<u32> = owners.iter().flatten().copied().collect();
         assert_eq!(claimed.len(), 32);
+    }
+
+    /// §12.3: the candidate set is bounded, whatever the sidecar says.
+    ///
+    /// Asserted structurally rather than on a wall clock. A timing assertion
+    /// would be flaky on a loaded machine and, more to the point,
+    /// `std::time::Instant::now` is banned by the lint wall (§10 mechanism 2) —
+    /// so the thing to check is the bound itself, which is what makes the time
+    /// finite.
+    #[test]
+    fn the_candidate_set_is_bounded_however_many_claims_overlap() {
+        let map = identity_map(4_096);
+        // 2,000 functions all covering the same 4,096 bytes: the shape the
+        // review measured at 62.5 s, and the one a hand-edited sidecar can
+        // carry (§8.2's `render --features` takes user data).
+        let functions: Vec<Function> = (0..2_000_u64).map(|i| function(i, &[(0, 4_096)])).collect();
+        let mut sweep = OwnerSweep::new(&functions, &map, 4_096);
+        for cell in 0..4_096_u64 {
+            let owner = sweep.owner(CellRange {
+                start: cell,
+                end: cell + 1,
+            });
+            assert!(
+                sweep.active_len() <= MAX_CELL_CANDIDATE_CLAIMS,
+                "cell {cell}: {} candidates escaped the §12.3 cap",
+                sweep.active_len()
+            );
+            // The cell is entirely covered, so somebody owns it.
+            assert!(owner.is_some(), "cell {cell}");
+        }
+        assert!(sweep.capped(), "this shape must reach the cap");
+    }
+
+    /// …and the cap does not bind on anything below it, so the semantics the
+    /// review verified end to end are untouched wherever it matters.
+    #[test]
+    fn the_cap_does_not_bind_below_its_own_threshold() {
+        let map = identity_map(4_096);
+        let functions: Vec<Function> = (0..MAX_CELL_CANDIDATE_CLAIMS as u64)
+            .map(|i| function(i, &[(0, 4_096)]))
+            .collect();
+        let mut sweep = OwnerSweep::new(&functions, &map, 4_096);
+        for cell in 0..64_u64 {
+            // Every function covers every cell equally, so §7.3.5's
+            // function-vs-function tie rule hands each cell to position 0.
+            assert_eq!(
+                sweep.owner(CellRange {
+                    start: cell,
+                    end: cell + 1
+                }),
+                Some(0)
+            );
+        }
+        assert!(!sweep.capped(), "exactly at the cap must not trip it");
+
+        // Disjoint claims — real analysis output — never approach it.
+        let functions: Vec<Function> = (0..1_000_u64)
+            .map(|i| function(i * 4, &[(i * 4, 4)]))
+            .collect();
+        let mut sweep = OwnerSweep::new(&functions, &map, 4_096);
+        for cell in 0..1_000_u64 {
+            let _ = sweep.owner(CellRange {
+                start: cell * 4,
+                end: cell * 4 + 4,
+            });
+            assert!(sweep.active_len() <= 2, "disjoint claims must not pile up");
+        }
+        assert!(!sweep.capped());
+    }
+
+    /// The dense tally is an optimisation, not a second rule: with the cap out
+    /// of the way it must agree with a straightforward recomputation.
+    #[test]
+    fn the_dense_tally_agrees_with_a_direct_computation() {
+        let map = identity_map(4_096);
+        // A deliberately awkward overlap pattern well under the cap: nested,
+        // staggered and repeated claims for the same function.
+        let functions = [
+            function(0, &[(0, 100), (40, 30)]),
+            function(1, &[(20, 200)]),
+            function(2, &[(90, 10)]),
+        ];
+        let mut sweep = OwnerSweep::new(&functions, &map, 4_096);
+        for cell in 0..32_u64 {
+            let range = CellRange {
+                start: cell * 8,
+                end: cell * 8 + 8,
+            };
+            // Recompute by hand, with no cursor and no dense array.
+            let mut totals: Vec<(u32, u64)> = Vec::new();
+            let mut owned = 0_u64;
+            for (position, f) in functions.iter().enumerate() {
+                for &(start, len) in &f.ranges {
+                    let (lo, hi) = (start.max(range.start), (start + len).min(range.end));
+                    if hi <= lo {
+                        continue;
+                    }
+                    owned += hi - lo;
+                    let position = position as u32;
+                    match totals.iter_mut().find(|(p, _)| *p == position) {
+                        Some((_, bytes)) => *bytes += hi - lo,
+                        None => totals.push((position, hi - lo)),
+                    }
+                }
+            }
+            totals.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let expected = totals
+                .first()
+                .filter(|(_, bytes)| *bytes >= range.len().saturating_sub(owned))
+                .map(|(position, _)| *position);
+            assert_eq!(sweep.owner(range), expected, "cell {cell}");
+        }
     }
 
     #[test]

@@ -139,6 +139,24 @@ pub enum ElfKind {
     /// branches are relative and the jump table holds offsets), so a
     /// fingerprint that moves between the two moved because of an address.
     CodeRichRebased,
+    /// [`ElfKind::SharedObject`] with **`e_entry = 0`** — a shared object built
+    /// with no entry point, which is the ordinary case for one.
+    ///
+    /// It exists because the corpus could not previously reach a rendering bug
+    /// that real material hits immediately (PR 10 review, Issue 2). §7.3.7's
+    /// entry marker is gated on the input *having* an entry, and zero is how
+    /// both ELF and PE spell "it has none" — but the gate only bites when VA 0
+    /// also **translates to a file offset** through §4.8's map, which needs a
+    /// non-allocated (`sh_addr == 0`) section carrying file bytes.
+    ///
+    /// `pe32-i386.dll` already has `AddressOfEntryPoint == 0` and does *not*
+    /// reproduce it: PE VA 0 maps nowhere. `SharedObject` already has four
+    /// `sh_addr == 0` file-backed sections (`.comment`, `.symtab`, `.strtab`,
+    /// `.shstrtab`) and does not reproduce it either, because its entry is
+    /// real. Only the two together do, which is exactly one variant's worth of
+    /// difference — and this is it. Every other byte is `SharedObject`'s, which
+    /// `the_no_entry_shared_object_differs_only_in_e_entry` asserts.
+    SharedObjectNoEntry,
 }
 
 impl ElfKind {
@@ -148,6 +166,23 @@ impl ElfKind {
         self.routines()
             .map(|order| code::text_blob(order, None).offset_of("_start"))
             .unwrap_or(0)
+    }
+
+    /// Is this one of the shared-object shapes? Both emit the same tables; they
+    /// differ only in `e_entry` (see [`ElfKind::SharedObjectNoEntry`]).
+    ///
+    /// A predicate rather than a repeated `==` so that adding the second shape
+    /// could not silently take the executable branch anywhere.
+    fn shared_object(self) -> bool {
+        matches!(self, ElfKind::SharedObject | ElfKind::SharedObjectNoEntry)
+    }
+
+    /// Does this kind carry an entry point at all?
+    ///
+    /// `false` writes `e_entry = 0`, which is what a shared object built
+    /// without one looks like.
+    fn has_entry(self) -> bool {
+        !matches!(self, ElfKind::SharedObjectNoEntry)
     }
 
     /// The order this kind emits [`crate::code`]'s routines in, or `None` for
@@ -181,7 +216,7 @@ impl ElfSpec {
 
     fn base(&self) -> u64 {
         match self.kind {
-            ElfKind::SharedObject | ElfKind::PieUnstripped => 0,
+            ElfKind::SharedObject | ElfKind::SharedObjectNoEntry | ElfKind::PieUnstripped => 0,
             // The rebased variant differs from `CodeRich` in exactly one
             // number, which is the point of it (§11.6).
             ElfKind::CodeRichRebased => 0x1_4000_0000,
@@ -192,7 +227,7 @@ impl ElfSpec {
 
     fn etype(&self) -> u16 {
         match self.kind {
-            ElfKind::SharedObject | ElfKind::PieUnstripped => ET_DYN,
+            ElfKind::SharedObject | ElfKind::SharedObjectNoEntry | ElfKind::PieUnstripped => ET_DYN,
             _ => ET_EXEC,
         }
     }
@@ -400,7 +435,7 @@ fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
                 version: 1,
             },
         ],
-        ElfKind::SharedObject => vec![
+        ElfKind::SharedObject | ElfKind::SharedObjectNoEntry => vec![
             DynSym {
                 name: "puts",
                 define: None,
@@ -555,7 +590,7 @@ fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
                 STT_OBJECT,
             ),
         ],
-        ElfKind::SharedObject => vec![
+        ElfKind::SharedObject | ElfKind::SharedObjectNoEntry => vec![
             ("fixture.c", None, 0, 0, 0, STT_FILE),
             ("local_helper", Some(".text"), 0x38, 0x10, 0, STT_FUNC),
             ("exeviz_add", Some(".text"), 0, 0x20, STB_GLOBAL, STT_FUNC),
@@ -587,7 +622,7 @@ fn plt_imports(spec: &ElfSpec) -> Vec<&'static str> {
             vec!["puts", "cos"]
         }
         ElfKind::DynExec | ElfKind::PieUnstripped => vec!["puts", "cos"],
-        ElfKind::SharedObject => vec!["puts"],
+        ElfKind::SharedObject | ElfKind::SharedObjectNoEntry => vec!["puts"],
         ElfKind::StaticStripped => Vec::new(),
     }
 }
@@ -728,7 +763,7 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
     for lib in needed_only(spec) {
         dynstr.add(lib);
     }
-    if spec.kind == ElfKind::SharedObject {
+    if spec.kind.shared_object() {
         dynstr.add("libexeviz.so.1");
     }
 
@@ -757,11 +792,7 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
         (true, false) => 3,
         (false, _) => 0,
     };
-    let relr_count: u64 = if spec.kind == ElfKind::SharedObject {
-        2
-    } else {
-        0
-    };
+    let relr_count: u64 = if spec.kind.shared_object() { 2 } else { 0 };
     let plt_count = plt.len() as u64;
     let text_len = code_blob(spec, ".text", None).len() as u64;
     let init_len = code_blob(spec, ".init", None).len() as u64;
@@ -1256,7 +1287,7 @@ fn program_header_count(spec: &ElfSpec) -> usize {
         | ElfKind::CodeRich
         | ElfKind::CodeRichRelinked
         | ElfKind::CodeRichRebased => 10,
-        ElfKind::SharedObject => 9,
+        ElfKind::SharedObject | ElfKind::SharedObjectNoEntry => 9,
         // PHDR, LOAD×2, NOTE, GNU_EH_FRAME, GNU_STACK
         ElfKind::StaticStripped => 6,
     }
@@ -1268,14 +1299,14 @@ fn dynamic_entry_count(spec: &ElfSpec, vneeds: &[Verneed]) -> u64 {
     }
     let mut n = 0u64;
     n += vneeds.len() as u64 + needed_only(spec).len() as u64; // DT_NEEDED
-    if spec.kind == ElfKind::SharedObject {
+    if spec.kind.shared_object() {
         n += 1; // DT_SONAME
     }
     n += 2; // INIT, FINI
     n += 4; // INIT_ARRAY(+SZ), FINI_ARRAY(+SZ)
     n += 4; // STRTAB, SYMTAB, STRSZ, SYMENT
     n += 3; // REL(A), REL(A)SZ, REL(A)ENT
-    if spec.kind == ElfKind::SharedObject {
+    if spec.kind.shared_object() {
         n += 3; // RELR, RELRSZ, RELRENT
     }
     n += 4; // JMPREL, PLTRELSZ, PLTREL, PLTGOT
@@ -1304,8 +1335,13 @@ fn write_ehdr(
     w.u16(spec.machine);
     w.u32(1);
     // `_start` is `.text + 0` for every kind but the relinked one, where the
-    // whole point is that it moved.
-    let entry = layout.addr(".text") + spec.kind.entry_offset();
+    // whole point is that it moved — and the no-entry shared object, which has
+    // none at all (`e_entry = 0`, §7.3.7's gate).
+    let entry = if spec.kind.has_entry() {
+        layout.addr(".text") + spec.kind.entry_offset()
+    } else {
+        0
+    };
     w.word(wide, entry);
     w.word(wide, spec.ehsize()); // e_phoff: program headers follow the header
     w.word(wide, shoff);
@@ -1718,7 +1754,7 @@ fn write_dynamic(
         let off = strings.offset(lib);
         ent(DT_NEEDED, u64::from(off), w);
     }
-    if spec.kind == ElfKind::SharedObject {
+    if spec.kind.shared_object() {
         let off = strings.offset("libexeviz.so.1");
         ent(DT_SONAME, u64::from(off), w);
     }

@@ -52,34 +52,68 @@ pub const TEXT_KEYS: [&str; 10] = [
     "exeviz:sections_merged",
 ];
 
-/// The character every non-Latin-1 scalar becomes (§7.4.4).
+/// The character every scalar outside the printable repertoire becomes
+/// (§7.4.4, §2.4.4).
 pub const TRANSLITERATION_REPLACEMENT: char = '?';
+
+/// Row filter, applied to **every** row (§7.4.4). Output-defining: a change
+/// here changes every encoded byte after `IHDR`.
+pub const FILTER: png::FilterType = png::FilterType::Paeth;
+
+/// Adaptive filtering is off (§7.4.4) — a per-row heuristic is a thing that
+/// can change between crate versions, and the lockfile would be the only
+/// defense. Output-defining.
+pub const ADAPTIVE_FILTER: png::AdaptiveFilterType = png::AdaptiveFilterType::NonAdaptive;
+
+/// Fixed compression level (§7.4.4). Output-defining.
+pub const COMPRESSION: png::Compression = png::Compression::Default;
+
+/// Is `ch` in the repertoire the artwork and the metadata share (§7.4.4,
+/// §2.4.4)?
+///
+/// Printable ASCII (`U+0020..=U+007E`) and printable Latin-1
+/// (`U+00A0..=U+00FF`) — and *exactly* those, which is the set the stroke font
+/// has glyphs for ([`font::ASCII_RANGE`](crate::font::ASCII_RANGE),
+/// [`font::LATIN1_RANGE`](crate::font::LATIN1_RANGE)).
+#[must_use]
+pub fn is_printable_latin1(ch: char) -> bool {
+    matches!(ch as u32, 0x20..=0x7E | 0xA0..=0xFF)
+}
 
 /// Deterministic Latin-1 transliteration (§7.4.4).
 ///
-/// Scalars ≤ U+00FF pass through; everything else becomes `?`. This is a
-/// *transliteration*, not an encoding: the result is a Rust `String` whose
-/// scalars all fit in one Latin-1 byte, which is what the `png` crate's `tEXt`
-/// writer requires and what the stroke font (§7.4.1) receives.
+/// [`is_printable_latin1`] passes through; everything else becomes `?`. This
+/// is a *transliteration*, not an encoding: the result is a Rust `String`
+/// whose scalars all fit in one Latin-1 byte, which is what the `png` crate's
+/// `tEXt` writer requires and what the stroke font (§7.4.1) receives.
 ///
-/// **One scalar is transliterated that §7.4.4's sentence would pass: `U+0000`.**
-/// A `tEXt` chunk is `keyword ‖ NUL ‖ text`, so a NUL inside the text
-/// terminates nothing but *does* make the chunk malformed — a reader is
-/// entitled to treat the remainder as garbage, and this crate's own reader
-/// stops there. `InputInfo::filename` cannot legitimately contain one (POSIX
-/// paths are NUL-terminated and Windows forbids it), so this only fires on a
-/// hand-edited sidecar; the choice is between emitting a broken PNG and
-/// emitting a `?`. Recording it here rather than silently: the rule is
-/// "`U+0001..=U+00FF` pass through, everything else becomes `?`".
+/// # Why "printable" and not §7.4.4's literal "≤ U+00FF"
+///
+/// Recorded as a deviation in design **§2.4.4**, for two measured reasons.
+///
+/// * **`U+0000` would malform the chunk.** A `tEXt` chunk is
+///   `keyword ‖ NUL ‖ text`, and the `png` crate will happily write a second
+///   NUL inside the text — producing a chunk no conforming reader can split
+///   the way the writer meant. `InputInfo::filename` cannot legitimately
+///   contain one (POSIX paths are NUL-terminated, Windows forbids it), so this
+///   fires only on a hand-edited sidecar; the choice there is between emitting
+///   a broken PNG and emitting a `?`.
+/// * **The C0/C1 control ranges have no glyphs, and could not sensibly have
+///   any.** §7.4.4 promises the furniture band and the metadata agree because
+///   they share this one rule. That is only true if every scalar this function
+///   emits is one the font can draw — otherwise the font's own fallback is a
+///   second, undocumented text rule layered on the first. Restricting the
+///   output to the printable repertoire makes the promise true by
+///   construction, and `every_scalar_the_rule_emits_has_a_glyph` checks it in
+///   both directions.
 #[must_use]
 pub fn transliterate_latin1(text: &str) -> String {
     text.chars()
         .map(|ch| {
-            let code = ch as u32;
-            if code == 0 || code > 0xFF {
-                TRANSLITERATION_REPLACEMENT
-            } else {
+            if is_printable_latin1(ch) {
                 ch
+            } else {
+                TRANSLITERATION_REPLACEMENT
             }
         })
         .collect()
@@ -268,9 +302,9 @@ pub fn encode_to<W: Write>(
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     // Fixed filter, fixed compression, no adaptive heuristic (§7.4.4).
-    encoder.set_filter(png::FilterType::Paeth);
-    encoder.set_adaptive_filter(png::AdaptiveFilterType::NonAdaptive);
-    encoder.set_compression(png::Compression::Default);
+    encoder.set_filter(FILTER);
+    encoder.set_adaptive_filter(ADAPTIVE_FILTER);
+    encoder.set_compression(COMPRESSION);
     // Ordered provenance. No `tIME` is ever added — that is the whole point.
     for (key, value) in metadata.text_chunks() {
         encoder.add_text_chunk(key.to_owned(), value)?;
@@ -317,6 +351,12 @@ pub fn chunk_types(bytes: &[u8]) -> Option<Vec<String>> {
 
 /// The `(keyword, text)` pairs of every `tEXt` chunk, in file order — the
 /// companion reader to [`chunk_types`].
+///
+/// Deliberately strict: `None` for a stream that is not a PNG, for a truncated
+/// chunk, **and for a `tEXt` whose text field contains a NUL** — that chunk is
+/// malformed (the keyword separator is the only NUL a conforming `tEXt` has),
+/// and a reader that guessed at it would hide exactly the defect
+/// [`transliterate_latin1`] exists to prevent.
 #[must_use]
 pub fn text_chunks_of(bytes: &[u8]) -> Option<Vec<(String, String)>> {
     const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -336,10 +376,15 @@ pub fn text_chunks_of(bytes: &[u8]) -> Option<Vec<(String, String)>> {
         if kind == b"tEXt" {
             let data = &bytes[data_start..data_end];
             let split = data.iter().position(|byte| *byte == 0)?;
-            found.push((
-                latin1_to_string(&data[..split]),
-                latin1_to_string(&data[split + 1..]),
-            ));
+            let text = &data[split + 1..];
+            // Strict, because this reader exists to check what we wrote: a
+            // `tEXt` text field may not contain a NUL (the one NUL in the
+            // chunk is the keyword separator), so a second one means the
+            // chunk is malformed and the split above is a guess.
+            if text.contains(&0) {
+                return None;
+            }
+            found.push((latin1_to_string(&data[..split]), latin1_to_string(text)));
         }
         offset = data_end.checked_add(4)?;
     }
@@ -360,6 +405,44 @@ mod tests {
     use super::*;
     use crate::test_support::sample_features;
 
+    /// Encode the same image with explicitly chosen encoder settings — the
+    /// reference the settings tests compare against.
+    fn encode_with(
+        pixmap: &Pixmap,
+        filter: png::FilterType,
+        adaptive: png::AdaptiveFilterType,
+        compression: png::Compression,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, pixmap.width(), pixmap.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_filter(filter);
+            encoder.set_adaptive_filter(adaptive);
+            encoder.set_compression(compression);
+            for (key, value) in metadata().text_chunks() {
+                encoder.add_text_chunk(key.to_owned(), value).unwrap();
+            }
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&rgba8_rows(pixmap)).unwrap();
+            writer.finish().unwrap();
+        }
+        bytes
+    }
+
+    /// An image that filters differently under each candidate setting: a flat
+    /// fill would not distinguish them.
+    fn varied_pixmap() -> Pixmap {
+        let mut pixmap = Pixmap::new(24, 16).unwrap();
+        for (index, pixel) in pixmap.pixels_mut().iter_mut().enumerate() {
+            let value = (index * 7 % 251) as u8;
+            *pixel = tiny_skia::PremultipliedColorU8::from_rgba(value, value / 2, 255 - value, 255)
+                .expect("opaque colors are always premultiplied-valid");
+        }
+        pixmap
+    }
+
     fn pixmap() -> Pixmap {
         let mut pixmap = Pixmap::new(8, 4).unwrap();
         pixmap.fill(Color::from_rgba8(20, 30, 40, 255));
@@ -372,19 +455,127 @@ mod tests {
 
     #[test]
     fn transliteration_is_the_documented_rule() {
-        // Scalars <= U+00FF pass through; everything else becomes '?'.
+        // Printable ASCII and printable Latin-1 pass through; everything else
+        // becomes '?' (§7.4.4 as amended by §2.4.4).
         assert_eq!(transliterate_latin1("plain.exe"), "plain.exe");
         assert_eq!(transliterate_latin1("café.dll"), "café.dll");
+        assert_eq!(
+            transliterate_latin1("ELF64 x86_64 · 5,242,880 bytes"),
+            "ELF64 x86_64 · 5,242,880 bytes"
+        );
         assert_eq!(transliterate_latin1("ÿ"), "ÿ"); // U+00FF, the boundary
         assert_eq!(transliterate_latin1("Ā"), "?"); // U+0100, one past it
         assert_eq!(transliterate_latin1("日本語.exe"), "???.exe");
         assert_eq!(transliterate_latin1("emoji-🦀"), "emoji-?");
-        // The one addition to §7.4.4's sentence: a NUL would malform the
-        // chunk it lives in, so it transliterates too.
+        // The three ranges §7.4.4's literal sentence would have passed and
+        // §2.4.4 does not: NUL (malforms the chunk), DEL and the C0/C1
+        // controls (no glyph could exist).
         assert_eq!(transliterate_latin1("a\u{0}b"), "a?b");
+        assert_eq!(transliterate_latin1("a\u{7f}b"), "a?b");
+        assert_eq!(transliterate_latin1("a\u{9f}b"), "a?b");
+        assert_eq!(transliterate_latin1("a\u{a0}b"), "a\u{a0}b");
         // One scalar in, one scalar out — the furniture band and the metadata
         // must agree on the width of what they draw (§7.4.4).
         assert_eq!(transliterate_latin1("🦀🦀").chars().count(), 2);
+    }
+
+    #[test]
+    fn every_scalar_the_rule_emits_has_a_glyph() {
+        // §7.4.4's "metadata and artwork always agree" is only true if the
+        // font covers exactly what this rule emits. Both directions, over
+        // every scalar up to U+2FFF plus a few astral ones — otherwise the
+        // font's own fallback would be a second, undocumented text rule.
+        let sample = (0..0x3000_u32).chain([0x1F980, 0x10FFFF]);
+        for code in sample {
+            let Some(ch) = char::from_u32(code) else {
+                continue;
+            };
+            let emitted: Vec<char> = transliterate_latin1(&ch.to_string()).chars().collect();
+            assert_eq!(emitted.len(), 1, "{ch:?} did not map one-to-one");
+            assert!(
+                crate::font::has_glyph(emitted[0]),
+                "transliteration emitted {:?} for {ch:?}, which the font cannot draw",
+                emitted[0]
+            );
+            // …and the converse: anything the font can draw must survive the
+            // rule unchanged, or the band would show a character the tEXt
+            // chunk does not.
+            if crate::font::has_glyph(ch) {
+                assert_eq!(emitted[0], ch, "{ch:?} has a glyph but was replaced");
+            }
+        }
+    }
+
+    #[test]
+    fn the_designs_own_furniture_line_renders_without_a_fallback() {
+        // §7.4.5 writes the format/arch line out literally, middle dot and
+        // all. It must draw as written (this is the sentence Issue 2 caught).
+        let line = "ELF64 x86_64 · 5,242,880 bytes";
+        let drawn = transliterate_latin1(line);
+        assert_eq!(drawn, line);
+        assert!(drawn.chars().all(crate::font::has_glyph));
+        assert!(
+            crate::font::text_path(&drawn, crate::canvas::Point::new(0.0, 40.0), 20.0).is_some()
+        );
+    }
+
+    #[test]
+    fn encoder_settings_are_the_normative_ones() {
+        // Each of these changes every encoded byte after IHDR, and §7.4.4
+        // fixes all three (§10 mechanism 8: the lockfile pins the encoder,
+        // these pin how we drive it).
+        assert!(matches!(FILTER, png::FilterType::Paeth));
+        assert!(matches!(
+            ADAPTIVE_FILTER,
+            png::AdaptiveFilterType::NonAdaptive
+        ));
+        assert!(matches!(COMPRESSION, png::Compression::Default));
+    }
+
+    #[test]
+    fn the_encoder_is_driven_with_exactly_those_settings() {
+        // The behavioural half: byte-compare against a reference encode that
+        // names the settings inline. Each of the three mutations §7.4.4
+        // forbids produces different bytes, so this catches a change to the
+        // constants *and* a change to the call site.
+        let pixmap = varied_pixmap();
+        let ours = encode(&pixmap, &metadata()).unwrap();
+        assert_eq!(
+            ours,
+            encode_with(
+                &pixmap,
+                png::FilterType::Paeth,
+                png::AdaptiveFilterType::NonAdaptive,
+                png::Compression::Default
+            ),
+            "encoded bytes must match a Paeth / non-adaptive / default encode"
+        );
+        for (filter, adaptive, compression, what) in [
+            (
+                png::FilterType::Sub,
+                png::AdaptiveFilterType::NonAdaptive,
+                png::Compression::Default,
+                "Sub filter",
+            ),
+            (
+                png::FilterType::Paeth,
+                png::AdaptiveFilterType::Adaptive,
+                png::Compression::Default,
+                "adaptive filtering",
+            ),
+            (
+                png::FilterType::Paeth,
+                png::AdaptiveFilterType::NonAdaptive,
+                png::Compression::Fast,
+                "fast compression",
+            ),
+        ] {
+            assert_ne!(
+                ours,
+                encode_with(&pixmap, filter, adaptive, compression),
+                "{what} must produce different bytes, or this test pins nothing"
+            );
+        }
     }
 
     #[test]
@@ -539,5 +730,44 @@ mod tests {
     fn chunk_readers_reject_what_they_did_not_write() {
         assert!(chunk_types(b"not a png").is_none());
         assert!(text_chunks_of(&[]).is_none());
+    }
+
+    #[test]
+    fn the_text_reader_rejects_a_chunk_with_a_nul_in_its_text() {
+        // Nothing this crate writes can contain one — that is what
+        // `transliterate_latin1` is for — so the rejection path needs a chunk
+        // built deliberately. Note what this also demonstrates: the `png`
+        // crate writes the malformed chunk without complaint, which is the
+        // whole reason §2.4.4 exists.
+        let with_nul = raw_text_png("exeviz:input", "a\u{0}b.elf");
+        assert!(
+            text_chunks_of(&with_nul).is_none(),
+            "a tEXt with two NULs in its payload is malformed and must be refused"
+        );
+        // The same chunk without the NUL reads back fine, so the rejection is
+        // about the NUL and not about the hand-built stream.
+        let clean = raw_text_png("exeviz:input", "ab.elf");
+        assert_eq!(
+            text_chunks_of(&clean).unwrap(),
+            vec![("exeviz:input".to_owned(), "ab.elf".to_owned())]
+        );
+    }
+
+    /// A one-pixel PNG carrying exactly one `tEXt` chunk, written verbatim —
+    /// including a text value this crate's own encoder would never produce.
+    fn raw_text_png(keyword: &str, text: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .add_text_chunk(keyword.to_owned(), text.to_owned())
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 0, 0, 255]).unwrap();
+            writer.finish().unwrap();
+        }
+        bytes
     }
 }

@@ -17,9 +17,21 @@
 //!
 //! What the first cut does guarantee, and what the tests in the parent module
 //! pin, is that the values are *usable*: every anchor is inside Oklch's sane
-//! ranges and (bar deliberate reach in a couple of high stops) inside sRGB,
-//! backgrounds are near-black, each ramp brightens and saturates, and no two
-//! families share a `Code` anchor.
+//! ranges, backgrounds are near-black, each ramp brightens *and* saturates,
+//! and no two families share a `Code` anchor.
+//!
+//! **Every anchor is inside sRGB, and stays inside it after the ±6° hue nudge
+//! and the ±0.01 C perturbation** — `every_anchor_is_in_gamut_after_the_nudge_
+//! and_the_jitter` asserts exactly that, at the same tolerance the converter
+//! uses. This is not decoration. An out-of-gamut anchor still *draws* — the
+//! converter reduces its chroma and holds the hue (§7.4.2) — so the failure is
+//! silent: the number in this file is not the colour on the page. Twenty-one
+//! anchors were in that state when this table was first written (seven at
+//! their authored values, the rest only once nudged), the worst by 0.049 C,
+//! and the print proof would have signed off numbers nobody would ever see.
+//! The chroma ceilings here are therefore real constraints, not preferences:
+//! `HighEntropy` and the ramp hot stops sit near the sRGB boundary for their
+//! hue and lightness because that is where the boundary is.
 //!
 //! # How the first cut was chosen
 //!
@@ -153,9 +165,9 @@ pub static VERDIGRIS: FamilyData = FamilyData {
     name: "verdigris",
     backgrounds: [
         c(0.130, 0.012, 176.0),
-        c(0.116, 0.018, 194.0),
+        c(0.116, 0.009, 194.0),
         c(0.146, 0.009, 152.0),
-        c(0.122, 0.016, 216.0),
+        c(0.122, 0.010, 216.0),
     ],
     byte_class: [
         c(0.610, 0.048, 204.0),
@@ -213,7 +225,7 @@ pub static OXIDE: FamilyData = FamilyData {
         c(0.495, 0.048, 114.0),
         c(0.760, 0.086, 232.0),
         c(0.690, 0.078, 257.0),
-        c(0.790, 0.152, 25.0),
+        c(0.760, 0.132, 25.0),
         c(0.230, 0.013, 42.0),
         c(0.350, 0.024, 54.0),
         c(0.460, 0.040, 82.0),
@@ -234,7 +246,7 @@ pub static OXIDE: FamilyData = FamilyData {
         c(0.610, 0.052, 70.0),
         c(0.440, 0.026, 342.0),
     ],
-    ramp: [c(0.545, 0.042, 42.0), c(0.745, 0.145, 25.0)],
+    ramp: [c(0.545, 0.042, 42.0), c(0.745, 0.143, 25.0)],
     opclass_tint_deg: [
         0.0, 14.0, 26.0, 38.0, -12.0, -22.0, 50.0, -36.0, 62.0, -48.0, 74.0, -60.0, 86.0, -72.0,
         -8.0, 0.0,
@@ -247,7 +259,7 @@ pub static AURORA: FamilyData = FamilyData {
     name: "aurora",
     backgrounds: [
         c(0.132, 0.013, 148.0),
-        c(0.118, 0.019, 166.0),
+        c(0.118, 0.012, 166.0),
         c(0.150, 0.010, 124.0),
         c(0.124, 0.016, 302.0),
     ],
@@ -260,7 +272,7 @@ pub static AURORA: FamilyData = FamilyData {
         c(0.500, 0.052, 220.0),
         c(0.780, 0.090, 338.0),
         c(0.705, 0.082, 3.0),
-        c(0.805, 0.150, 302.0),
+        c(0.775, 0.119, 302.0),
         c(0.240, 0.012, 148.0),
         c(0.365, 0.021, 160.0),
         c(0.475, 0.037, 188.0),
@@ -281,7 +293,7 @@ pub static AURORA: FamilyData = FamilyData {
         c(0.625, 0.050, 176.0),
         c(0.455, 0.024, 88.0),
     ],
-    ramp: [c(0.555, 0.038, 148.0), c(0.755, 0.142, 302.0)],
+    ramp: [c(0.555, 0.038, 148.0), c(0.755, 0.131, 302.0)],
     opclass_tint_deg: [
         0.0, 10.0, 22.0, 34.0, -9.0, -18.0, 46.0, -32.0, 58.0, -44.0, 70.0, -56.0, 82.0, -68.0,
         -5.0, 0.0,
@@ -307,7 +319,7 @@ pub static MICA: FamilyData = FamilyData {
         c(0.500, 0.044, 322.0),
         c(0.775, 0.080, 80.0),
         c(0.700, 0.072, 105.0),
-        c(0.795, 0.138, 208.0),
+        c(0.795, 0.124, 208.0),
         c(0.238, 0.010, 250.0),
         c(0.358, 0.019, 262.0),
         c(0.468, 0.032, 290.0),
@@ -328,7 +340,7 @@ pub static MICA: FamilyData = FamilyData {
         c(0.615, 0.044, 278.0),
         c(0.445, 0.022, 190.0),
     ],
-    ramp: [c(0.560, 0.036, 250.0), c(0.760, 0.132, 208.0)],
+    ramp: [c(0.560, 0.036, 250.0), c(0.760, 0.118, 208.0)],
     opclass_tint_deg: [
         0.0, 11.0, 21.0, 32.0, -9.0, -19.0, 44.0, -30.0, 56.0, -42.0, 66.0, -54.0, 78.0, -64.0,
         -5.0, 0.0,
@@ -354,7 +366,7 @@ pub static EMBER: FamilyData = FamilyData {
         c(0.490, 0.046, 100.0),
         c(0.755, 0.084, 218.0),
         c(0.685, 0.076, 243.0),
-        c(0.815, 0.150, 66.0),
+        c(0.785, 0.142, 66.0),
         c(0.228, 0.014, 28.0),
         c(0.348, 0.025, 40.0),
         c(0.455, 0.041, 68.0),
@@ -375,7 +387,7 @@ pub static EMBER: FamilyData = FamilyData {
         c(0.600, 0.054, 56.0),
         c(0.435, 0.027, 328.0),
     ],
-    ramp: [c(0.540, 0.044, 28.0), c(0.780, 0.148, 66.0)],
+    ramp: [c(0.540, 0.044, 28.0), c(0.780, 0.146, 66.0)],
     opclass_tint_deg: [
         0.0, 13.0, 25.0, 37.0, -11.0, -21.0, 49.0, -35.0, 61.0, -47.0, 73.0, -59.0, 85.0, -71.0,
         -7.0, 0.0,
@@ -387,28 +399,28 @@ pub static EMBER: FamilyData = FamilyData {
 pub static TIDAL: FamilyData = FamilyData {
     name: "tidal",
     backgrounds: [
-        c(0.129, 0.013, 214.0),
-        c(0.115, 0.018, 232.0),
+        c(0.129, 0.011, 214.0),
+        c(0.115, 0.011, 232.0),
         c(0.147, 0.009, 190.0),
         c(0.121, 0.016, 254.0),
     ],
     byte_class: [
         c(0.605, 0.046, 242.0),
-        c(0.640, 0.118, 214.0),
+        c(0.640, 0.099, 214.0),
         c(0.535, 0.040, 220.0),
         c(0.735, 0.100, 4.0),
         c(0.570, 0.068, 310.0),
         c(0.495, 0.048, 286.0),
         c(0.765, 0.086, 44.0),
         c(0.695, 0.078, 69.0),
-        c(0.785, 0.142, 176.0),
+        c(0.785, 0.130, 176.0),
         c(0.232, 0.011, 214.0),
         c(0.352, 0.020, 226.0),
         c(0.462, 0.035, 254.0),
         c(0.542, 0.090, 109.0),
     ],
     section_kind: [
-        c(0.700, 0.112, 214.0),
+        c(0.700, 0.109, 214.0),
         c(0.570, 0.056, 254.0),
         c(0.650, 0.072, 234.0),
         c(0.392, 0.028, 264.0),
@@ -422,7 +434,7 @@ pub static TIDAL: FamilyData = FamilyData {
         c(0.605, 0.048, 242.0),
         c(0.440, 0.023, 154.0),
     ],
-    ramp: [c(0.550, 0.038, 214.0), c(0.750, 0.138, 176.0)],
+    ramp: [c(0.550, 0.038, 214.0), c(0.750, 0.123, 176.0)],
     opclass_tint_deg: [
         0.0, 12.0, 23.0, 35.0, -10.0, -20.0, 47.0, -33.0, 59.0, -45.0, 71.0, -57.0, 83.0, -69.0,
         -6.0, 0.0,
@@ -435,7 +447,7 @@ pub static GILT: FamilyData = FamilyData {
     name: "gilt",
     backgrounds: [
         c(0.131, 0.014, 92.0),
-        c(0.117, 0.019, 76.0),
+        c(0.117, 0.013, 76.0),
         c(0.149, 0.010, 110.0),
         c(0.123, 0.017, 56.0),
     ],
@@ -448,7 +460,7 @@ pub static GILT: FamilyData = FamilyData {
         c(0.505, 0.050, 164.0),
         c(0.775, 0.088, 282.0),
         c(0.705, 0.080, 307.0),
-        c(0.830, 0.146, 66.0),
+        c(0.800, 0.129, 66.0),
         c(0.242, 0.013, 92.0),
         c(0.362, 0.023, 104.0),
         c(0.472, 0.039, 132.0),
@@ -469,7 +481,7 @@ pub static GILT: FamilyData = FamilyData {
         c(0.620, 0.052, 120.0),
         c(0.448, 0.025, 22.0),
     ],
-    ramp: [c(0.565, 0.040, 92.0), c(0.790, 0.140, 66.0)],
+    ramp: [c(0.565, 0.040, 92.0), c(0.790, 0.138, 66.0)],
     opclass_tint_deg: [
         0.0, 9.0, 20.0, 30.0, -8.0, -17.0, 42.0, -29.0, 54.0, -40.0, 64.0, -52.0, 76.0, -62.0,
         -4.0, 0.0,
@@ -499,7 +511,7 @@ pub static NOCTURNE: FamilyData = FamilyData {
         c(0.234, 0.012, 292.0),
         c(0.354, 0.022, 304.0),
         c(0.464, 0.036, 332.0),
-        c(0.544, 0.092, 187.0),
+        c(0.544, 0.082, 187.0),
     ],
     section_kind: [
         c(0.715, 0.114, 292.0),

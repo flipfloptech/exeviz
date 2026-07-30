@@ -109,15 +109,16 @@ The dependency direction is `cli → render → core` and `cli → core`. `exevi
 
 Two `palette` details are load-bearing for determinism mechanism #11 (§10.11). First, the exact dependency form above is normative: palette's libm implementations are gated `#[cfg(all(not(feature = "std"), feature = "libm"))]`, so the `libm` feature is **inert unless default features (`std`) are disabled** — `default-features = false` is not optional. Second, no palette feature that re-enables `std` may ever be added (e.g., `serializing` requires `std`); a CI step asserts the resolved feature set — `cargo tree -e features -i palette` must show `palette feature "libm"` and no other palette feature — so dependency drift cannot silently reconnect color math to host libm. The **inverted** form is required: `-p palette` prints palette's *dependencies* (where `libm` does appear) but never palette's own enabled features, so "must not show `std`" is unverifiable with it.
 
-`tiny-skia`'s feature form is normative for exactly the same reason, and is not a detail of packaging. Its `std` feature selects nothing but the float backend — the `NoStdFloat` trait it displaces covers `sin`, `cos`, `acos` and `powf` alongside `sqrt`/`floor`/`round` — and those transcendentals sit on ordinary drawing paths: `Transform::from_rotate` (sin/cos), reached by every rotated label, and cubic stroking (`solve_cubic_poly`: acos/cos; `scalar_cube_root`: powf), reached by any stroked path carrying a cubic — every bundled chord (§7.2.5), though not §7.4.1's glyphs, whose Hershey data is polylines whose joins and caps route through the transcendental-free quad path. Built with `std` they run on the host libc, which puts glibc on the two `-gnu` runners and musl on the `-musl` runner inside the same drawing code — a direct contradiction of the one-shared-golden-set promise (§10.9). Built `default-features = false, features = ["no-std-float", "simd"]` they run on the same pure-Rust `libm` palette uses, at no cost in packages. `png-format` stays off as well (§2.4). A second CI step asserts it: `cargo tree -e features -i tiny-skia-path` must show `libm` and must not show a `std` feature on either `tiny-skia` or `tiny-skia-path`. (tiny-skia's sRGB `powf` in its highp pipeline is its own vendored `f32x8` polynomial, not libc, and needs no mitigation.)
+`tiny-skia`'s feature form is normative for exactly the same reason, and is not a detail of packaging. Its `std` feature selects nothing but the float backend — the `NoStdFloat` trait it displaces covers `sin`, `cos`, `acos` and `powf` alongside `sqrt`/`floor`/`round` — and those transcendentals sit on ordinary drawing paths: `Transform::from_rotate` (sin/cos), reached by every rotated label, and cubic stroking (`solve_cubic_poly`: acos/cos; `scalar_cube_root`: powf), reached by any stroked path carrying a cubic — every bundled chord (§7.2.5), though not §7.4.1's glyphs, whose stroke data is polylines and arcs (§2.4.3) whose joins and caps route through the transcendental-free quad path. Built with `std` they run on the host libc, which puts glibc on the two `-gnu` runners and musl on the `-musl` runner inside the same drawing code — a direct contradiction of the one-shared-golden-set promise (§10.9). Built `default-features = false, features = ["no-std-float", "simd"]` they run on the same pure-Rust `libm` palette uses, at no cost in packages. `png-format` stays off as well (§2.4). A second CI step asserts it: `cargo tree -e features -i tiny-skia-path` must show `libm` and must not show a `std` feature on either `tiny-skia` or `tiny-skia-path`. (tiny-skia's sRGB `powf` in its highp pipeline is its own vendored `f32x8` polynomial, not libc, and needs no mitigation.)
 
 `simd` is normative in the same sentence, and it carries one constraint that `libm` cannot lift. The feature swaps in architecture-specific intrinsics, of which `f32x4::recip_fast`/`f32x8::recip_fast` are *deliberately* approximate: `_mm_rcp_ps` (~12-bit) on x86_64, `vrecpeq_f32` plus one Newton–Raphson step on aarch64 NEON, an exact `1.0 / x` in the scalar fallback. The three do not agree bit-for-bit, and `recip_fast` has exactly two call sites in tiny-skia, both in the highp pipeline: the `color_burn` and `color_dodge` blend modes. Measured on one scene (fills, cubics, dashed strokes, linear and radial gradients, a pattern, a clip mask) rendered by identical source under `simd` and scalar builds: the `SourceOver` raster is byte-identical, the `ColorDodge` raster is not. Therefore: **`BlendMode::ColorDodge` and `BlendMode::ColorBurn` are off-limits to plates** — using either forfeits the §10.9 bit-identity promise between the aarch64 and x86_64 runners, and a golden mismatch would send someone hunting a transcendental that is not there. Every other blend mode, and everything the plates do today (fills, strokes, cubics, gradients, patterns, masks, all `SourceOver`), is bit-identical across the backends, so `simd` stays on. If a plate ever genuinely needs dodge or burn, the price is dropping `simd` workspace-wide and re-cutting goldens — never a per-triple golden overlay (§10.9). The ban is enforced mechanically by `scripts/lint-wall.sh`, as a source scan rather than a clippy entry: clippy's `disallowed_types`/`disallowed_methods` reject enum variants outright ("expected a type, found a variant").
 
 ### 2.4 Documented deviations
 
-Two places where the implementation knowingly departs from a rule stated elsewhere in this document
+Four places where the implementation knowingly departs from a rule stated elsewhere in this document
 or from the obvious dependency choice. Each is recorded here — rather than in a commit message or a
-comment — so that a future reader meets the deviation where the rule lives.
+comment — so that a future reader meets the deviation where the rule lives. §2.4.1 and §2.4.2 are
+analysis-side and landed with PRs 3–7; §2.4.3 and §2.4.4 are render-side and landed with PR 9.
 
 **2.4.1 PNG encoding.** We encode PNGs with the `png` crate directly rather than the higher-level
 `image` crate. Two reasons:
@@ -143,6 +144,52 @@ pass. The reasons it is not fused into §4.2:
 The deviation is bounded to one extra linear pass: no stage after §4.2 reads file *content* other
 than this one, and §4.6's classifier works over intervals, never bytes. If the cost ever matters, the
 fix is fusion under a `ANALYSIS_VERSION` bump, paying for the chunk-stitching proof at that point.
+
+**2.4.3 The stroke font is not Hershey's data** (§7.4.1). §7.4.1 asks for "an embedded Hershey stroke
+font (public domain)". What ships is an **original single-stroke font authored in the Hershey simplex
+idiom**: the same construction — one-stroke skeletons on a small integer grid, polylines and circular
+arcs, no outlines and no fills — with exeviz's own coordinates rather than Dr Hershey's. Every
+property §7.4.1 actually wants is delivered: embedded, stroke-based, drawn as paths, no font stack,
+no rasterizer variance, scales as geometry, and license-clean by authorship rather than by provenance
+research. What is *not* delivered is glyph-for-glyph identity with Roman Simplex, and the distinction
+is recorded for two reasons that outlive the choice:
+
+1. A rendered label is **not evidence about Hershey's tables**. Nobody should compare an exeviz
+   poster against a Hershey reference and conclude anything about either.
+2. Swapping in the original data later **moves every pixel of every label**, which makes it a
+   `PLATE_VERSION` event for both plates once goldens exist. It is therefore a *pre-golden* decision
+   with the same shape as the palette freeze (§7.4.2, Resolved Question 2): free before PR 10 cuts
+   its first goldens, expensive afterwards. Reviewed on the merits during PR 9 — specimen rendered
+   and read — and **kept**.
+
+Coverage is printable ASCII (`U+0020..=U+007E`) plus printable Latin-1 (`U+00A0..=U+00FF`), 191
+glyphs, which is exactly the repertoire §2.4.4's transliteration emits. That equality is load-bearing
+rather than tidy: §7.4.4 promises the furniture band and the `tEXt` metadata agree because they share
+one text rule, and a font that stopped at ASCII would quietly add a second one — `café.dll` would be
+`café.dll` in the chunk and `caf?.dll` on the poster, and §7.4.5's own `ELF64 x86_64 · 5,242,880
+bytes` line would draw its `·` as a `?`. The accented Latin-1 letters are composed from an ASCII base
+plus a diacritic, so `À` and `A` cannot drift apart.
+
+**2.4.4 Transliteration passes the *printable* Latin-1 repertoire, not every scalar ≤ U+00FF**
+(§7.4.4). §7.4.4's rule is stated as "Unicode scalars ≤ U+00FF pass through; all others become `?`".
+The implementation passes `U+0020..=U+007E` and `U+00A0..=U+00FF` and replaces everything else,
+which differs on exactly three ranges — `U+0000`, `U+007F`, and the C1 controls `U+0080..=U+009F` —
+for two measured reasons:
+
+1. **A NUL malforms the chunk it is written into.** A `tEXt` chunk is `keyword ‖ NUL ‖ text`, and the
+   `png` crate will write a second NUL inside the text without complaint (verified in review), giving
+   a chunk no conforming reader can split the way the writer meant. `InputInfo.filename` cannot
+   legitimately contain one — POSIX paths are NUL-terminated and Windows forbids it — so this fires
+   only on a hand-edited sidecar, where the choice is between emitting a broken PNG and emitting `?`.
+2. **A control character has no glyph and could not sensibly have one**, so passing it through would
+   break the very sentence §7.4.4 states two lines later: that the band and the metadata always
+   agree. Restricting the output to the printable repertoire makes that promise true *by
+   construction* — the emitted set and the font's coverage (§2.4.3) are the same set, asserted in
+   both directions by a test — instead of true-except-for-the-font's-own-undocumented-fallback.
+
+The deviation is bounded and one-directional: it can only turn a character that would have been
+undrawable into `?`. Every scalar that §7.4.4's literal rule and this one both pass is unaffected,
+which includes the entire accented Latin-1 range the rule exists to preserve.
 
 ### 2.5 Versioning constants
 
@@ -1000,7 +1047,9 @@ Tiny files (k floor = 6, B = 1, unused cells render background); empty `code` ti
 
 #### 7.4.1 Stroke font
 
-An embedded Hershey stroke font (public domain), rendered as stroked paths through tiny-skia. **All text is paths**: no font rasterizer, no platform font stack, no hinting variance — text is exactly as deterministic as any other geometry, and posters scale cleanly.
+An embedded stroke font, rendered as stroked paths through tiny-skia. **All text is paths**: no font rasterizer, no platform font stack, no hinting variance — text is exactly as deterministic as any other geometry, and posters scale cleanly.
+
+The font that ships is an **original single-stroke font in the Hershey simplex idiom**, not Hershey's own data — a knowing departure from this section as first written, recorded in full at **§2.4.3** along with why it was reviewed and kept and why replacing it is a pre-golden decision. Coverage is printable ASCII plus printable Latin-1 (191 glyphs), which is exactly the repertoire §7.4.4's transliteration emits; the accented letters are composed from an ASCII base plus a diacritic. Glyph metrics, the flattening rule for the arcs, and the coverage equality are all test-pinned.
 
 #### 7.4.2 Palettes
 
@@ -1009,6 +1058,8 @@ Eight hand-tuned **Oklch** palette families (working names: *verdigris, oxide, a
 The background is a flat near-black warm charcoal fill (one of the four lane-7 variants, e.g. Oklch L ≈ 0.13). The "plate/manuscript" character of the output comes from composition — generous margins, a furniture band, stroked lettering — **not** from any simulated paper texture; the field is a flat fill, which keeps compositing trivial and prints cleanly.
 
 Oklch→sRGB conversion goes through `palette` 0.7 built as `default-features = false, features = ["libm"]` — the exact form matters, because palette's libm code paths compile only when its `std` feature is off (§2.3) — so every transcendental in color math (pow/cbrt in the Oklab transforms) uses the pure-Rust `libm` crate (§10.11).
+
+**Gamut mapping is normative, because it is output-defining.** An anchor plus the ±6° hue nudge plus the ±0.01 C perturbation can land outside sRGB, and what happens then decides pixels. The rule: convert **unclamped** (`palette`'s `FromColor` is defined as `from_color_unclamped(..).clamp()`, so using it would silently per-channel-clip and the question could never be asked), test the three channels against `[0, 1]` with a `1e-9` tolerance, and for a color outside, **reduce chroma** — never clip channels — by a **fixed 12-step bisection** on a chroma scale factor, then quantize with `round(x × 255)`. Fixed steps, not convergence: §10 mechanism 4. Chroma reduction rather than clipping because clipping trades hue for saturation, and an art-directed palette that says "this family's hue" must keep the hue: measured, the mapper holds hue to within 0.3° and lightness to within 0.001. In-gamut colors — which every shipped anchor is — cost one conversion and skip the search. The families are additionally **held** to the gamut: a test asserts every anchor of every family stays inside sRGB across the full ±6°/±0.01 C space, so the values the print proof signs off are the values that print.
 
 #### 7.4.3 Entropy ramp
 
@@ -1020,7 +1071,7 @@ Per family, a two-stop Oklch ramp: low stop (muted: L ≈ 0.55, C ≈ 0.04, fami
 - **No `tIME` chunk, ever** (wall-clock hole; §2.4).
 - `tEXt` chunks in this fixed order:
   1. `exeviz:tool_version` 2. `exeviz:analysis_version` 3. `exeviz:normalization_version` 4. `exeviz:plate` 5. `exeviz:plate_version` 6. `exeviz:fingerprint` 7. `exeviz:fingerprint_kind` 8. `exeviz:input` 9. `exeviz:chords_capped` (mandala only, present only when `"true"`) 10. `exeviz:sections_merged` (mandala only, present only when `"true"`; §7.2.1)
-- `tEXt` is Latin-1 by specification. Filenames are **transliterated deterministically**: Unicode scalars ≤ U+00FF pass through; all others become `?`. We chose transliteration over the `iTXt` (UTF-8) chunk deliberately: one text-encoding rule in the file instead of two, and every consumer handles `tEXt`. The same transliteration feeds the furniture filename line, so metadata and artwork always agree.
+- `tEXt` is Latin-1 by specification. Filenames are **transliterated deterministically**: scalars in the **printable** Latin-1 repertoire — `U+0020..=U+007E` and `U+00A0..=U+00FF` — pass through; all others become `?`. (As first written this rule said "scalars ≤ U+00FF"; the three ranges that differ, and the two measured reasons, are §2.4.4.) We chose transliteration over the `iTXt` (UTF-8) chunk deliberately: one text-encoding rule in the file instead of two, and every consumer handles `tEXt`. The same transliteration feeds the furniture filename line, so metadata and artwork always agree — and that sentence is true *by construction*, because the emitted repertoire and the stroke font's coverage (§7.4.1, §2.4.3) are the same 191 scalars, asserted in both directions.
 
 tiny-skia note: compositing uses premultiplied alpha; its `demultiply` conversion is IEEE-754 **f64 arithmetic** (not integer). IEEE basic operations (+, −, ×, ÷, sqrt) are exactly specified and bit-reproducible across conforming platforms, and no libm/transcendental call is involved — so this path is deterministic without further action. The one compositing choice that is *not* free: `BlendMode::ColorDodge` and `BlendMode::ColorBurn` are the only tiny-skia paths that touch the approximate `recip_fast`, which differs between SSE, NEON and scalar builds, so plates must not use them (§2.3, §10.11). Every other mode is bit-identical across the three triples.
 
@@ -1228,7 +1279,7 @@ We accept the pathological ceiling for v1: every term but the class map is bound
 10. **iced-x86 for v1; capstone 0.14 later for ARM/RISC-V** (§1.2). iced-x86 gives exact lengths, rich operand metadata, and pure-Rust determinism for the x86 family; other ISAs degrade to first-class Tier 1 meanwhile.
 11. **`png` crate directly, not `image`; `tEXt` with deterministic Latin-1 transliteration, not `iTXt`** (§2.4, §7.4.4). Ordered metadata chunks, suppressed `tIME`, and exactly one text-encoding rule in the file.
 12. **Pure-Rust `libm` for all transcendentals + clippy lint wall banning std float transcendentals** (§10.11). glibc's libm changes between versions on the *same* triple; determinism cannot depend on the host's libc. `palette` must be built `default-features = false, features = ["libm"]` — its libm feature is inert while `std` is on — with a CI feature-set probe guarding against drift (§2.3), because clippy cannot see dependency-internal std calls. IEEE-exact basic ops stay on hardware.
-13. **All text as embedded Hershey stroke paths** (§7.4.1). No font stack, no rasterizer variance, scales as geometry.
+13. **All text as embedded stroke paths** (§7.4.1). No font stack, no rasterizer variance, scales as geometry. The font is an original one in the Hershey simplex idiom rather than Hershey's own data, covering printable ASCII and printable Latin-1 so that artwork and `tEXt` metadata share one text repertoire (§2.4.3, §2.4.4).
 14. **Eight hand-tuned Oklch palette families, sketch-selected, seed-perturbed within bounds** (§7.4.2). Art-directed color with mechanical variation; perceptually uniform space keeps ramps honest.
 15. **Tapestry addresses file offsets; mandala addresses VAs** (§7.3.2, §7.2.1). The file view is total and gap-free; the VA view is where structure lives. Each plate takes the space where its statement is truthful, with explicit §4.8 translation rules between them.
 16. **Static renders first; serializable `Features` makes a viewer additive; poster furniture with text-as-paths** (§1.5, §7.4.5). The sidecar is the API a future interactive viewer consumes; nothing in v1 needs rework for it.

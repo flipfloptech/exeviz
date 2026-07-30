@@ -92,6 +92,17 @@ fn clamp_finite(value: f64, low: f64, high: f64) -> f64 {
     }
 }
 
+/// Does this color fit inside sRGB with no gamut mapping at all?
+///
+/// The same conversion and the same tolerance [`to_srgb8`] uses, exposed so
+/// the family tables can be *held* to it (§7.4.2): an anchor that needs
+/// mapping is drawn desaturated, and the print proof that signs the numbers
+/// off (Resolved Question 2) would be signing numbers nobody will see.
+#[cfg(test)]
+pub(crate) fn is_in_gamut(color: Oklch) -> bool {
+    in_gamut(srgb_of(color))
+}
+
 fn in_gamut(rgb: Srgb<f64>) -> bool {
     let range = -GAMUT_EPSILON..=(1.0 + GAMUT_EPSILON);
     range.contains(&rgb.red) && range.contains(&rgb.green) && range.contains(&rgb.blue)

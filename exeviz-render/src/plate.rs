@@ -244,6 +244,17 @@ mod tests {
     }
 
     #[test]
+    fn the_clamp_bounds_are_the_ones_the_design_fixes() {
+        // §7.1 fixes the range and §12.3 the ceiling; both are promises to a
+        // user with a `--size` flag, and neither is visible in a rendered
+        // pixel, so nothing else would notice them moving.
+        assert_eq!(MIN_SIZE, 512);
+        assert_eq!(MAX_SIZE, 8_192);
+        assert_eq!(DEFAULT_SIZE, 2_048);
+        assert_eq!(REFERENCE_SIZE, 2_048);
+    }
+
+    #[test]
     fn defaults_are_the_documented_ones() {
         let opts = RenderOpts::default();
         assert_eq!(opts.size, 2048);

@@ -4,11 +4,22 @@
 //! [`Canvas`] is a thin, opinionated wrapper over `tiny_skia::Pixmap`: it
 //! owns the square canvas, the `size / 2048` scale every §7 coordinate is
 //! quoted against, and paints that are configured the same way every time
-//! (`SourceOver`, anti-aliased). "The same way every time" is the point —
+//! (`SourceOver`, anti-aliased).
+//!
+//! # What this type does and does not enforce
+//!
 //! `BlendMode::ColorDodge` and `ColorBurn` are the two modes §2.3 puts
-//! off-limits, because they are tiny-skia's only callers of the approximate
-//! `recip_fast`, whose SSE, NEON and scalar forms disagree; nothing here can
-//! reach them.
+//! off-limits — they are tiny-skia's only callers of the approximate
+//! `recip_fast`, whose SSE, NEON and scalar forms disagree, so either one
+//! would split the aarch64 golden from the x86_64 ones (§10.9). **The
+//! enforcement is `scripts/lint-wall.sh`'s source scan, not this type.** No
+//! method here takes a caller-built `Paint` — the blend mode is not a
+//! parameter of this API — but plates live in this same crate, `tiny_skia` is
+//! a direct dependency, and [`Canvas::pixmap_mut`] hands out the surface.
+//! Convention plus a grep, then; a reviewer of PR 10 or PR 11 should read it
+//! that way and not assume the type system is holding the line. (Worth saying
+//! precisely: an earlier draft of this comment claimed the barrier *was*
+//! structural, and review defeated it in two lines.)
 //!
 //! [`Layout`] owns the furniture-band arithmetic. The `0.90 · size` split of
 //! §7.4.5 is normative and *both* plates derive their content geometry from
@@ -22,7 +33,8 @@
 //! not have to.
 
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Shader, Stroke, Transform,
+    BlendMode, Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Shader,
+    Stroke, Transform,
 };
 
 use crate::plate::{RenderError, RenderOpts};
@@ -51,7 +63,16 @@ pub const MAX_ARC_SEGMENTS: u32 = 4_096;
 
 /// Flattening tolerance in pixels: the largest deviation an arc's polyline is
 /// allowed from the true arc.
-const ARC_SAGITTA_PX: f64 = 0.1;
+///
+/// Output-defining and therefore normative, not a tuning knob: it fixes the
+/// vertex count of every arc in the crate ([`arc_segments`]), and a change
+/// moves pixels. `arc_flattening_is_pinned_to_the_documented_tolerance` holds
+/// it.
+pub const ARC_SAGITTA_PX: f64 = 0.1;
+
+/// The stroke width that means "thinnest visible line" to tiny-skia, and what
+/// [`Canvas::stroke`] falls back to for a degenerate width.
+pub const HAIRLINE_WIDTH: f32 = 0.0;
 
 /// A point in canvas pixels; `y` grows downward.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -400,12 +421,27 @@ impl Canvas {
 
     /// An anti-aliased `SourceOver` paint for `color`.
     ///
-    /// The only paint constructor in the crate, so no plate can reach a
-    /// backend-dependent blend mode (§2.3).
+    /// Every drawing method here goes through this or
+    /// [`Canvas::shaded_paint`], so `SourceOver` is what a plate gets unless
+    /// it deliberately builds its own `Paint` and reaches past this type —
+    /// which the lint wall, not the compiler, is what stops (module docs,
+    /// §2.3).
     #[must_use]
     pub fn paint(color: Color) -> Paint<'static> {
+        Canvas::shaded_paint(Shader::SolidColor(color))
+    }
+
+    /// An anti-aliased `SourceOver` paint for an arbitrary shader — a
+    /// gradient, a pattern.
+    ///
+    /// The shader is the caller's; the blend mode is not, which is the point:
+    /// this is how a plate gets a gradient without the API ever taking a
+    /// `BlendMode` (§2.3).
+    #[must_use]
+    pub fn shaded_paint(shader: Shader<'_>) -> Paint<'_> {
         Paint {
-            shader: Shader::SolidColor(color),
+            shader,
+            blend_mode: BlendMode::SourceOver,
             anti_alias: true,
             ..Paint::default()
         }
@@ -413,10 +449,26 @@ impl Canvas {
 
     /// A stroke of `width` pixels with round caps and joins — what stroked
     /// glyphs (§7.4.1) and hairline outlines (§7.3.6) want.
+    ///
+    /// A width that is not a positive finite number becomes
+    /// [`HAIRLINE_WIDTH`], which is tiny-skia's own spelling of "thinnest
+    /// visible line". That is a decision rather than a guard: a degenerate
+    /// width can only come from degenerate `Features` arithmetic (a zero-size
+    /// section, a NaN'd ratio), and drawing the mark thin is more truthful
+    /// than dropping it silently — which is what an infinite width would
+    /// otherwise do. The previous spelling,
+    /// `width.max(f64::MIN_POSITIVE) as f32`, was a no-op: `2.2e-308`
+    /// underflows to `0.0f32` anyway, and NaN passed straight through
+    /// `f64::max`.
     #[must_use]
     pub fn stroke(width: f64) -> Stroke {
+        let width = if width.is_finite() && width > 0.0 {
+            width as f32
+        } else {
+            HAIRLINE_WIDTH
+        };
         Stroke {
-            width: width.max(f64::MIN_POSITIVE) as f32,
+            width,
             line_cap: LineCap::Round,
             line_join: LineJoin::Round,
             ..Stroke::default()
@@ -430,16 +482,20 @@ impl Canvas {
             .fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
-    /// Fill a path with an explicit paint, fill rule and transform.
-    pub fn fill_path_with(
+    /// Fill a path with an explicit shader, fill rule and transform.
+    ///
+    /// Takes a `Shader` rather than a `Paint` on purpose: the blend mode stays
+    /// out of the caller's hands (§2.3).
+    pub fn fill_path_shaded(
         &mut self,
         path: &tiny_skia::Path,
-        paint: &Paint<'_>,
+        shader: Shader<'_>,
         fill_rule: FillRule,
         transform: Transform,
     ) {
+        let paint = Canvas::shaded_paint(shader);
         self.pixmap
-            .fill_path(path, paint, fill_rule, transform, None);
+            .fill_path(path, &paint, fill_rule, transform, None);
     }
 
     /// Stroke a path at `width` pixels.
@@ -450,16 +506,32 @@ impl Canvas {
             .stroke_path(path, &paint, &stroke, Transform::identity(), None);
     }
 
-    /// Stroke a path with an explicit paint, stroke and transform.
-    pub fn stroke_path_with(
+    /// Stroke a path with a prepared [`Stroke`] — the form a caller that has
+    /// already chosen caps, joins or a dash pattern wants.
+    pub fn stroke_path_with_stroke(
         &mut self,
         path: &tiny_skia::Path,
-        paint: &Paint<'_>,
+        color: Color,
+        stroke: &Stroke,
+    ) {
+        let paint = Canvas::paint(color);
+        self.pixmap
+            .stroke_path(path, &paint, stroke, Transform::identity(), None);
+    }
+
+    /// Stroke a path with an explicit shader, stroke and transform.
+    ///
+    /// As [`Canvas::fill_path_shaded`]: shader yes, blend mode no.
+    pub fn stroke_path_shaded(
+        &mut self,
+        path: &tiny_skia::Path,
+        shader: Shader<'_>,
         stroke: &Stroke,
         transform: Transform,
     ) {
+        let paint = Canvas::shaded_paint(shader);
         self.pixmap
-            .stroke_path(path, paint, stroke, transform, None);
+            .stroke_path(path, &paint, stroke, transform, None);
     }
 
     /// Fill an axis-aligned rectangle.
@@ -476,7 +548,12 @@ impl Canvas {
     }
 
     /// The pixmap, for a plate that needs an operation this wrapper does not
-    /// expose. Blend modes remain subject to §2.3.
+    /// expose (`draw_pixmap`, a clip mask, …).
+    ///
+    /// **This is the escape hatch, and it is a real one**: everything §2.3
+    /// forbids is reachable through it. Nothing in the type system prevents
+    /// that; `scripts/lint-wall.sh` scanning crate sources for
+    /// `ColorDodge`/`ColorBurn` is what does (module docs).
     pub fn pixmap_mut(&mut self) -> &mut Pixmap {
         &mut self.pixmap
     }
@@ -586,6 +663,56 @@ mod tests {
         let (origin, side) = without.content_square();
         assert_eq!(side.to_bits(), (2048.0_f64 * 0.97).to_bits());
         assert_eq!(origin.x.to_bits(), origin.y.to_bits());
+    }
+
+    #[test]
+    fn arc_flattening_is_pinned_to_the_documented_tolerance() {
+        // ARC_SAGITTA_PX fixes the vertex count of every arc in the crate, so
+        // it changes rendered bytes and belongs in a test rather than only in
+        // a comment. At r = 1000 the 0.1 px bound gives a step of
+        // sqrt(0.8/1000) rad, hence ceil(2π / 0.0282843) = 223 segments; at
+        // 1.0 px it would be 71.
+        assert_eq!(ARC_SAGITTA_PX.to_bits(), 0.1_f64.to_bits());
+        assert_eq!(arc_segments(1000.0, TAU), 223);
+        assert_eq!(arc_segments(10.0, TAU), 23);
+        assert_eq!(MAX_ARC_SEGMENTS, 4_096);
+    }
+
+    #[test]
+    fn degenerate_stroke_widths_become_a_hairline() {
+        for width in [0.0, -5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                Canvas::stroke(width).width.to_bits(),
+                HAIRLINE_WIDTH.to_bits(),
+                "width {width} should draw a hairline"
+            );
+        }
+        assert_eq!(Canvas::stroke(2.5).width.to_bits(), 2.5_f32.to_bits());
+
+        // And a hairline is a mark, not a dropped stroke — the reason an
+        // infinite width is mapped rather than passed through.
+        let mut canvas = Canvas::new(512).unwrap();
+        canvas.fill(Color::from_rgba8(0, 0, 0, 255));
+        let before = canvas.pixmap().data().to_vec();
+        let path = polyline_path(&[Point::new(10.0, 10.0), Point::new(400.0, 300.0)]).unwrap();
+        let stroke = Canvas::stroke(f64::INFINITY);
+        canvas.stroke_path_with_stroke(&path, Color::from_rgba8(255, 255, 255, 255), &stroke);
+        assert_ne!(before, canvas.pixmap().data());
+    }
+
+    #[test]
+    fn paints_are_source_over_whichever_constructor_made_them() {
+        // §2.3: the two banned blend modes are not reachable *through this
+        // API*. The type system does not prevent a plate from building its own
+        // Paint — the lint wall does (module docs).
+        assert_eq!(
+            Canvas::paint(Color::from_rgba8(1, 2, 3, 4)).blend_mode,
+            BlendMode::SourceOver
+        );
+        assert_eq!(
+            Canvas::shaded_paint(Shader::SolidColor(Color::from_rgba8(1, 2, 3, 4))).blend_mode,
+            BlendMode::SourceOver
+        );
     }
 
     #[test]

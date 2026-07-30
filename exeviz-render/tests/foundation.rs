@@ -151,7 +151,47 @@ fn a_degenerate_sidecar_renders_instead_of_panicking() {
         .iter()
         .find(|(key, _)| key == "exeviz:input")
         .unwrap();
-    assert_eq!(input.1, "??\u{7f}", "non-Latin-1 scalars transliterate");
+    // An unassigned scalar, a NUL and a DEL: none is printable Latin-1, so all
+    // three transliterate (§2.4.4) and the band can draw what the chunk says.
+    assert_eq!(input.1, "???");
+    assert!(input.1.chars().all(exeviz_render::font::has_glyph));
+}
+
+#[test]
+fn the_furniture_band_can_draw_every_filename_the_metadata_records() {
+    // §7.4.4's "metadata and artwork always agree", end to end: whatever the
+    // sidecar carries, the tEXt value and the drawable text are the same
+    // string, and the font has a glyph for every character in it.
+    for filename in [
+        "plain.exe",
+        "café.dll",
+        "Grüße-¾×2.so",
+        "ELF64 x86_64 · 5,242,880 bytes",
+        "日本語.exe",
+        "emoji-🦀.bin",
+        "ctl-\u{1}\u{7f}\u{9f}.bin",
+    ] {
+        let mut features = sample_features();
+        features.input.filename = filename.to_owned();
+        let bytes = probe_png(&features, opts());
+        let chunks = png::text_chunks_of(&bytes).expect("a conforming stream");
+        let (_, recorded) = chunks
+            .iter()
+            .find(|(key, _)| key == "exeviz:input")
+            .expect("the input key is always present");
+
+        let drawable = png::transliterate_latin1(filename);
+        assert_eq!(recorded, &drawable, "{filename:?}: chunk and band disagree");
+        assert!(
+            drawable.chars().all(exeviz_render::font::has_glyph),
+            "{filename:?}: the band cannot draw {drawable:?}"
+        );
+        assert_eq!(
+            recorded.chars().count(),
+            filename.chars().count(),
+            "{filename:?}: transliteration must be one scalar in, one out"
+        );
+    }
 }
 
 #[test]

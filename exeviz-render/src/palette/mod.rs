@@ -252,6 +252,22 @@ mod slot {
     pub(super) const RAMP: u64 = 300;
     /// The accent color.
     pub(super) const ACCENT: u64 = 400;
+
+    /// Every base, for the test that holds them apart.
+    ///
+    /// The 100-slot spacing is load-bearing, not tidiness: if two sets
+    /// overlapped, anchor *i* of each would draw the *same* chroma jitter from
+    /// the same index — exactly the coupling §6.3's indexing exists to
+    /// prevent, and invisible without a test, because each set on its own
+    /// still looks perturbed.
+    #[cfg(test)]
+    pub(super) const ALL: [(&str, u64); 5] = [
+        ("background", BACKGROUND),
+        ("byte_class", BYTE_CLASS),
+        ("section_kind", SECTION_KIND),
+        ("ramp", RAMP),
+        ("accent", ACCENT),
+    ];
 }
 
 /// One family, resolved for one binary: hue-nudged, chroma-perturbed, with the
@@ -481,6 +497,75 @@ mod tests {
         }
     }
 
+    /// Every anchor of every family, named for the failure message.
+    fn all_anchors() -> Vec<(&'static str, String, Oklch)> {
+        let mut anchors = Vec::new();
+        for family in Family::ALL {
+            let data = family.data();
+            for (index, anchor) in data.backgrounds.iter().enumerate() {
+                anchors.push((data.name, format!("background[{index}]"), *anchor));
+            }
+            for (index, anchor) in data.byte_class.iter().enumerate() {
+                anchors.push((
+                    data.name,
+                    format!("byte_class[{index}] {:?}", ByteClass::ALL[index]),
+                    *anchor,
+                ));
+            }
+            for (index, anchor) in data.section_kind.iter().enumerate() {
+                anchors.push((
+                    data.name,
+                    format!("section_kind[{index}] {:?}", SECTION_KINDS[index]),
+                    *anchor,
+                ));
+            }
+            anchors.push((data.name, "ramp[0]".to_owned(), data.ramp[0]));
+            anchors.push((data.name, "ramp[1]".to_owned(), data.ramp[1]));
+            anchors.push((data.name, "accent".to_owned(), data.accent));
+        }
+        anchors
+    }
+
+    #[test]
+    fn every_anchor_is_in_gamut_after_the_nudge_and_the_jitter() {
+        // The guard on Resolved Question 2's freeze. An out-of-gamut anchor is
+        // not a crash and not even a visible defect — the converter reduces
+        // its chroma and keeps the hue — which is exactly why it needs a test:
+        // the value someone signs off in print would not be the value drawn.
+        // Checked over the whole space §7.4.2 can actually produce: lane 1's
+        // ±6° hue nudge (in half-degree steps, so the ends are the extremes)
+        // and the `"palette"` layer's ±0.01 C perturbation.
+        let mut offenders = Vec::new();
+        for (family, name, anchor) in all_anchors() {
+            for hue_nudge in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+                for chroma_jitter in [-CHROMA_JITTER, 0.0, CHROMA_JITTER] {
+                    let drawn = anchor.rotate_hue(hue_nudge).shift_chroma(chroma_jitter);
+                    if !convert::is_in_gamut(drawn) {
+                        offenders.push(format!(
+                            "{family}::{name} L{:.3} C{:.3} h{:.1} at nudge {hue_nudge:+}° \
+                             jitter {chroma_jitter:+.3}",
+                            anchor.l, anchor.chroma, anchor.hue_deg
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "{} anchor/perturbation combinations leave sRGB and would be drawn \
+             desaturated:\n  {}",
+            offenders.len(),
+            offenders.join("\n  ")
+        );
+    }
+
+    #[test]
+    fn the_gamut_test_would_notice_an_out_of_gamut_anchor() {
+        // …and the test above is not vacuous: this is what it is looking for.
+        assert!(!convert::is_in_gamut(Oklch::new(0.75, 0.30, 150.0)));
+        assert!(convert::is_in_gamut(Oklch::new(0.75, 0.05, 150.0)));
+    }
+
     #[test]
     fn backgrounds_are_near_black() {
         // §7.4.2: "flat near-black warm charcoal fill (… Oklch L ≈ 0.13)".
@@ -570,6 +655,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn slot_bases_cannot_collide() {
+        // Structural: every base is at least as far from its neighbour as the
+        // largest set is long, so no set can ever reach into the next.
+        let largest = BYTE_CLASS_ANCHORS
+            .max(SECTION_KIND_ANCHORS)
+            .max(BACKGROUND_VARIANTS) as u64;
+        for (name_a, base_a) in slot::ALL {
+            for (name_b, base_b) in slot::ALL {
+                if name_a == name_b {
+                    continue;
+                }
+                let gap = base_a.abs_diff(base_b);
+                assert!(
+                    gap >= largest,
+                    "slot bases {name_a} ({base_a}) and {name_b} ({base_b}) are {gap} apart, \
+                     which is less than the largest anchor set ({largest})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_two_anchor_sets_draw_independent_jitter() {
+        // Behavioural companion to the test above, and the one that fails if
+        // a slot base is moved onto another: byte class *i* and section kind
+        // *i* must not share a perturbation.
+        let palette = Palette::resolve(Family::Verdigris, 0, 0.0, noise());
+        let data = Family::Verdigris.data();
+        let mut shared = 0;
+        for index in 0..BYTE_CLASS_ANCHORS {
+            let byte_delta = palette.byte_class[index].chroma - data.byte_class[index].chroma;
+            let kind_delta = palette.section_kind[index].chroma - data.section_kind[index].chroma;
+            if byte_delta.to_bits() == kind_delta.to_bits() {
+                shared += 1;
+            }
+        }
+        assert_eq!(
+            shared, 0,
+            "{shared} of {BYTE_CLASS_ANCHORS} anchor pairs share a jitter draw — the byte-class \
+             and SectionKind slot ranges have collided (§6.3)"
+        );
+    }
+
+    #[test]
+    fn the_entropy_denominator_is_the_full_scale_quantum() {
+        // ENTROPY_Q_FULL is §3.4's ENTROPY_Q_MAX as a divisor; off by one and
+        // every ramp colour in every plate shifts. The behavioural pin is that
+        // 4095 is *not* full scale.
+        assert_eq!(ENTROPY_Q_FULL.to_bits(), 4096.0_f64.to_bits());
+        assert_eq!(entropy_weight(4096).to_bits(), 1.0_f64.to_bits());
+        assert!(
+            entropy_weight(4095) < 1.0,
+            "q = 4095 must not saturate the ramp"
+        );
+    }
+
+    #[test]
+    fn the_gamut_search_depth_is_the_documented_one() {
+        // §7.4.2's fixed-step bisection (§10 mechanism 4). 12 halvings resolve
+        // the chroma scale to 1/4096, well under one 8-bit code.
+        assert_eq!(GAMUT_SEARCH_STEPS, 12);
     }
 
     #[test]

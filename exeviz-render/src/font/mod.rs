@@ -11,10 +11,10 @@
 //! # What this font is, precisely
 //!
 //! §7.4.1 calls for "an embedded Hershey stroke font (public domain)". What is
-//! embedded here is an **original single-stroke ASCII font authored in the
-//! Hershey simplex idiom** — same construction (one-stroke skeletons on an
-//! integer grid, no outlines, no fills), same properties, our own coordinates.
-//! The distinction matters for two reasons and neither is licensing: the
+//! embedded here is an **original single-stroke font authored in the Hershey
+//! simplex idiom** — same construction (one-stroke skeletons on an integer
+//! grid, no outlines, no fills), same properties, our own coordinates. The
+//! deviation is recorded where the rule lives, in **design §2.4.3**; the
 //! shapes are not glyph-for-glyph identical to Dr Hershey's Roman Simplex, so
 //! (a) nobody should read a rendered label as evidence about the original
 //! data, and (b) swapping in the original tables later would move every pixel
@@ -22,17 +22,31 @@
 //! like the palette freeze (§7.4.2, Resolved Question 2): free before PR 10
 //! cuts its first goldens, a `PLATE_VERSION` bump for both plates afterwards.
 //!
-//! Coverage is printable ASCII, `U+0020..=U+007E`. Everything else — including
-//! the Latin-1 range that §7.4.4's transliteration lets through — renders as
-//! [`FALLBACK`]. That is deliberate: one glyph table, one fallback rule, and
-//! a filename with an `é` in it draws a `?` where the metadata also shows a
-//! character exeviz cannot claim to have drawn faithfully.
+//! # Coverage is exactly the transliteration's repertoire
+//!
+//! [`ASCII_RANGE`] (`U+0020..=U+007E`) **and** [`LATIN1_RANGE`]
+//! (`U+00A0..=U+00FF`) — 191 glyphs, which is precisely the set
+//! [`transliterate_latin1`](crate::png::transliterate_latin1) can emit
+//! (§7.4.4, §2.4.4). That equality is the point, not a coincidence: §7.4.4
+//! promises "the same transliteration feeds the furniture filename line, so
+//! metadata and artwork always agree", and a font that stopped at ASCII would
+//! make it false — `café.dll` would be `café.dll` in the `tEXt` chunk and
+//! `caf?.dll` on the poster, and §7.4.5's own `ELF64 x86_64 · 5,242,880
+//! bytes` line would draw its `·` as a `?`. A test asserts the two sets are
+//! equal in both directions, so neither can drift.
+//!
+//! The accented Latin-1 letters are composed: an ASCII base plus a diacritic
+//! stroke run ([`Glyph::accent`]), which is why `À` and `A` are the same
+//! skeleton and cannot come apart. Anything outside the two ranges never
+//! reaches the font at all — the transliteration turns it into `?` first — but
+//! [`glyph`] is still total and answers [`FALLBACK`] for it.
 //!
 //! # Metrics
 //!
 //! Font units are integers on a grid with the baseline at `y = 0` and `y`
 //! growing **upward** (the drawing side flips it). Cap height is
-//! [`CAP_HEIGHT`], x-height [`X_HEIGHT`], descender [`DESCENDER`]. A glyph's
+//! [`CAP_HEIGHT`], x-height [`X_HEIGHT`], descender [`DESCENDER`], and
+//! [`ASCENDER`] clears the accents that sit above a capital. A glyph's
 //! advance includes its right side bearing; there is no kerning and no
 //! tracking, because a label's width must be computable by a plate before it
 //! decides whether the label fits (§7.2.7's greedy collision rule).
@@ -52,20 +66,25 @@ pub const X_HEIGHT: f64 = 14.0;
 /// Deepest descender, in font units (negative: below the baseline).
 pub const DESCENDER: f64 = -8.0;
 
-/// Tallest ascender, in font units — taller than the caps, for `/`, `|`, `{`.
-pub const ASCENDER: f64 = 24.0;
+/// Tallest ascender, in font units — above the caps, clearing `/`, `|`, `{`
+/// and the diacritics that sit over a capital (`Å`, `Ê`, `Ñ`).
+pub const ASCENDER: f64 = 28.0;
 
 /// Baseline-to-baseline distance for stacked lines, in font units.
-pub const LINE_HEIGHT: f64 = 34.0;
+pub const LINE_HEIGHT: f64 = 38.0;
 
-/// What an unmapped character draws.
+/// What a character outside [`ASCII_RANGE`] and [`LATIN1_RANGE`] draws.
+///
+/// Reachable only by a caller that skips
+/// [`transliterate_latin1`](crate::png::transliterate_latin1), which maps
+/// everything outside those ranges to this character anyway (§7.4.4).
 pub const FALLBACK: char = '?';
 
-/// First character in the glyph table.
-pub const FIRST_CHAR: char = ' ';
+/// Printable ASCII, inclusive — the first half of the font's coverage.
+pub const ASCII_RANGE: (char, char) = (' ', '~');
 
-/// Last character in the glyph table.
-pub const LAST_CHAR: char = '~';
+/// Printable Latin-1, inclusive — the second half (§2.4.4, §7.4.4).
+pub const LATIN1_RANGE: (char, char) = ('\u{a0}', '\u{ff}');
 
 /// Stroke width as a fraction of cap height — the weight the glyph skeletons
 /// were drawn for.
@@ -100,12 +119,32 @@ pub enum Stroke {
 }
 
 /// One character's skeleton and metrics.
+///
+/// Two stroke runs rather than one so the accented Latin-1 letters can be
+/// *composed*: `À` is `A`'s [`base`](Glyph::base) with a grave in
+/// [`accent`](Glyph::accent), sharing one skeleton, so the two can never drift
+/// apart and the table stays a table rather than 40 near-copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glyph {
     /// Pen advance in font units, right side bearing included.
     pub advance: i16,
-    /// The pen movements, drawn in order. Empty for the space.
-    pub strokes: &'static [Stroke],
+    /// The letter itself. Empty for the space and the no-break space.
+    pub base: &'static [Stroke],
+    /// The diacritic, if any — drawn after the base, in the same pen.
+    pub accent: &'static [Stroke],
+}
+
+impl Glyph {
+    /// Every pen movement, base first.
+    pub fn strokes(&self) -> impl Iterator<Item = Stroke> + '_ {
+        self.base.iter().copied().chain(self.accent.iter().copied())
+    }
+
+    /// Does this glyph draw anything at all?
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.base.is_empty() && self.accent.is_empty()
+    }
 }
 
 /// The glyph for `ch`, or [`FALLBACK`]'s glyph when the font has none.
@@ -192,8 +231,8 @@ pub fn text_polylines(text: &str, origin: Point, cap_px: f64) -> Vec<Vec<Point>>
     let mut pen_x = origin.x;
     for ch in text.chars() {
         let glyph = glyph(ch);
-        for stroke in glyph.strokes {
-            let points = stroke_points(*stroke, pen_x, origin.y, scale);
+        for stroke in glyph.strokes() {
+            let points = stroke_points(stroke, pen_x, origin.y, scale);
             if points.len() >= 2 {
                 polylines.push(points);
             }
@@ -316,21 +355,83 @@ fn build_path(polylines: &[Vec<Point>]) -> Option<Path> {
 mod tests {
     use super::*;
 
-    fn printable() -> impl Iterator<Item = char> {
-        (FIRST_CHAR as u32..=LAST_CHAR as u32).filter_map(char::from_u32)
+    fn covered() -> impl Iterator<Item = char> {
+        (ASCII_RANGE.0 as u32..=ASCII_RANGE.1 as u32)
+            .chain(LATIN1_RANGE.0 as u32..=LATIN1_RANGE.1 as u32)
+            .filter_map(char::from_u32)
     }
 
     #[test]
-    fn every_printable_ascii_character_has_a_glyph() {
-        for ch in printable() {
-            assert!(has_glyph(ch), "no glyph for {ch:?}");
+    fn coverage_is_printable_ascii_plus_printable_latin1() {
+        for ch in covered() {
+            assert!(has_glyph(ch), "no glyph for {ch:?} (U+{:04X})", ch as u32);
         }
-        assert_eq!(printable().count(), 95);
+        assert_eq!(covered().count(), 191);
+        // The boundaries, named: DEL and the C1 controls are *not* covered,
+        // and the transliteration does not emit them (§2.4.4).
+        assert!(has_glyph('~') && has_glyph('\u{a0}') && has_glyph('ÿ'));
+        assert!(!has_glyph('\u{7f}') && !has_glyph('\u{9f}') && !has_glyph('\u{100}'));
+    }
+
+    #[test]
+    fn the_latin1_letters_are_composed_from_their_ascii_bases() {
+        // `À` is `A` plus a hat, structurally — so the two cannot drift and a
+        // fix to `A` fixes six more letters.
+        for (accented, base) in [
+            ('À', 'A'),
+            ('Á', 'A'),
+            ('Â', 'A'),
+            ('Ã', 'A'),
+            ('Ä', 'A'),
+            ('Å', 'A'),
+            ('Ç', 'C'),
+            ('È', 'E'),
+            ('Ë', 'E'),
+            ('Ñ', 'N'),
+            ('Ö', 'O'),
+            ('Ü', 'U'),
+            ('Ý', 'Y'),
+            ('á', 'a'),
+            ('ç', 'c'),
+            ('é', 'e'),
+            ('ñ', 'n'),
+            ('ö', 'o'),
+            ('ü', 'u'),
+            ('ÿ', 'y'),
+        ] {
+            assert_eq!(
+                glyph(accented).base,
+                glyph(base).base,
+                "{accented:?} should reuse {base:?}'s skeleton"
+            );
+            assert!(
+                !glyph(accented).accent.is_empty(),
+                "{accented:?} lost its accent"
+            );
+            assert_eq!(
+                glyph(accented).advance,
+                glyph(base).advance,
+                "an accent must not change the advance"
+            );
+        }
+        // The dotted `i` is composed too — which is why `ì` can replace the
+        // dot with a grave instead of stacking one on top of it.
+        assert_eq!(glyph('ì').base, glyph('i').base);
+        assert_ne!(glyph('ì').accent, glyph('i').accent);
     }
 
     #[test]
     fn unmapped_characters_fall_back_rather_than_panic() {
-        for ch in ['\n', '\t', '\u{0}', 'é', 'Ā', '日', '\u{10FFFF}'] {
+        for ch in [
+            '\n',
+            '\t',
+            '\u{0}',
+            '\u{7f}',
+            '\u{85}',
+            'Ā',
+            '日',
+            '\u{10FFFF}',
+        ] {
             assert!(!has_glyph(ch), "{ch:?} should not be mapped");
             assert_eq!(glyph(ch), glyph(FALLBACK));
         }
@@ -342,11 +443,11 @@ mod tests {
         // and a glyph that draws above the ascender or below the descender
         // escapes `text_bounds` — which is what the label collision rules of
         // §7.2.7 and §7.3.7 test against.
-        for ch in printable() {
+        for ch in covered() {
             let glyph = glyph(ch);
-            assert!(glyph.advance > 0 || ch == ' ', "{ch:?} has no advance");
-            for stroke in glyph.strokes {
-                let (min_x, max_x, min_y, max_y) = stroke_extent(*stroke);
+            assert!(glyph.advance > 0, "{ch:?} has no advance");
+            for stroke in glyph.strokes() {
+                let (min_x, max_x, min_y, max_y) = stroke_extent(stroke);
                 assert!(
                     min_x >= -1.0 && max_x <= f64::from(glyph.advance) + 1.0,
                     "{ch:?} draws outside its advance: x in [{min_x}, {max_x}], advance {}",
@@ -414,8 +515,13 @@ mod tests {
 
     #[test]
     fn a_space_draws_nothing_but_advances() {
-        assert!(glyph(' ').strokes.is_empty());
+        assert!(glyph(' ').is_blank());
+        assert!(
+            glyph('\u{a0}').is_blank(),
+            "no-break space draws nothing either"
+        );
         assert!(advance(' ') > 0.0);
+        assert_eq!(advance('\u{a0}').to_bits(), advance(' ').to_bits());
         assert!(text_path("   ", Point::new(0.0, 0.0), 20.0).is_none());
         assert!(text_path("", Point::new(0.0, 0.0), 20.0).is_none());
         assert!(text_path(" a ", Point::new(0.0, 0.0), 20.0).is_some());

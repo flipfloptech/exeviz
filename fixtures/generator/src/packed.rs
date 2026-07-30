@@ -76,11 +76,17 @@ const PAYLOAD_BYTES: usize = 12 * 1024;
 ///
 /// The offset is chosen so the run sits **inside one 256-byte entropy
 /// window** rather than straddling two: `UPX1` starts at file offset 512 and
-/// its stub is 32 bytes, so payload byte `P` is file byte `544 + P`, and
-/// `P = 6208` puts the run at file offsets 6752..6784 — the middle of the
-/// window covering 6656..6912. A 224-random + 32-identical window still
-/// measures ≈ 7.4 bits, so the neighbourhood stays `HighEntropy` and the run
-/// itself is `PadRun`: swap the two ranks and this fixture's sidecar moves.
+/// its stub is 33 bytes, so payload byte `P` is file byte `545 + P`, and
+/// `P = 6208` puts the run at file offsets 6753..6785 — inside the window
+/// covering 6656..6912. That window holds 224 permutation bytes and 32
+/// identical ones and measures **q = 3,763** by §4.3's integer formula, over
+/// §3.6's threshold of 3,686, so the neighbourhood stays `HighEntropy` and the
+/// run itself is `PadRun`: swap the two ranks and this fixture's sidecar
+/// moves.
+///
+/// Both numbers this arithmetic rests on — the stub's length and the run's
+/// resulting file offset — are asserted in the tests below, because the first
+/// version of this comment said 32 and 6752 and was wrong on both.
 const PAYLOAD_RUN_OFFSET: usize = 6_208;
 const PAYLOAD_RUN_BYTES: usize = 32;
 
@@ -95,10 +101,13 @@ fn align_up(value: u32, align: u32) -> u32 {
 /// The unpacking stub: plausible, decodable x86-64 that ends in a jump into
 /// the (nonexistent) unpacked image.
 ///
-/// A real stub is a decompressor; this is 32 bytes with the same silhouette —
+/// A real stub is a decompressor; this is 33 bytes with the same silhouette —
 /// set up registers, loop over the payload, jump to the entry it produced —
 /// so that discovery has something to decode at the entry point and comes back
 /// with one tiny function rather than with nothing at all.
+///
+/// The length is load-bearing for [`PAYLOAD_RUN_OFFSET`]'s arithmetic, so the
+/// tests assert it.
 fn stub() -> Vec<u8> {
     vec![
         0x53, // push rbx
@@ -445,7 +454,20 @@ mod tests {
         // The `PadRun`-inside-`HighEntropy` run is present, whole, and inside
         // one 256-byte window. (That it is *classified* `PadRun` is asserted
         // on the analysis side, in `corpus_coverage.rs`.)
+        //
+        // The two numbers `PAYLOAD_RUN_OFFSET`'s doc comment reasons from are
+        // pinned here, so the prose cannot drift from the code the way it did
+        // in round 2 (it said a 32-byte stub and a run at 6752).
+        assert_eq!(
+            stub().len(),
+            33,
+            "PAYLOAD_RUN_OFFSET's comment counts on this"
+        );
         let run_at = headers_size() as usize + stub().len() + PAYLOAD_RUN_OFFSET;
+        assert_eq!(
+            run_at, 6_753,
+            "PAYLOAD_RUN_OFFSET's comment counts on this too"
+        );
         assert_eq!(
             &image[run_at..run_at + PAYLOAD_RUN_BYTES],
             &[0xcc; PAYLOAD_RUN_BYTES],

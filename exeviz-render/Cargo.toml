@@ -3,6 +3,7 @@ name = "exeviz-render"
 description = "exeviz rendering: Features + seed → image; the Plate trait, palettes, and the PNG writer"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

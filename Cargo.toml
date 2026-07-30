@@ -11,6 +11,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
+license = "MIT OR Apache-2.0"
 
 # Crate versions are normative: docs/DESIGN.md §14.4. `Cargo.lock` is committed
 # and every CI invocation runs `--locked`; the determinism promise (§10) is

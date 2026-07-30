@@ -3,6 +3,7 @@ name = "exeviz-core"
 description = "exeviz analysis: container parsing, disassembly, and the float-free Features schema"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

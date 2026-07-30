@@ -95,6 +95,7 @@ fn tiny_features(file_size: u64, class: ByteClass) -> Features {
                 window: EntropyCurve::window_size_for(file_size),
                 values_q: vec![2_048; EntropyCurve::window_count_for(file_size) as usize],
             },
+            value_curve: support::value_curve_of(&bytes),
             digram: DigramField::from_counts(&counts),
             trigram: TrigramCloud::from_points(stride, &points),
             class_map: class_map.finish(),

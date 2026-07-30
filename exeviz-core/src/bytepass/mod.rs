@@ -1,11 +1,32 @@
 //! The fused O(n) byte pass (design §4.2, §4.3).
 //!
 //! One traversal of the mapped file computes every Tier 1 feature at once:
-//! the entropy curve (§3.4 geometry, §4.3 fixed-point arithmetic), the dense
-//! digram field, the stride-sampled trigram cloud, and the zero/pad runs the
-//! classifier consumes at §4.6 precedence 6. This pass is the performance
-//! floor (§12.2) — the file is read exactly once, for all of Tier 1 together,
-//! and nothing else in the pipeline may re-read it.
+//! the entropy curve (§3.4 geometry, §4.3 fixed-point arithmetic), the
+//! byte-value curve (§3.4.1), the dense digram field, the stride-sampled
+//! trigram cloud, and the zero/pad runs the classifier consumes at §4.6
+//! precedence 6. This pass is the performance floor (§12.2) — the file is read
+//! exactly once, for all of Tier 1 together, and nothing else in the pipeline
+//! may re-read it.
+//!
+//! # Two curves, one histogram (§4.2)
+//!
+//! The value curve costs no extra traversal and no extra memory, because both
+//! curves are read out of **one** 256-bin histogram. `W_e` (§3.4) and `W_v`
+//! (§3.4.1) are both powers of two aligned to offset 0, so one always divides
+//! the other: the rollup maintains the histogram at the finer of the two,
+//! emits and resets it at each of that window's boundaries, and accumulates it
+//! into a running histogram for the coarser window, emitted and reset at
+//! *its* boundaries. Entropy needs the counts (§4.3); the value curve needs
+//! `Σ_v v·c_v` and then `Σ_v c_v·|v − mean|`, both single sweeps over the bins
+//! the window actually touched. The two curves' tail-merge rules are applied
+//! independently, which is the only place the nesting is not exact and where
+//! the coarse histogram simply keeps accumulating.
+//!
+//! Which curve is the finer one is **not** fixed: `W_v` overtakes `W_e` at
+//! exactly 4 GiB (§3.4.1), so the pass asks rather than assumes, and
+//! `value_curve_and_entropy_swap_roles_above_four_gibibytes` drives the
+//! swapped ordering on a small buffer with fabricated geometry, since the real
+//! input that produces it does not fit in a test.
 //!
 //! # Two implementations, deliberately
 //!
@@ -50,7 +71,7 @@ use rayon::prelude::*;
 
 use crate::features::limits::DIGRAM_CELLS;
 use crate::features::quant;
-use crate::features::{ByteClass, DigramField, EntropyCurve, TrigramCloud};
+use crate::features::{ByteClass, DigramField, EntropyCurve, TrigramCloud, ValueCurve};
 
 mod log2q;
 #[cfg(test)]
@@ -119,13 +140,15 @@ impl ByteRun {
 
 /// Everything the fused pass produces (§4.2).
 ///
-/// Three of the four fields are finished schema values; `runs` is the one
+/// Four of the five fields are finished schema values; `runs` is the one
 /// product with no schema field of its own — §4.6's classifier turns it into
 /// class-map records, at the precedence the rest of the pipeline decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BytePass {
     /// Quantized entropy per window, in file-offset order (§3.4).
     pub entropy: EntropyCurve,
+    /// Per-window mean byte value and mad2, in file-offset order (§3.4.1).
+    pub value_curve: ValueCurve,
     /// The dense 256×256 digram grid (§3.4).
     pub digram: DigramField,
     /// The stride-sampled trigram cloud (§3.4).
@@ -148,32 +171,39 @@ pub fn run(data: &[u8]) -> BytePass {
 /// Run the fused pass on one thread — the specification [`run`] must match.
 #[must_use]
 pub fn run_serial(data: &[u8]) -> BytePass {
-    let file_size = data.len() as u64;
-    let curve_window = EntropyCurve::window_size_for(file_size);
-    let mut values_q = Vec::with_capacity(window_count(file_size) as usize);
+    run_serial_with(data, Curves::for_file(data.len() as u64))
+}
+
+/// [`run_serial`] with explicit geometry, so a test can put `W_v` above `W_e`
+/// (the > 4 GiB regime of §3.4.1) without a > 4 GiB input.
+fn run_serial_with(data: &[u8], curves: Curves) -> BytePass {
+    let file_size = curves.file_size;
+    let fine = curves.fine();
+    let mut rollup = Rollup::new(curves, 0);
     let mut digram = vec![0u32; DIGRAM_CELLS];
     let mut runs = RunBuilder::default();
-    let mut histogram = [0u32; 256];
 
-    for (start, end) in windows(file_size) {
-        histogram.fill(0);
+    for index in 0..fine.count {
+        let (start, end) = fine.range(index, file_size);
         for (offset, byte, next) in bytes_of(data, start, end) {
-            histogram[usize::from(byte)] += 1;
+            rollup.push_byte(byte);
             if let Some(next) = next {
                 let cell = DigramField::cell_index(byte, next);
                 digram[cell] = digram[cell].saturating_add(1);
             }
             runs.push_byte(offset, byte);
         }
-        values_q.push(entropy_q(&histogram, end - start));
+        rollup.close_window(start, end);
     }
     runs.finish();
+    let Emitted { entropy, value } = rollup.finish();
 
     BytePass {
         entropy: EntropyCurve {
-            window: curve_window,
-            values_q,
+            window: curves.entropy.width_u32(),
+            values_q: entropy,
         },
+        value_curve: ValueCurve::from_pairs(curves.value.width_u32(), &value),
         digram: pack_digram(&digram),
         trigram: sample_trigrams(data, 0, file_size),
         runs: runs.into_runs(),
@@ -184,33 +214,44 @@ pub fn run_serial(data: &[u8]) -> BytePass {
 /// into awkward places (the middle of a run, the middle of the merged tail
 /// window) without waiting for a 1 MiB input.
 fn run_chunked(data: &[u8], chunk_target: u64, parallel: bool) -> BytePass {
-    let file_size = data.len() as u64;
-    let plan = ChunkPlan::new(file_size, chunk_target);
+    run_chunked_with(
+        data,
+        Curves::for_file(data.len() as u64),
+        chunk_target,
+        parallel,
+    )
+}
+
+fn run_chunked_with(data: &[u8], curves: Curves, chunk_target: u64, parallel: bool) -> BytePass {
+    let file_size = curves.file_size;
+    let plan = ChunkPlan::new(curves, chunk_target);
     if plan.chunks.len() <= 1 {
         // One chunk is the serial pass with extra bookkeeping; take the
         // specification directly rather than a copy of it.
-        return run_serial(data);
+        return run_serial_with(data, curves);
     }
 
     let partials: Vec<ChunkResult> = if parallel {
         plan.chunks
             .par_iter()
-            .map(|chunk| chunk_pass(data, chunk))
+            .map(|chunk| chunk_pass(data, curves, chunk))
             .collect()
     } else {
         plan.chunks
             .iter()
-            .map(|chunk| chunk_pass(data, chunk))
+            .map(|chunk| chunk_pass(data, curves, chunk))
             .collect()
     };
 
     // Merge on the calling thread, in index order (§4.2, §10 mechanism 5).
-    let mut values_q = Vec::with_capacity(plan.window_count as usize);
+    let mut values_q = Vec::with_capacity(curves.entropy.count as usize);
+    let mut pairs = Vec::with_capacity(curves.value.count as usize);
     let mut digram = vec![0u32; DIGRAM_CELLS];
     let mut points = Vec::new();
     let mut runs = RunMerger::default();
     for (chunk, partial) in plan.chunks.iter().zip(&partials) {
-        values_q.extend_from_slice(&partial.values_q);
+        values_q.extend_from_slice(&partial.emitted.entropy);
+        pairs.extend_from_slice(&partial.emitted.value);
         for (cell, count) in digram.iter_mut().zip(&partial.digram) {
             *cell = cell.saturating_add(*count);
         }
@@ -221,9 +262,10 @@ fn run_chunked(data: &[u8], chunk_target: u64, parallel: bool) -> BytePass {
 
     BytePass {
         entropy: EntropyCurve {
-            window: EntropyCurve::window_size_for(file_size),
+            window: curves.entropy.width_u32(),
             values_q,
         },
+        value_curve: ValueCurve::from_pairs(curves.value.width_u32(), &pairs),
         digram: pack_digram(&digram),
         trigram: TrigramCloud::from_points(TrigramCloud::stride_for(file_size), &points),
         runs: runs.into_runs(),
@@ -231,33 +273,255 @@ fn run_chunked(data: &[u8], chunk_target: u64, parallel: bool) -> BytePass {
 }
 
 // ---------------------------------------------------------------------------
-// Window geometry (§3.4)
+// Window geometry (§3.4, §3.4.1)
 // ---------------------------------------------------------------------------
 
-/// Window count for a file, from the schema's own rule.
-fn window_count(file_size: u64) -> u64 {
-    EntropyCurve::window_count_for(file_size)
+/// One curve's window geometry: a power-of-two nominal width and the window
+/// count the schema's rule gives for this file.
+///
+/// Both fields are read from the schema types rather than restated, so the
+/// pass and `Features::verify` cannot disagree about the geometry: the last
+/// window runs to `file_size`, which expresses the `W/4` tail merge and the
+/// tiny-file rule without either being a special case here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Curve {
+    width: u64,
+    count: u64,
 }
 
-/// The `[start, end)` file range of every window, in order (§3.4).
-///
-/// Derived from [`EntropyCurve::window_count_for`] and
-/// [`EntropyCurve::window_size_for`] rather than restated, so the pass and
-/// `Features::verify` cannot disagree about the geometry: the last window runs
-/// to `file_size`, which expresses the `W/4` tail merge and the tiny-file rule
-/// without either being a special case here.
-fn windows(file_size: u64) -> impl Iterator<Item = (u64, u64)> {
-    let count = window_count(file_size);
-    let width = u64::from(EntropyCurve::window_size_for(file_size));
-    (0..count).map(move |index| {
-        let start = index * width;
-        let end = if index + 1 == count {
+impl Curve {
+    /// §3.4's entropy geometry for a file.
+    fn entropy_for(file_size: u64) -> Self {
+        Curve {
+            width: u64::from(EntropyCurve::window_size_for(file_size)),
+            count: EntropyCurve::window_count_for(file_size),
+        }
+    }
+
+    /// §3.4.1's value geometry for the same file.
+    fn value_for(file_size: u64) -> Self {
+        Curve {
+            width: u64::from(ValueCurve::window_size_for(file_size)),
+            count: ValueCurve::window_count_for(file_size),
+        }
+    }
+
+    /// The `[start, end)` file range of window `index`.
+    fn range(&self, index: u64, file_size: u64) -> (u64, u64) {
+        let start = index.saturating_mul(self.width);
+        let end = if index + 1 >= self.count {
             file_size
         } else {
-            start + width
+            start.saturating_add(self.width)
         };
-        (start, end)
-    })
+        (start, end.max(start))
+    }
+
+    /// Every window's range, in file-offset order. The pass walks the fine
+    /// curve by index; this is the shape the tests re-derive it in.
+    #[cfg(test)]
+    fn windows(self, file_size: u64) -> impl Iterator<Item = (u64, u64)> {
+        (0..self.count).map(move |index| self.range(index, file_size))
+    }
+
+    /// The width as the schema carries it. Saturating rather than panicking:
+    /// §3.4.1's rule already saturates at `VALUE_WINDOW_MAX`, and a fabricated
+    /// geometry in a test must not be able to abort the pass (§9.6).
+    fn width_u32(&self) -> u32 {
+        u32::try_from(self.width).unwrap_or(u32::MAX)
+    }
+}
+
+/// Both curves' geometry for one file (§4.2).
+///
+/// Which of the two is finer is a property of the input size, not a constant:
+/// below 4 GiB the value curve is finer by roughly an order of magnitude, at
+/// 4 GiB they are equal, and above it `W_e`'s 64 KiB clamp makes the value
+/// curve the coarser one (§3.4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Curves {
+    entropy: Curve,
+    value: Curve,
+    file_size: u64,
+}
+
+impl Curves {
+    fn for_file(file_size: u64) -> Self {
+        Curves {
+            entropy: Curve::entropy_for(file_size),
+            value: Curve::value_for(file_size),
+            file_size,
+        }
+    }
+
+    /// Is the value curve the finer of the two? Ties go to the value curve,
+    /// which costs nothing: at `W_v == W_e` the two geometries are identical.
+    fn value_is_fine(&self) -> bool {
+        self.value.width <= self.entropy.width
+    }
+
+    /// The curve the histogram is maintained at (§4.2).
+    fn fine(&self) -> Curve {
+        if self.value_is_fine() {
+            self.value
+        } else {
+            self.entropy
+        }
+    }
+
+    /// The curve the fine histogram is accumulated into.
+    fn coarse(&self) -> Curve {
+        if self.value_is_fine() {
+            self.entropy
+        } else {
+            self.value
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The histogram rollup (§4.2)
+// ---------------------------------------------------------------------------
+
+/// What one traversal emitted: entropy per §3.4 window, `(mean, mad2)` per
+/// §3.4.1 window, both in file-offset order.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Emitted {
+    entropy: Vec<u16>,
+    value: Vec<(u8, u8)>,
+}
+
+/// Reads both curves out of one 256-bin histogram (§4.2).
+///
+/// The finer window's histogram is kept **sparse** — `present` lists the bins
+/// it has touched — for a measured reason rather than a stylistic one: `W_v`
+/// is 16 bytes for every input up to 1 MiB, and sweeping all 256 bins three
+/// times per window (mean, deviation, roll-up) would cost 48 bin operations
+/// per input byte. Over the touched bins it costs at most three, and a 16-byte
+/// window can touch no more than sixteen. The dense sweeps that remain are the
+/// coarse window's, which are bounded by the coarse window count.
+#[derive(Debug)]
+struct Rollup {
+    curves: Curves,
+    value_is_fine: bool,
+    /// The finer window's histogram, reset at each of its boundaries.
+    fine: [u64; 256],
+    /// The bins `fine` currently holds, in first-touch order. Order does not
+    /// reach the output: every sum over it is exact integer addition.
+    present: Vec<u8>,
+    /// The coarser window's histogram, reset at each of *its* boundaries.
+    coarse: [u64; 256],
+    /// Bytes accumulated into `coarse` so far — §4.3 wants the window's
+    /// *actual* byte count, which the tail rule makes not always `W`.
+    coarse_bytes: u64,
+    /// The coarse window currently accumulating, and where it ends.
+    coarse_index: u64,
+    coarse_end: u64,
+    emitted: Emitted,
+}
+
+impl Rollup {
+    /// A rollup positioned at `first_fine_window`, which a chunk's first
+    /// window is and the serial pass's is 0.
+    fn new(curves: Curves, first_fine_window: u64) -> Self {
+        let fine = curves.fine();
+        let coarse = curves.coarse();
+        let start = first_fine_window.saturating_mul(fine.width);
+        // Chunk boundaries are whole *coarse* windows (`ChunkPlan`), so this
+        // division is exact and the chunk owns the whole coarse window.
+        let coarse_index = start.checked_div(coarse.width).unwrap_or(0);
+        let coarse_end = coarse.range(coarse_index, curves.file_size).1;
+        Rollup {
+            curves,
+            value_is_fine: curves.value_is_fine(),
+            fine: [0; 256],
+            present: Vec::with_capacity(256),
+            coarse: [0; 256],
+            coarse_bytes: 0,
+            coarse_index,
+            coarse_end,
+            emitted: Emitted::default(),
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) {
+        let bin = &mut self.fine[usize::from(byte)];
+        if *bin == 0 {
+            self.present.push(byte);
+        }
+        *bin += 1;
+    }
+
+    /// Close the fine window `[start, end)`: emit its own curve's value, roll
+    /// its histogram into the coarse one, and close the coarse window too if
+    /// this offset is one of its boundaries.
+    fn close_window(&mut self, start: u64, end: u64) {
+        let bytes = end.saturating_sub(start);
+        if self.value_is_fine {
+            if let Some(pair) = self.value_pair_sparse() {
+                self.emitted.value.push(pair);
+            }
+        } else {
+            self.emitted.entropy.push(entropy_q(&self.fine, bytes));
+        }
+        for &value in &self.present {
+            let index = usize::from(value);
+            self.coarse[index] += self.fine[index];
+            self.fine[index] = 0;
+        }
+        self.present.clear();
+        self.coarse_bytes += bytes;
+        // §3.4 and §3.4.1 apply their tail rules independently, so the coarse
+        // window may run past a fine boundary — that is the one place the
+        // nesting is not exact, and the accumulation simply continues. The
+        // reverse cannot happen: every interior coarse boundary is a multiple
+        // of the coarse width, hence of the fine width, and the only interior
+        // multiple a merged fine tail could swallow is one the coarse curve's
+        // own tail rule merges as well.
+        if end >= self.coarse_end {
+            debug_assert_eq!(end, self.coarse_end, "a coarse boundary was skipped");
+            self.close_coarse();
+        }
+    }
+
+    fn close_coarse(&mut self) {
+        if self.value_is_fine {
+            self.emitted
+                .entropy
+                .push(entropy_q(&self.coarse, self.coarse_bytes));
+        } else if let Some(pair) = ValueCurve::window_values(&self.coarse) {
+            self.emitted.value.push(pair);
+        }
+        self.coarse.fill(0);
+        self.coarse_bytes = 0;
+        self.coarse_index += 1;
+        self.coarse_end = self
+            .curves
+            .coarse()
+            .range(self.coarse_index, self.curves.file_size)
+            .1;
+    }
+
+    /// §3.4.1's pair over the bins this fine window touched.
+    fn value_pair_sparse(&self) -> Option<(u8, u8)> {
+        ValueCurve::window_values_over(
+            self.present
+                .iter()
+                .map(|&value| (value, self.fine[usize::from(value)])),
+        )
+    }
+
+    fn finish(mut self) -> Emitted {
+        // Unreachable for a whole file or a whole chunk — both end on a coarse
+        // boundary — but dropping a half-accumulated window would show up as a
+        // window-count mismatch in `Features::verify` rather than here, so it
+        // is closed instead (§9.6: diagnosable, never a panic).
+        if self.coarse_bytes > 0 {
+            debug_assert!(false, "a chunk ended inside a coarse window");
+            self.close_coarse();
+        }
+        self.emitted
+    }
 }
 
 /// The bytes of `[start, end)` as `(offset, byte, next byte)`.
@@ -280,17 +544,18 @@ fn bytes_of(data: &[u8], start: u64, end: u64) -> impl Iterator<Item = (u64, u8,
     })
 }
 
-/// One chunk: a contiguous group of whole entropy windows.
+/// One chunk: a contiguous group of whole **fine** windows, aligned to a whole
+/// number of coarse ones so that neither curve is ever split across chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Chunk {
     /// First byte (also the first byte of its first window).
     start: u64,
     /// One past the last byte (the end of its last window; `file_size` for the
-    /// final chunk, which therefore owns the merged tail window).
+    /// final chunk, which therefore owns both merged tail windows).
     end: u64,
-    /// First window index.
+    /// First fine-window index.
     first_window: u64,
-    /// Windows in this chunk.
+    /// Fine windows in this chunk.
     windows: u64,
 }
 
@@ -302,20 +567,26 @@ struct ChunkPlan {
 }
 
 impl ChunkPlan {
-    fn new(file_size: u64, chunk_target: u64) -> Self {
-        let count = window_count(file_size);
-        if count == 0 {
+    fn new(curves: Curves, chunk_target: u64) -> Self {
+        let file_size = curves.file_size;
+        let fine = curves.fine();
+        let coarse = curves.coarse();
+        let count = fine.count;
+        if count == 0 || fine.width == 0 {
             return ChunkPlan {
                 chunks: Vec::new(),
                 window_count: 0,
             };
         }
-        let width = u64::from(EntropyCurve::window_size_for(file_size));
-        // Whole windows per chunk: enough to reach the target, then enough to
-        // stay under MAX_CHUNKS. Both are functions of `file_size` alone.
-        let mut per_chunk = chunk_target.div_ceil(width).max(1);
+        // Whole fine windows per chunk: enough to reach the target, then
+        // enough to stay under MAX_CHUNKS, then rounded up to a whole number
+        // of *coarse* windows. All three are functions of `file_size` alone,
+        // which is what keeps the partition invisible in the output.
+        let mut per_chunk = chunk_target.div_ceil(fine.width).max(1);
         let cap = u64::try_from(MAX_CHUNKS).unwrap_or(u64::MAX);
         per_chunk = per_chunk.max(count.div_ceil(cap));
+        let ratio = (coarse.width / fine.width).max(1);
+        per_chunk = per_chunk.div_ceil(ratio).saturating_mul(ratio);
 
         let chunk_count = count.div_ceil(per_chunk);
         let mut chunks = Vec::with_capacity(usize::try_from(chunk_count).unwrap_or(0));
@@ -323,11 +594,11 @@ impl ChunkPlan {
         while first_window < count {
             let windows = per_chunk.min(count - first_window);
             let last_window = first_window + windows - 1;
-            let start = first_window * width;
+            let start = first_window * fine.width;
             let end = if last_window + 1 == count {
                 file_size
             } else {
-                (last_window + 1) * width
+                (last_window + 1) * fine.width
             };
             chunks.push(Chunk {
                 start,
@@ -351,34 +622,24 @@ impl ChunkPlan {
 /// One chunk's partial results, merged by index order on the calling thread.
 #[derive(Debug)]
 struct ChunkResult {
-    values_q: Vec<u16>,
+    emitted: Emitted,
     digram: Vec<u32>,
     points: Vec<[u8; 3]>,
     runs: RunFragments,
 }
 
-/// The fused traversal of one chunk: histogram, digram and run state in a
-/// single loop over the bytes, trigrams by direct stride indexing.
-fn chunk_pass(data: &[u8], chunk: &Chunk) -> ChunkResult {
-    let file_size = data.len() as u64;
-    let width = u64::from(EntropyCurve::window_size_for(file_size));
-    let count = window_count(file_size);
-
-    let mut values_q = Vec::with_capacity(usize::try_from(chunk.windows).unwrap_or(0));
+/// The fused traversal of one chunk: histogram rollup, digram and run state in
+/// a single loop over the bytes, trigrams by direct stride indexing.
+fn chunk_pass(data: &[u8], curves: Curves, chunk: &Chunk) -> ChunkResult {
+    let fine = curves.fine();
+    let mut rollup = Rollup::new(curves, chunk.first_window);
     let mut digram = vec![0u32; DIGRAM_CELLS];
     let mut fragments = FragmentBuilder::new(chunk.start);
-    let mut histogram = [0u32; 256];
 
     for window in chunk.first_window..chunk.first_window + chunk.windows {
-        let start = window * width;
-        let end = if window + 1 == count {
-            file_size
-        } else {
-            start + width
-        };
-        histogram.fill(0);
+        let (start, end) = fine.range(window, curves.file_size);
         for (offset, byte, next) in bytes_of(data, start, end) {
-            histogram[usize::from(byte)] += 1;
+            rollup.push_byte(byte);
             // The two-byte overlap of §4.2: the lower-indexed chunk owns the
             // pair that straddles its end, so this reads one byte past the
             // chunk (never past the file).
@@ -388,11 +649,11 @@ fn chunk_pass(data: &[u8], chunk: &Chunk) -> ChunkResult {
             }
             fragments.push_byte(offset, byte);
         }
-        values_q.push(entropy_q(&histogram, end - start));
+        rollup.close_window(start, end);
     }
 
     ChunkResult {
-        values_q,
+        emitted: rollup.finish(),
         digram,
         points: sample_trigram_points(data, chunk.start, chunk.end),
         runs: fragments.finish(chunk.end),
@@ -428,7 +689,7 @@ fn log2q(count: u64) -> u64 {
 /// the whole window, where the two sides are equal *exactly*, both being
 /// `n·LOG2Q[n]`), and saturating says so without trusting the table's rounding
 /// to have preserved it.
-fn entropy_q(histogram: &[u32; 256], window_bytes: u64) -> u16 {
+fn entropy_q(histogram: &[u64; 256], window_bytes: u64) -> u16 {
     if window_bytes == 0 {
         return 0;
     }
@@ -436,7 +697,7 @@ fn entropy_q(histogram: &[u32; 256], window_bytes: u64) -> u16 {
     for &count in histogram {
         // LOG2Q[0] and LOG2Q[1] are both 0, so only counts above 1 contribute.
         if count > 1 {
-            sum += u64::from(count) * log2q(u64::from(count));
+            sum = sum.saturating_add(count.saturating_mul(log2q(count)));
         }
     }
     let total = window_bytes.saturating_mul(log2q(window_bytes));

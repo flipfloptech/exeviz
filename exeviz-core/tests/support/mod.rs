@@ -27,8 +27,8 @@ use exeviz_core::features::{
     Container, DigramField, Discovery, DiscoveryProvenance, EntropyCurve, Export, Features,
     FingerprintKind, Function, Identity, Import, InputInfo, RelocDensity, Section, SectionKind,
     SeedKind, Segment, SegmentKind, StringKind, StringRef, StringSample, TextureRun, Thunk,
-    ThunkKind, TrigramCloud, Warning, WarningCode, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION,
-    NORMALIZATION_VERSION, PERM_R, PERM_W, PERM_X, TOOL_VERSION,
+    ThunkKind, TrigramCloud, ValueCurve, Warning, WarningCode, ANALYSIS_VERSION,
+    FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, PERM_R, PERM_W, PERM_X, TOOL_VERSION,
 };
 use exeviz_core::features::{CallEdge, CallTarget};
 
@@ -94,6 +94,35 @@ pub(crate) fn digram_of(bytes: &[u8]) -> DigramField {
     DigramField::from_counts(dense)
 }
 
+/// The byte-value curve of `bytes` (§3.4.1): §3.4.1's window geometry over the
+/// buffer, with each window's pair from the schema's own arithmetic.
+///
+/// Hand-built like everything else here, but *derived* rather than invented —
+/// `Features::verify` holds the window and the count to §3.4.1's rule, and a
+/// sample whose curve disagreed with its own bytes would pin nothing.
+#[must_use]
+pub(crate) fn value_curve_of(bytes: &[u8]) -> ValueCurve {
+    let file_size = bytes.len() as u64;
+    let window = ValueCurve::window_size_for(file_size);
+    let count = ValueCurve::window_count_for(file_size);
+    let pairs: Vec<(u8, u8)> = (0..count)
+        .map(|index| {
+            let start = index * u64::from(window);
+            let end = if index + 1 == count {
+                file_size
+            } else {
+                start + u64::from(window)
+            };
+            let mut histogram = [0u64; 256];
+            for byte in &bytes[start as usize..end as usize] {
+                histogram[usize::from(*byte)] += 1;
+            }
+            ValueCurve::window_values(&histogram).expect("windows are non-empty")
+        })
+        .collect();
+    ValueCurve::from_pairs(window, &pairs)
+}
+
 /// The stride-sampled trigram cloud of `bytes` (§3.4).
 #[must_use]
 pub(crate) fn trigram_of(bytes: &[u8]) -> TrigramCloud {
@@ -154,6 +183,7 @@ pub(crate) fn minimal_features() -> Features {
                 window: EntropyCurve::window_size_for(file_size),
                 values_q: vec![2_048],
             },
+            value_curve: value_curve_of(&file),
             digram: digram_of(&file),
             trigram: trigram_of(&file),
             class_map: class_map.finish(),
@@ -470,6 +500,7 @@ pub(crate) fn rich_draft() -> Features {
         },
         bytes: ByteFeatures {
             entropy,
+            value_curve: value_curve_of(&file),
             digram: digram_of(&file),
             trigram: trigram_of(&file),
             class_map: class_map.finish(),
@@ -573,6 +604,17 @@ pub(crate) fn sized_features(shape: SizingShape) -> Features {
             .map(|index| ((index * 977) % 4_097) as u16)
             .collect(),
     };
+    // §3.4.1's curve at the same size — 65,536 windows here, which is the
+    // count the rule holds every input to and therefore the field's worst
+    // case (§12.4).
+    let value_window = ValueCurve::window_size_for(file_size);
+    let value_windows = ValueCurve::window_count_for(file_size) as usize;
+    features.bytes.value_curve = ValueCurve::from_pairs(
+        value_window,
+        &(0..value_windows)
+            .map(|index| (((index * 31) % 256) as u8, ((index * 17) % 256) as u8))
+            .collect::<Vec<_>>(),
+    );
     // A pathological class map: 4,096 alternating runs, then the remainder.
     let mut class_map = ClassMapBuilder::new();
     let mut covered = 0u64;

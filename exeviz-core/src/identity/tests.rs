@@ -559,6 +559,7 @@ fn byte_only_triggers_are_canonical_only() {
     let bytes = crate::bytepass::run(&fixture.data);
     let byte_features = ByteFeatures {
         entropy: bytes.entropy,
+        value_curve: bytes.value_curve,
         digram: bytes.digram,
         trigram: bytes.trigram,
         class_map: crate::features::ClassMap::from_runs(&[]),
@@ -682,6 +683,7 @@ fn phase_two_functions_reach_no_identity_input() {
     let bytes = crate::bytepass::run(&fixture.data);
     let byte_features = ByteFeatures {
         entropy: bytes.entropy,
+        value_curve: bytes.value_curve,
         digram: bytes.digram,
         trigram: bytes.trigram,
         class_map: crate::features::ClassMap::from_runs(&[]),

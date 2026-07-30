@@ -22,6 +22,18 @@
 # makes palette per plate anyway. Read this table as "what the code currently
 # draws", not as "what was chosen".
 #
+# The stamp below is written by the regeneration and read by
+# scripts/golden-version-rule.sh. §11.9's staleness rule asks an upstream bump to
+# show its moved pixels, on the stated ground that "any fingerprint movement
+# reseeds every layer" — which is true of a bump that moves identity and false of
+# an *additive* one. PR 12 is the first: `bytes.value_curve` is a new field no
+# plate reads until PR 13, so every one of these hashes was re-cut and every one
+# came back identical. The stamp is what tells "re-cut, unchanged" apart from
+# "never re-cut": only `--ignored regenerate` writes it, and
+# `the_pixel_table_records_the_current_versions` fails the moment it is stale.
+#
+# regenerated at analysis_version 6 normalization_version 1
+#
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     fa1f0b3d5231e8f33b125d536f1bd61abca71cc86f4a8921e8f7431d65f5b316
 tapestry     fast   512   elf/elf64-x86_64-codegen.elf                 77035d9b9438b5f3869c37533e52ac1f064338bda99a9eb64a9c0dc1c931f20b

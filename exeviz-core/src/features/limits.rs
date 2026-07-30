@@ -159,6 +159,52 @@ pub const ENTROPY_WINDOW_MAX: u32 = 65_536;
 /// `W = clamp(next_pow2(ceil(file_size / 4096)), 256, 65536)`.
 pub const ENTROPY_WINDOW_TARGET_COUNT: u64 = 4_096;
 
+/// Smallest byte-value-curve window (§3.4.1). A file below this size is one
+/// window.
+pub const VALUE_WINDOW_MIN: u32 = 16;
+
+/// The window-count target of §3.4.1's rule
+/// `W_v = max(16, next_pow2(ceil(file_size / 65_536)))`.
+///
+/// There is deliberately **no** upper clamp on `W_v` (§3.4.1): a clamp bounds
+/// the window size and lets the window *count* grow without bound, which is
+/// the opposite of what this field needs. Uncapped, the count is
+/// [`MAX_VALUE_WINDOWS`] for every input that exists, so the packed field is
+/// bounded by [`VALUE_CURVE_MAX_BASE64_BYTES`].
+pub const VALUE_WINDOW_TARGET_COUNT: u64 = 65_536;
+
+/// The largest window count §3.4.1's rule can produce, and therefore the bound
+/// the whole field rests on.
+///
+/// `ceil(size / W_v) ≤ 65,536` for every size, because `W_v` is
+/// `next_pow2(ceil(size / 65_536))` with no ceiling: doubling the input
+/// doubles the window rather than the count. Verified by
+/// `value_curve_is_bounded_from_one_byte_to_a_tebibyte` and, past the sizes
+/// anyone will meet, by [`VALUE_WINDOW_MAX`]'s note.
+pub const MAX_VALUE_WINDOWS: u64 = 65_536;
+
+/// The largest `W_v` the `u32` schema field can carry: the greatest power of
+/// two below `u32::MAX`.
+///
+/// This is a *representational* saturation, not §3.4.1's absent clamp. It
+/// binds only above 128 TiB (`2^47` bytes), where the rule would ask for a
+/// window of `2^32`; every input at or below that size keeps the
+/// [`MAX_VALUE_WINDOWS`] bound, which is four hundred times the 1 TiB §3.4.1's
+/// arithmetic was verified to.
+pub const VALUE_WINDOW_MAX: u32 = 1 << 31;
+
+/// Bytes per packed value-curve window: `u8` mean ‖ `u8` mad2 (§3.4.1).
+pub const VALUE_PAIR_BYTES: usize = 2;
+
+/// The raw ceiling of `ValueCurve::values_b64`: 65,536 windows × 2 bytes
+/// (§3.4.1, §12.4).
+pub const VALUE_CURVE_MAX_RAW_BYTES: usize = MAX_VALUE_WINDOWS as usize * VALUE_PAIR_BYTES;
+
+/// The encoded ceiling of `ValueCurve::values_b64`: base64 of
+/// [`VALUE_CURVE_MAX_RAW_BYTES`], which is 174,764 characters — "under 175 KB,
+/// always" (§3.4.1, §12.4).
+pub const VALUE_CURVE_MAX_BASE64_BYTES: usize = VALUE_CURVE_MAX_RAW_BYTES.div_ceil(3) * 4;
+
 /// Cells in the dense digram grid: 256 × 256 (§3.4).
 pub const DIGRAM_CELLS: usize = 65_536;
 

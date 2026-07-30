@@ -15,7 +15,12 @@
 /// sidecar bytes without changing an analysis result. Per §11.9 a
 /// `FEATURES_FORMAT_VERSION`-only bump requires touched *feature* goldens and
 /// leaves every image golden alone.
-pub const FEATURES_FORMAT_VERSION: u32 = 1;
+///
+/// | value | what changed |
+/// |---|---|
+/// | 1 | the schema as PRs 2–8 shipped it |
+/// | 2 | `bytes.value_curve` — §3.4.1's per-window mean and mad2, second field of `ByteFeatures` (PR 12). Not a shape-only bump: the field carries measured values, so `ANALYSIS_VERSION` moves with it |
+pub const FEATURES_FORMAT_VERSION: u32 = 2;
 
 /// Bumped when any analysis output changes for the same input (§2.5).
 ///
@@ -30,7 +35,15 @@ pub const FEATURES_FORMAT_VERSION: u32 = 1;
 /// | 3 | CFG metrics: blocks, edges, cyclomatic, loop depth, the §14.2 opcode-class table, and the call graph (PR 6); `hlt` reclassified as `Flow::Trap`, which also moves discovery's claimed bytes (see `NORMALIZATION_VERSION`) |
 /// | 4 | §4.6's classifier replaces PR 4's provisional one-run class map, §3.3's `class_tally` stops being zeros, §4.7's string scan fills `container.strings`, and §4.9's heuristic can add a `SuspectedPacker` warning (PR 7) |
 /// | 5 | §5's identity becomes real: `Identity.kind`, `fingerprint` and `sketch` stop being the PR 3 placeholder, every `Function.norm_hash` stops being 32 zeros, and a ByteOnly input gains its `FingerprintByteOnly` warning (PR 8) |
-pub const ANALYSIS_VERSION: u32 = 5;
+/// | 6 | §3.4.1's `bytes.value_curve` is produced by the fused pass (PR 12). Nothing that existed at 5 moves: identity, the entropy curve, the digram grid, the trigram cloud and the class map are byte-identical, and the bump is owed to the new measured field alone |
+///
+/// The PR plan writes this bump as "`ANALYSIS_VERSION` 2", which is §14.3's
+/// numbering from a draft where PR 12 followed PR 4. The constant is
+/// monotonic and the merged tree reached 5 across PRs 4–8, so PR 12's bump is
+/// 5 → 6; the plan's *pairing* (a `FEATURES_FORMAT_VERSION` bump and an
+/// `ANALYSIS_VERSION` bump in the same commit) is what is normative and is
+/// what happened.
+pub const ANALYSIS_VERSION: u32 = 6;
 
 /// Bumped when the fingerprint token rules (§5.2) **or** canonical discovery
 /// behavior (§4.4.2) change — i.e. whenever an existing binary's fingerprint

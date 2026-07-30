@@ -47,6 +47,25 @@
 #        or *any* pixel golden untouched is stale. For pixels that is
 #        guaranteed rather than likely: any fingerprint movement reseeds every
 #        layer (§6.1), so such a bump necessarily regenerates every one.
+#     4b. …with one exemption, and the reason is the ground rule 4 stands on.
+#        "Any fingerprint movement reseeds every layer" is true of a bump that
+#        moves identity, and true of one that moves a value a plate draws. It is
+#        false of an **additive** analysis change: PR 12 added `bytes.value_curve`
+#        (§3.4.1), which no plate reads until PR 13, so ANALYSIS_VERSION 5 → 6
+#        moved every feature golden and — measured, by regenerating all thirty —
+#        not one pixel. Rule 4 as first written made that PR unmergeable for
+#        telling the truth, the same shape of deadlock FEATURES_FORMAT_VERSION
+#        was in before the golden split.
+#
+#        So: an **ANALYSIS_VERSION-only** bump (NORMALIZATION_VERSION unchanged,
+#        so no fingerprint moved) may leave pixel goldens untouched *if the pixel
+#        table's `# regenerated at …` stamp was rewritten in this change and names
+#        the current constants*. Only `cargo test -p exeviz-cli --test golden_images
+#        -- --ignored regenerate` writes that line, which is what tells "re-cut and
+#        identical" apart from "never re-cut" — the distinction a diff cannot make
+#        and the only thing rule 4 was ever really asking about. A
+#        NORMALIZATION_VERSION bump keeps the absolute form: identity reseeds every
+#        layer, so unchanged pixels there are a defect, not an additive change.
 #     5. A FEATURES_FORMAT_VERSION-only bump requires touched *feature* and
 #        *provenance* goldens and must leave every pixel golden untouched —
 #        the strongest form of the rule, since it asserts that a shape change
@@ -148,6 +167,24 @@ table_rows() {
 # The pixel-golden rows, whose key is (plate, set, size, fixture).
 image_rows() {
     table_rows "$1" "$PIXEL_GOLDEN"
+}
+
+# The pixel table's regeneration stamp, as `analysis_version N normalization_version M`.
+#
+# Written only by the golden harness's `regenerate` (a comment line, so it is
+# not a row), and read here for rule 4b. Prints nothing when the table has no
+# stamp — which is what a table written before the stamp existed looks like,
+# and which the rule treats as "not regenerated".
+pixel_stamp() {
+    local ref="$1" text
+    if [ "$ref" = "WORKTREE" ]; then
+        [ -f "$PIXEL_GOLDEN" ] || return 0
+        text=$(cat -- "$PIXEL_GOLDEN")
+    else
+        text=$(git show "$ref:$PIXEL_GOLDEN" 2>/dev/null) || return 0
+    fi
+    sed -n 's/^# regenerated at \(analysis_version [0-9]* normalization_version [0-9]*\).*/\1/p' \
+        <<<"$text" | head -n1
 }
 
 # The frozen flatness *values*: `plate fixture M F`, one per row.
@@ -321,7 +358,18 @@ check() {
             <(join_rows "$(grep -v ' error$' <<<"$rows_before")" "$common") \
             <(join_rows "$(grep -v ' error$' <<<"$rows_after")" "$common") || true)
         if [ -n "$unchanged" ]; then
-            fail "ANALYSIS_VERSION/NORMALIZATION_VERSION bumped, but $(wc -l <<<"$unchanged") pixel golden row(s) are unchanged — every render reseeds from the fingerprint, so all of them must move (§11.9 rule 4):"$'\n'"$(head -3 <<<"$unchanged")"
+            # --- rule 4b: the additive-analysis exemption ---
+            local stamp_before stamp_after stamp_wanted
+            stamp_before=$(pixel_stamp "$base")
+            stamp_after=$(pixel_stamp WORKTREE)
+            stamp_wanted="analysis_version ${analysis_after} normalization_version ${norm_after}"
+            if [ "$norm_bumped" = 0 ] &&
+                [ "$stamp_after" = "$stamp_wanted" ] &&
+                [ "$stamp_after" != "$stamp_before" ]; then
+                echo "golden-version-rule: note: ANALYSIS_VERSION $analysis_before → $analysis_after with $(wc -l <<<"$unchanged") pixel golden row(s) unchanged, permitted by rule 4b: the pixel table was regenerated in this change ($stamp_wanted) and the renders came back identical, so the analysis change is additive and no fingerprint moved."
+            else
+                fail "ANALYSIS_VERSION/NORMALIZATION_VERSION bumped, but $(wc -l <<<"$unchanged") pixel golden row(s) are unchanged — every render reseeds from the fingerprint, so all of them must move (§11.9 rule 4). If the change is additive and the renders really are identical, regenerate the pixel table so its stamp says so (rule 4b):"$'\n'"$(head -3 <<<"$unchanged")"
+            fi
         fi
     fi
 
@@ -424,6 +472,7 @@ EOF
     echo '{"golden":1}' >"$FEATURE_GOLDEN_DIR/features.json"
     cat >"$PIXEL_GOLDEN" <<'EOF'
 # header
+# regenerated at analysis_version 5 normalization_version 1
 tapestry   fast   512   a.elf   aaaa
 tapestry   fast   512   b.elf   bbbb
 tapestry   fast   512   c.bin   error
@@ -486,6 +535,40 @@ EOF
     sed -i 's/FEATURES_FORMAT_VERSION: u32 = 1/FEATURES_FORMAT_VERSION: u32 = 2/' "$VERSION_FILE"
     sed -i 's/foundation_version=1/foundation_version=1;exeviz:features_format_version=2/' "$PROVENANCE_GOLDEN"
     expect pass "a FEATURES_FORMAT_VERSION-only bump moves provenance and no pixel (rule 5)"
+    reset
+
+    # --- rule 4b: the additive-analysis exemption -------------------------
+    # The PR 12 shape: feature goldens move, every pixel is re-cut and comes
+    # back identical, and the table's stamp is what says so.
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    sed -i 's/analysis_version 5 normalization/analysis_version 6 normalization/' "$PIXEL_GOLDEN"
+    expect pass "an ANALYSIS_VERSION-only bump whose regenerated pixels are identical (rule 4b)"
+    reset
+
+    # A stamp naming the *old* constants is exactly the case rule 4 is for.
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    sed -i 's/analysis_version 5 normalization/analysis_version 4 normalization/' "$PIXEL_GOLDEN"
+    expect fail "a stamp that names the wrong analysis_version is not a regeneration (rule 4b)"
+    reset
+
+    # …and neither is one that did not move at all, even at the right value:
+    # the exemption is "regenerated in this change", not "was once correct".
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 5/' "$VERSION_FILE"
+    sed -i 's/aaaa/cccc/;s/bbbb/dddd/' "$PIXEL_GOLDEN"
+    expect fail "pixel goldens moved with no version bump, stamp or no stamp (rule 2)"
+    reset
+
+    # Identity keeps the absolute form: a NORMALIZATION_VERSION bump reseeds
+    # every layer, so unchanged pixels are a defect rather than an additive
+    # change, and the stamp does not excuse them.
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    sed -i 's/NORMALIZATION_VERSION: u32 = 1/NORMALIZATION_VERSION: u32 = 2/' "$VERSION_FILE"
+    sed -i 's/analysis_version 5 normalization_version 1/analysis_version 6 normalization_version 2/' "$PIXEL_GOLDEN"
+    expect fail "a NORMALIZATION_VERSION bump with unchanged pixels is still stale (rule 4)"
     reset
 
     # --- the PR 11 rules ---

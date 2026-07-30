@@ -37,7 +37,7 @@ use crate::features::limits::{
 };
 use crate::features::{
     truncate_middle, CallEdge, CallTarget, EntropyCurve, Export, Features, Function, Import,
-    Section, Segment, StringRef, TextureRun, Thunk, TrigramCloud, Warning, WarningCode,
+    Section, Segment, StringRef, TextureRun, Thunk, TrigramCloud, ValueCurve, Warning, WarningCode,
 };
 
 /// A structural invariant `finalize()` refuses to produce (§3.9 step 4).
@@ -157,6 +157,23 @@ pub enum FinalizeError {
         /// Values found.
         found: usize,
         /// `EntropyCurve::window_count_for(input.file_size)`.
+        expected: u64,
+    },
+    /// `bytes.value_curve.window` is not the size §3.4.1's rule gives for this
+    /// file.
+    ValueCurveWindow {
+        /// The value found.
+        found: u32,
+        /// `ValueCurve::window_size_for(input.file_size)`.
+        expected: u32,
+    },
+    /// `bytes.value_curve.values_b64` does not hold one `(mean, mad2)` pair per
+    /// window of §3.4.1's geometry — equivalently, its packed length is not
+    /// exactly twice the window count.
+    ValueCurveWindowCount {
+        /// Windows found (packed bytes / 2).
+        found: usize,
+        /// `ValueCurve::window_count_for(input.file_size)`.
         expected: u64,
     },
     /// `bytes.trigram.stride` is not the stride §3.4's rule gives for this file.
@@ -361,6 +378,15 @@ impl core::fmt::Display for FinalizeError {
             FinalizeError::EntropyWindowCount { found, expected } => write!(
                 f,
                 "bytes.entropy.values_q holds {found} windows, but §3.4's geometry gives {expected}"
+            ),
+            FinalizeError::ValueCurveWindow { found, expected } => write!(
+                f,
+                "bytes.value_curve.window is {found}, but §3.4.1's rule gives {expected} for this file"
+            ),
+            FinalizeError::ValueCurveWindowCount { found, expected } => write!(
+                f,
+                "bytes.value_curve holds {found} windows, but §3.4.1's geometry gives {expected} \
+                 (the packed field is exactly two bytes per window)"
             ),
             FinalizeError::TrigramStride { found, expected } => write!(
                 f,
@@ -1021,6 +1047,42 @@ impl Features {
                 });
             }
         }
+
+        // The value curve's geometry is checked for the same reason and in the
+        // same shape (§3.4.1, §3.9): the window rule is `file_size`'s, the
+        // packed field is exactly two bytes per window, and both plates and
+        // `ValueCurve::window_range` reconstruct window extents from the pair.
+        let expected_value_window = ValueCurve::window_size_for(self.input.file_size);
+        if self.bytes.value_curve.window != expected_value_window {
+            return Err(FinalizeError::ValueCurveWindow {
+                found: self.bytes.value_curve.window,
+                expected: expected_value_window,
+            });
+        }
+        // `len()` is the decoded byte length divided by the two-byte record,
+        // and it fails the decode outright on an odd length — so comparing it
+        // against the window count is §3.9's "packed length is exactly twice
+        // its window count", stated once.
+        let value_windows = self.bytes.value_curve.len()?;
+        let expected_value_windows = ValueCurve::window_count_for(self.input.file_size);
+        if value_windows as u64 != expected_value_windows {
+            return Err(FinalizeError::ValueCurveWindowCount {
+                found: value_windows,
+                expected: expected_value_windows,
+            });
+        }
+        // §3.9 also asks for "no `mad2` exceeds 255". That check is **not**
+        // written here, and its absence is the correction rather than an
+        // omission: the codec decodes `mad2` as a `u8`, so the bound is
+        // structural — there is no value a sidecar could carry that the check
+        // would reject, and a runtime comparison against 255 would be a branch
+        // that can never be taken pretending to be an invariant. The bound
+        // itself is real and proved where a proof belongs, in
+        // `ValueCurve::window_values`'s own tests: the maximum over every
+        // window that can exist is exactly 255, reached by `n = 2, {0, 255}`,
+        // and §3.4.1's `min(255, …)` never binds. The producer keeps that
+        // clamp; nothing asserts 256.
+
         for section in &self.container.sections {
             if section.entropy_q > ENTROPY_Q_MAX {
                 return Err(FinalizeError::EntropyOutOfRange {

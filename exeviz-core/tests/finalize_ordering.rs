@@ -12,9 +12,10 @@ use exeviz_core::features::limits::{
 };
 use exeviz_core::features::truncate_middle;
 use exeviz_core::features::{
-    ByteClass, CallEdge, CallTarget, ClassMap, ClassMapBuilder, ClassRun, EntropyCurve, Export,
-    Features, FinalizeError, Function, Import, Section, SectionKind, Segment, SegmentKind,
-    StringKind, StringRef, TextureRun, Thunk, ThunkKind, TrigramCloud, Warning, WarningCode,
+    ByteClass, CallEdge, CallTarget, ClassMap, ClassMapBuilder, ClassRun, CodecError, EntropyCurve,
+    Export, Features, FinalizeError, Function, Import, Section, SectionKind, Segment, SegmentKind,
+    StringKind, StringRef, TextureRun, Thunk, ThunkKind, TrigramCloud, ValueCurve, Warning,
+    WarningCode,
 };
 use support::{minimal_features, rich_draft, rich_features};
 
@@ -480,6 +481,13 @@ fn class_map_runs_must_be_maximal() {
         TrigramCloud::stride_for(file_size),
         &vec![[0, 0, 0]; TrigramCloud::point_count_for(file_size) as usize],
     );
+    // Past 4 GiB the value curve is the *coarser* of the two curves (§3.4.1):
+    // `W_v` is 131,072 here against the entropy curve's clamped 65,536.
+    draft.bytes.value_curve = ValueCurve::from_pairs(
+        ValueCurve::window_size_for(file_size),
+        &vec![(0, 0); ValueCurve::window_count_for(file_size) as usize],
+    );
+    assert!(draft.bytes.value_curve.window > draft.bytes.entropy.window);
     for section in &mut draft.container.sections {
         section.entropy_q = 0;
     }
@@ -1510,6 +1518,64 @@ fn entropy_curve_geometry_must_match_the_file_size() {
             expected: 4
         })
     ));
+}
+
+/// §3.4.1 derives the value curve's geometry from the same `file_size`, and
+/// §3.9 checks it for the same reason: a curve that does not match the rule
+/// silently reattributes the file's tail, and the plates read window extents
+/// off the pair (window size, window count) alone.
+#[test]
+fn value_curve_geometry_must_match_the_file_size() {
+    // §3.4.1's rule for the rich sample's 1,024 bytes: W_v = 16, 64 windows.
+    let features = rich_features();
+    assert_eq!(features.bytes.value_curve.window, 16);
+    assert_eq!(features.bytes.value_curve.len().unwrap(), 64);
+
+    let mut draft = rich_draft();
+    draft.bytes.value_curve.window = 12_345;
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::ValueCurveWindow {
+            found: 12_345,
+            expected: 16
+        })
+    );
+
+    let mut draft = rich_draft();
+    draft.bytes.value_curve = ValueCurve::from_pairs(16, &[(0, 0); 63]);
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::ValueCurveWindowCount {
+            found: 63,
+            expected: 64
+        })
+    );
+
+    // "Its packed length is exactly twice its window count" (§3.9): an odd
+    // packed length is a decode error rather than a silently dropped byte, and
+    // it is reported as the codec error it is (§8.3 exit 3, not exit 4).
+    let mut draft = rich_draft();
+    draft.bytes.value_curve.values_b64 = exeviz_core::features::codec::encode_bytes(&[0; 127]);
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::Codec(CodecError::Misaligned {
+            unit: 2,
+            bytes: 127,
+            ..
+        }))
+    ));
+
+    // A sidecar carrying `"window":0` parses, like the entropy curve's, and is
+    // rejected here rather than dividing by zero in a consumer.
+    let mut draft = rich_draft();
+    draft.bytes.value_curve.window = 0;
+    assert_eq!(
+        draft.try_finalize(),
+        Err(FinalizeError::ValueCurveWindow {
+            found: 0,
+            expected: 16
+        })
+    );
 }
 
 /// §3.3 defines `Section::entropy_q` as the coverage-weighted mean over the

@@ -10,8 +10,8 @@
 #
 # Regenerate: cargo test -p exeviz-core --test golden_classification -- --ignored regenerate
 #
-# analysis_version 5
-# features_format_version 1
+# analysis_version 6
+# features_format_version 2
 
 ## elf/elf32-i386-dyn.elf size=2808 runs=35
    classes  header=1492 code=61 code_unclaimed=69 import_stub=22 relocation=40 symbol_table=633 ascii_string=99 zero_run=4 data=388

@@ -324,13 +324,18 @@ fn fields_serialize_in_declaration_order() {
     let bytes = field(&root, "bytes");
     assert_keys(
         bytes,
-        &["entropy", "digram", "trigram", "class_map"],
+        &["entropy", "value_curve", "digram", "trigram", "class_map"],
         "ByteFeatures",
     );
     assert_keys(
         field(bytes, "entropy"),
         &["window", "values_q"],
         "EntropyCurve",
+    );
+    assert_keys(
+        field(bytes, "value_curve"),
+        &["window", "values_b64"],
+        "ValueCurve",
     );
     assert_keys(field(bytes, "digram"), &["counts_b64"], "DigramField");
     assert_keys(

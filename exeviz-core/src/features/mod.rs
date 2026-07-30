@@ -53,7 +53,7 @@ mod warning;
 
 pub use bytes::{
     ByteClass, ByteFeatures, ClassMap, ClassMapBuilder, ClassRun, DigramField, EntropyCurve,
-    TrigramCloud,
+    TrigramCloud, ValueCurve,
 };
 pub use code::{
     CallEdge, CallTarget, CodeFeatures, CodeTexture, Discovery, Function, OpClass, TextureRun,

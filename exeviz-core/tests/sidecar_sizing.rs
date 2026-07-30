@@ -21,10 +21,12 @@
 mod support;
 
 use exeviz_core::features::limits::{
-    MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS, MAX_IMPORTS, MAX_SEGMENTS, MAX_THUNKS, MAX_WARNINGS,
+    MAX_CALL_EDGES, MAX_EXPORTS, MAX_FUNCTIONS, MAX_IMPORTS, MAX_SEGMENTS, MAX_THUNKS,
+    MAX_VALUE_WINDOWS, MAX_WARNINGS, VALUE_CURVE_MAX_BASE64_BYTES,
 };
 use exeviz_core::features::{
-    Export, Features, Import, Segment, SegmentKind, Thunk, ThunkKind, Warning, WarningCode, PERM_R,
+    Export, Features, Import, Segment, SegmentKind, Thunk, ThunkKind, ValueCurve, Warning,
+    WarningCode, PERM_R,
 };
 use support::{rich_draft, rich_features, sized_features, SizingShape};
 
@@ -32,18 +34,24 @@ const MIB: usize = 1_024 * 1_024;
 
 /// §12.4: "the byte tier totals ≲ 1.5 MiB regardless of input" — digram
 /// 256 KiB raw ≈ 342 KiB base64 (always), trigram ≤ 768 KiB raw ≈ 1 MiB
-/// encoded (cap), class map typically tens of KiB.
+/// encoded (cap), **value curve ≤ 128 KiB raw ≈ 175 KB base64 (cap, §3.4.1)**,
+/// class map typically tens of KiB.
 #[test]
 fn byte_tier_is_bounded_regardless_of_input() {
     let features = sized_features(SizingShape::design_assumptions(0, 0));
     let digram = features.bytes.digram.counts_b64.len();
     let trigram = features.bytes.trigram.points_b64.len();
+    let value_curve = features.bytes.value_curve.values_b64.len();
     let class_map = features.bytes.class_map.runs_b64.len();
     let entropy = features.bytes.entropy.values_q.len() * 5; // ≤ 4 digits + comma
-    let byte_tier = digram + trigram + class_map + entropy;
+    let byte_tier = digram + trigram + value_curve + class_map + entropy;
     report(&[
         ("digram.counts_b64", digram),
         ("trigram.points_b64 (at the 262,144-point cap)", trigram),
+        (
+            "value_curve.values_b64 (at the 65,536-window cap)",
+            value_curve,
+        ),
         ("class_map.runs_b64 (4,097 runs)", class_map),
         ("entropy.values_q (upper bound)", entropy),
         ("byte tier total", byte_tier),
@@ -56,10 +64,82 @@ fn byte_tier_is_bounded_regardless_of_input() {
         trigram <= MIB + MIB / 16,
         "trigram cloud ≈ 1 MiB at its cap: {trigram}"
     );
+    // §3.4.1's hard bound. This shape's 5 MiB input carries 40,960 windows
+    // rather than the 65,536 the rule tops out at, so the measurement is below
+    // the ceiling and the ceiling is asserted next to it — a bound nobody
+    // evaluates at its own maximum is a bound on nothing.
     assert!(
-        byte_tier <= 3 * MIB / 2,
-        "§12.4 claims the byte tier totals ≲ 1.5 MiB; measured {byte_tier}"
+        value_curve < VALUE_CURVE_MAX_BASE64_BYTES,
+        "a 5 MiB input is not the worst case: {value_curve}"
     );
+    let worst_value_curve = ValueCurve::from_pairs(16, &vec![(0, 0); MAX_VALUE_WINDOWS as usize])
+        .values_b64
+        .len();
+    assert_eq!(
+        worst_value_curve, VALUE_CURVE_MAX_BASE64_BYTES,
+        "§3.4.1: ≤ 131,072 bytes raw and ≤ 174,764 base64 — under 175 KB, always"
+    );
+    assert_eq!(worst_value_curve, 174_764);
+    // §12.4's claim is about the tier, so it is checked at the tier's worst
+    // case: every capped field saturated at once, which a ~1 MiB input does
+    // (trigram at its point cap, value curve at its window cap).
+    let worst_byte_tier = byte_tier - value_curve + worst_value_curve;
+    report(&[
+        ("value curve at its 65,536-window cap", worst_value_curve),
+        ("byte tier with every cap saturated", worst_byte_tier),
+    ]);
+    assert!(
+        worst_byte_tier <= 17 * MIB / 10,
+        "§12.4 claims the byte tier totals ≲ 1.7 MiB with the value curve in it \
+         (1.5 MiB before); measured {worst_byte_tier}"
+    );
+    // …and the field's share of the tier it joined: §12.4's "+0.5–2.8%".
+    let before = worst_byte_tier - worst_value_curve;
+    let percent = worst_value_curve * 100 / before;
+    report(&[("value curve, % of the byte tier before it", percent)]);
+    assert!((1..=15).contains(&percent), "measured {percent}%");
+}
+
+/// §3.4.1's bound as a *sidecar* claim rather than an arithmetic one: at every
+/// size from 1 byte to 1 TiB, the encoded field is under 175 KB — and §12.4's
+/// "+0.5–2.8% on the byte tier" is what that costs against the four fields
+/// that were there before it.
+#[test]
+fn the_value_curve_is_under_175_kb_at_every_size() {
+    let mut widest = 0usize;
+    let mut sizes: Vec<u64> = Vec::new();
+    for exponent in 0..=40u32 {
+        let size = 1u64 << exponent;
+        sizes.extend([size.saturating_sub(1), size, size + 1]);
+    }
+    // The three subjects §3.4.1 measured, so the claimed encoded sizes are
+    // checked against the shipped rule rather than against a memory of it.
+    sizes.extend([195_312, 450_000, 6_072_704, 144_000_000]);
+    sizes.retain(|size| *size > 0 && *size <= 1 << 40);
+    for size in sizes {
+        let windows = ValueCurve::window_count_for(size) as usize;
+        // base64 of two bytes per window, with padding (§3.8).
+        let encoded = (2 * windows).div_ceil(3) * 4;
+        assert!(
+            encoded <= VALUE_CURVE_MAX_BASE64_BYTES,
+            "{size} bytes → {encoded} encoded bytes, over §3.4.1's bound"
+        );
+        widest = widest.max(encoded);
+    }
+    report(&[
+        ("value curve, largest over 1 B … 1 TiB", widest),
+        ("§3.4.1's stated ceiling", VALUE_CURVE_MAX_BASE64_BYTES),
+    ]);
+    assert!(widest <= 175_000, "under 175 KB, always: {widest}");
+
+    // The measured share, against the byte tier the field joined. The
+    // percentages §3.4.1 quotes are per *sidecar*; this is the tighter
+    // statement — the field is at most a fifth of the digram grid it rides
+    // beside, and the byte tier's own bound absorbs it.
+    let byte_tier_before = 349_528 + MIB + 40_000;
+    let share = widest * 1_000 / byte_tier_before;
+    report(&[("tenths of a percent of the byte tier", share)]);
+    assert!(share <= 150, "measured {share} tenths of a percent");
 }
 
 /// §12.4's **floor**, measured on real analysis output rather than a synthetic

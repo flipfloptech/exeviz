@@ -7,7 +7,7 @@
 
 use super::reference::log2_q16;
 use super::*;
-use crate::features::limits::{ENTROPY_Q_MAX, HIGH_ENTROPY_Q};
+use crate::features::limits::{ENTROPY_Q_MAX, HIGH_ENTROPY_Q, VALUE_CURVE_MAX_BASE64_BYTES};
 
 /// A deterministic byte generator — no ambient entropy anywhere, including in
 /// tests (§6.2). `splitmix64`, the same finalizer §6.3 uses.
@@ -89,25 +89,39 @@ fn windows_tile_the_file_exactly() {
         5 * 1024 * 1024 + 17,
         100 * 1024 * 1024 + 1,
     ] {
-        let ranges: Vec<(u64, u64)> = windows(size).collect();
-        assert_eq!(ranges.len() as u64, EntropyCurve::window_count_for(size));
-        let mut cursor = 0u64;
-        for (start, end) in &ranges {
-            assert_eq!(*start, cursor, "windows must be contiguous ({size} bytes)");
-            assert!(end > start, "no empty windows ({size} bytes)");
-            // §4.3's table is sized for exactly this bound.
-            assert!(end - start <= 81_919, "window longer than LOG2Q covers");
-            cursor = *end;
+        // Both curves tile the file: §3.4's geometry and §3.4.1's, which share
+        // the tail and tiny-file rules and apply them independently.
+        for (label, curve, bound) in [
+            ("entropy", Curve::entropy_for(size), 81_919u64),
+            ("value", Curve::value_for(size), u64::MAX),
+        ] {
+            let ranges: Vec<(u64, u64)> = curve.windows(size).collect();
+            assert_eq!(ranges.len() as u64, curve.count, "{label}, {size} bytes");
+            let mut cursor = 0u64;
+            for (start, end) in &ranges {
+                assert_eq!(*start, cursor, "{label} windows are contiguous ({size})");
+                assert!(end > start, "no empty {label} windows ({size} bytes)");
+                // §4.3's table is sized for exactly the entropy bound.
+                assert!(
+                    end - start <= bound,
+                    "{label} window longer than LOG2Q covers"
+                );
+                cursor = *end;
+            }
+            assert_eq!(
+                cursor, size,
+                "{label} windows cover the file ({size} bytes)"
+            );
         }
-        assert_eq!(cursor, size, "windows must cover the file ({size} bytes)");
     }
 }
 
 #[test]
 fn the_chunk_plan_is_a_function_of_file_size_alone() {
     for size in [0u64, 1, 4_096, 1 << 20, (1 << 20) + 50, 300 << 20, 4 << 30] {
-        let plan = ChunkPlan::new(size, CHUNK_TARGET_BYTES);
-        assert_eq!(plan, ChunkPlan::new(size, CHUNK_TARGET_BYTES));
+        let curves = Curves::for_file(size);
+        let plan = ChunkPlan::new(curves, CHUNK_TARGET_BYTES);
+        assert_eq!(plan, ChunkPlan::new(curves, CHUNK_TARGET_BYTES));
         assert!(plan.chunks.len() <= MAX_CHUNKS, "{size} bytes");
         let mut cursor = 0u64;
         let mut window = 0u64;
@@ -115,6 +129,10 @@ fn the_chunk_plan_is_a_function_of_file_size_alone() {
             assert_eq!(chunk.start, cursor);
             assert_eq!(chunk.first_window, window);
             assert!(chunk.windows > 0);
+            // Neither curve may be split across chunks: a boundary inside a
+            // window would give that window two partial histograms.
+            assert_eq!(chunk.start % curves.entropy.width, 0, "{size} bytes");
+            assert_eq!(chunk.start % curves.value.width, 0, "{size} bytes");
             cursor = chunk.end;
             window += chunk.windows;
         }
@@ -123,13 +141,30 @@ fn the_chunk_plan_is_a_function_of_file_size_alone() {
     }
     // The merged tail window belongs to one chunk, whole: a boundary inside it
     // would split a window across chunks and change its entropy.
-    let size = (1 << 20) + 50; // W = 256, tail of 50 bytes merges backwards
-    let plan = ChunkPlan::new(size, CHUNK_TARGET_BYTES);
+    let size = (1 << 20) + 50; // W_e = 256, W_v = 32, tail of 50 bytes
+    let plan = ChunkPlan::new(Curves::for_file(size), CHUNK_TARGET_BYTES);
     let width = u64::from(EntropyCurve::window_size_for(size));
     for chunk in &plan.chunks {
         assert_eq!(chunk.start % width, 0);
     }
     assert_eq!(plan.chunks.last().expect("chunks").end, size);
+
+    // Above 4 GiB the value curve is the coarser one (§3.4.1) and the
+    // alignment duty swaps with it. No such file is analyzed here — this is
+    // the plan alone, which is a function of `file_size` and nothing else.
+    for size in [(4u64 << 30) + 1, 8 << 30, 64 << 30] {
+        let curves = Curves::for_file(size);
+        assert!(curves.value.width > curves.entropy.width, "{size} bytes");
+        let plan = ChunkPlan::new(curves, CHUNK_TARGET_BYTES);
+        for chunk in &plan.chunks {
+            assert_eq!(
+                chunk.start % curves.value.width,
+                0,
+                "{size} bytes: a chunk boundary split a value window"
+            );
+        }
+        assert_eq!(plan.chunks.last().expect("chunks").end, size);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -288,7 +323,8 @@ fn externally_computed_entropy_vectors() {
 fn entropy_matches_an_independently_evaluated_formula() {
     for (name, data) in corpus() {
         let pass = run_serial(&data);
-        for (index, (start, end)) in windows(data.len() as u64).enumerate() {
+        let entropy_windows = Curve::entropy_for(data.len() as u64).windows(data.len() as u64);
+        for (index, (start, end)) in entropy_windows.enumerate() {
             let mut histogram = [0u64; 256];
             for byte in &data[start as usize..end as usize] {
                 histogram[usize::from(*byte)] += 1;
@@ -308,6 +344,160 @@ fn entropy_matches_an_independently_evaluated_formula() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The byte-value curve (§3.4.1) and the rollup that produces it (§4.2)
+// ---------------------------------------------------------------------------
+
+/// The rollup's output against a per-window recomputation from the file's own
+/// bytes: for every shape in the corpus, every window's `(mean, mad2)` is what
+/// §3.4.1's arithmetic gives for exactly the bytes that window covers.
+///
+/// This is the assembly check — windows, the merged tail, the roll-up into the
+/// coarser histogram. The *arithmetic* is checked against a rational reference
+/// in `features::bytes`, and the two share nothing but the schema type.
+#[test]
+fn the_value_curve_is_its_windows_recomputed() {
+    for (name, data) in corpus() {
+        let size = data.len() as u64;
+        let pass = run_serial(&data);
+        let pairs = pass.value_curve.values().expect("decodes");
+        let curve = Curve::value_for(size);
+        assert_eq!(pairs.len() as u64, curve.count, "{name}");
+        for (index, (start, end)) in curve.windows(size).enumerate() {
+            let mut histogram = [0u64; 256];
+            for byte in &data[start as usize..end as usize] {
+                histogram[usize::from(*byte)] += 1;
+            }
+            let expected = ValueCurve::window_values(&histogram).expect("non-empty window");
+            assert_eq!(
+                pairs[index], expected,
+                "{name}: value window {index} ({start}..{end})"
+            );
+        }
+    }
+}
+
+/// The values themselves, on windows whose answer can be read off by hand —
+/// so that a rollup that silently emitted the *coarse* histogram's pair, or
+/// reset at the wrong boundary, is caught by a number rather than by a
+/// tautology.
+#[test]
+fn value_windows_hit_the_documented_values() {
+    // 16 bytes of zeros, then 16 of 0xff: W_v = 16, so two windows that carry
+    // no deviation at all, at the two ends of the value range.
+    let mut data = vec![0u8; 16];
+    data.extend([0xffu8; 16]);
+    let pass = run_serial(&data);
+    assert_eq!(pass.value_curve.window, 16);
+    assert_eq!(pass.value_curve.values().unwrap(), vec![(0, 0), (255, 0)]);
+
+    // One window split evenly between the extremes: mean 128 (round half up),
+    // mad2 = 2 × 127.5 rounded = 255 — the extremal pair of §3.4.1, reached
+    // here through the pass rather than through the arithmetic directly.
+    let mut split = vec![0u8; 8];
+    split.extend([0xffu8; 8]);
+    let pass = run_serial(&split);
+    assert_eq!(pass.value_curve.values().unwrap(), vec![(128, 255)]);
+
+    // A file shorter than one window is one window (the tiny-file rule), and
+    // an empty file has no windows at all. Here mean = 60/3 = 20 exactly and
+    // mad2 = round_half_up(2 · 20 / 3) = round_half_up(13.33) = 13.
+    let pass = run_serial(&[10u8, 20, 30]);
+    assert_eq!(pass.value_curve.window, 16);
+    assert_eq!(pass.value_curve.values().unwrap(), vec![(20, 13)]);
+    let empty = run_serial(&[]);
+    assert!(empty.value_curve.is_empty());
+    assert_eq!(empty.value_curve.window, 16);
+}
+
+/// §3.4.1's ordering swap, driven rather than argued: above 4 GiB the value
+/// curve is the *coarser* of the two, so the rollup maintains the histogram at
+/// the entropy window and accumulates into the value window. The input that
+/// produces that geometry is 4 GiB, which no test may allocate, so the
+/// geometry is fabricated over a small buffer and both curves are compared
+/// against a per-window recomputation.
+#[test]
+fn value_curve_and_entropy_swap_roles_above_four_gibibytes() {
+    let data = pseudo_random(41, 1_024 + 37);
+    let size = data.len() as u64;
+
+    // Both orderings of the same file, plus the equal-width case at which the
+    // two rules cross (§3.4.1: exactly 4 GiB).
+    let geometries = [
+        ("value finer", 64u64, 16u64),
+        ("equal widths", 32, 32),
+        ("value coarser", 16, 128),
+    ];
+    for (label, entropy_width, value_width) in geometries {
+        let curves = Curves {
+            entropy: fabricate(entropy_width, size),
+            value: fabricate(value_width, size),
+            file_size: size,
+        };
+        let pass = run_serial_with(&data, curves);
+        assert_eq!(pass.entropy.window, entropy_width as u32, "{label}");
+        assert_eq!(pass.value_curve.window, value_width as u32, "{label}");
+
+        // Entropy, window by window.
+        assert_eq!(
+            pass.entropy.values_q.len() as u64,
+            curves.entropy.count,
+            "{label}"
+        );
+        for (index, (start, end)) in curves.entropy.windows(size).enumerate() {
+            let mut histogram = [0u64; 256];
+            for byte in &data[start as usize..end as usize] {
+                histogram[usize::from(*byte)] += 1;
+            }
+            assert_eq!(
+                pass.entropy.values_q[index],
+                entropy_q(&histogram, end - start),
+                "{label}: entropy window {index}"
+            );
+        }
+        // …and the value curve, window by window.
+        let pairs = pass.value_curve.values().expect("decodes");
+        assert_eq!(pairs.len() as u64, curves.value.count, "{label}");
+        for (index, (start, end)) in curves.value.windows(size).enumerate() {
+            let mut histogram = [0u64; 256];
+            for byte in &data[start as usize..end as usize] {
+                histogram[usize::from(*byte)] += 1;
+            }
+            assert_eq!(
+                pairs[index],
+                ValueCurve::window_values(&histogram).expect("non-empty"),
+                "{label}: value window {index}"
+            );
+        }
+        // The chunked pass agrees with the serial one under the swapped
+        // ordering too — which is where a chunk boundary landing inside a
+        // coarse window would show.
+        for target in [16u64, 64, 256, 1_024] {
+            assert!(
+                run_chunked_with(&data, curves, target, false) == pass,
+                "{label}: chunking at {target} changed the result"
+            );
+            assert!(
+                run_chunked_with(&data, curves, target, true) == pass,
+                "{label}: the parallel pass differs at chunk target {target}"
+            );
+        }
+    }
+}
+
+/// A curve of an arbitrary width over a file, with §3.4's tail and tiny-file
+/// rules — the geometry a real `file_size` would have produced.
+fn fabricate(width: u64, file_size: u64) -> Curve {
+    let full = file_size / width;
+    let rem = file_size % width;
+    let count = if rem == 0 || (full >= 1 && rem < width / 4) {
+        full
+    } else {
+        full + 1
+    };
+    Curve { width, count }
+}
+
 #[test]
 fn the_curve_matches_the_schema_geometry() {
     for (name, data) in corpus() {
@@ -322,6 +512,22 @@ fn the_curve_matches_the_schema_geometry() {
             pass.entropy.values_q.len() as u64,
             EntropyCurve::window_count_for(size),
             "{name}"
+        );
+        assert_eq!(
+            pass.value_curve.window,
+            ValueCurve::window_size_for(size),
+            "{name}"
+        );
+        assert_eq!(
+            pass.value_curve.len().expect("decodes") as u64,
+            ValueCurve::window_count_for(size),
+            "{name}"
+        );
+        // §3.4.1's bound, on real pass output rather than on the rule alone.
+        assert!(
+            pass.value_curve.values_b64.len() <= VALUE_CURVE_MAX_BASE64_BYTES,
+            "{name}: {} encoded bytes",
+            pass.value_curve.values_b64.len()
         );
         assert_eq!(
             pass.trigram.stride,
@@ -470,7 +676,12 @@ fn runs_are_stitched_across_chunk_boundaries() {
         value: 0xff,
     }));
     // More than one chunk actually ran, or the test proves nothing.
-    assert!(ChunkPlan::new(data.len() as u64, target).chunks.len() >= 4);
+    assert!(
+        ChunkPlan::new(Curves::for_file(data.len() as u64), target)
+            .chunks
+            .len()
+            >= 4
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -219,6 +219,7 @@ fn assemble(stages: Assembly<'_>) -> Features {
     };
     let byte_features = ByteFeatures {
         entropy,
+        value_curve: bytes.value_curve,
         digram: bytes.digram,
         trigram: bytes.trigram,
         class_map: classified.class_map,

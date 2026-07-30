@@ -544,6 +544,43 @@ fn fast_pixel_goldens_match() {
     );
 }
 
+/// The pixel table's `# regenerated at …` stamp names the constants the tables
+/// were last re-cut under (§11.3, §11.9).
+///
+/// §11.9's staleness rule wants an upstream bump to *show* its moved pixels,
+/// and gives the reason: "any fingerprint movement reseeds every layer (§6.1),
+/// so such a bump necessarily moves every one". That reason holds for a bump
+/// that moves identity or moves a value a plate draws. It does not hold for an
+/// **additive** analysis change — PR 12's `bytes.value_curve` is a field no
+/// plate reads until PR 13, so `ANALYSIS_VERSION` 5 → 6 moved every feature
+/// golden and, measurably, not one pixel.
+///
+/// Without a stamp the two cases are indistinguishable in a diff: "regenerated
+/// and identical" and "never regenerated" both look like an untouched table.
+/// With it they are not, because only `--ignored regenerate` writes it — and
+/// this test is the loud half, failing on the PR rather than in the nightly
+/// leg. `scripts/golden-version-rule.sh` reads the same line.
+#[test]
+fn the_pixel_table_records_the_current_versions() {
+    let path = golden_path("pixels.txt");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}\n{REGENERATE}", path.display()));
+    let stamp = pixel_table_stamp(&text).unwrap_or_else(|| {
+        panic!("pixels.txt carries no `# regenerated at …` stamp; {REGENERATE}")
+    });
+    assert_eq!(
+        stamp,
+        (
+            exeviz_core::features::ANALYSIS_VERSION,
+            exeviz_core::features::NORMALIZATION_VERSION
+        ),
+        "pixels.txt was last regenerated at analysis_version {} / normalization_version {}, \
+         and the constants have moved since; {REGENERATE}",
+        stamp.0,
+        stamp.1
+    );
+}
+
 /// §11.3's **full set and sweep**, plus the fast set again — the whole table.
 ///
 /// Ignored by default: at twelve plates this is 132 renders plus the sweep,
@@ -1022,9 +1059,38 @@ fn pixels_header() -> String {
          # makes palette per plate anyway. Read this table as \"what the code currently\n\
          # draws\", not as \"what was chosen\".\n\
          #\n\
+         # The stamp below is written by the regeneration and read by\n\
+         # scripts/golden-version-rule.sh. §11.9's staleness rule asks an upstream bump to\n\
+         # show its moved pixels, on the stated ground that \"any fingerprint movement\n\
+         # reseeds every layer\" — which is true of a bump that moves identity and false of\n\
+         # an *additive* one. PR 12 is the first: `bytes.value_curve` is a new field no\n\
+         # plate reads until PR 13, so every one of these hashes was re-cut and every one\n\
+         # came back identical. The stamp is what tells \"re-cut, unchanged\" apart from\n\
+         # \"never re-cut\": only `--ignored regenerate` writes it, and\n\
+         # `the_pixel_table_records_the_current_versions` fails the moment it is stale.\n\
+         #\n\
+         # regenerated at analysis_version {analysis} normalization_version {normalization}\n\
+         #\n\
          # plate        set    size  fixture                                      \
-         blake3(rgba8)\n"
+         blake3(rgba8)\n",
+        analysis = exeviz_core::features::ANALYSIS_VERSION,
+        normalization = exeviz_core::features::NORMALIZATION_VERSION,
     )
+}
+
+/// The `# regenerated at …` stamp the pixel table carries, as
+/// `(analysis_version, normalization_version)`.
+///
+/// `None` when the table has no stamp, which is what a table written before
+/// the stamp existed looks like.
+fn pixel_table_stamp(text: &str) -> Option<(u32, u32)> {
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("# regenerated at analysis_version"))?;
+    let mut fields = line.split_whitespace();
+    let analysis = fields.nth(4)?.parse().ok()?;
+    let normalization = fields.nth(1)?.parse().ok()?;
+    Some((analysis, normalization))
 }
 
 fn provenance_header() -> String {

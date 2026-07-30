@@ -1,0 +1,616 @@
+//! The drawing surface and the geometry both plates share (design §7.1,
+//! §7.2.2, §7.3.1, §7.4.5).
+//!
+//! [`Canvas`] is a thin, opinionated wrapper over `tiny_skia::Pixmap`: it
+//! owns the square canvas, the `size / 2048` scale every §7 coordinate is
+//! quoted against, and paints that are configured the same way every time
+//! (`SourceOver`, anti-aliased). "The same way every time" is the point —
+//! `BlendMode::ColorDodge` and `ColorBurn` are the two modes §2.3 puts
+//! off-limits, because they are tiny-skia's only callers of the approximate
+//! `recip_fast`, whose SSE, NEON and scalar forms disagree; nothing here can
+//! reach them.
+//!
+//! [`Layout`] owns the furniture-band arithmetic. The `0.90 · size` split of
+//! §7.4.5 is normative and *both* plates derive their content geometry from
+//! it — the tapestry's square (§7.3.1) and the mandala's center and radius
+//! (§7.2.2) — so it lives in one place rather than in two plates that must
+//! agree.
+//!
+//! Every angle in this module is in radians, measured counter-clockwise from
+//! the positive x axis, and every `y` grows *downward* (canvas convention).
+//! Trigonometry goes through `libm` (§10.11); `sqrt`, being IEEE-exact, does
+//! not have to.
+
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Shader, Stroke, Transform,
+};
+
+use crate::plate::{RenderError, RenderOpts};
+
+/// τ = 2π, to `f64` precision. A literal rather than a computation: it is a
+/// constant, and constants do not need a rounding argument.
+pub const TAU: f64 = core::f64::consts::TAU;
+
+/// Fraction of the canvas the plate content occupies when furniture is on
+/// (§7.4.5). Normative: both plates' geometry is derived from it.
+pub const FURNITURE_CONTENT_FRACTION: f64 = 0.90;
+
+/// Tapestry content-square side as a fraction of the canvas with furniture
+/// **off** (§7.3.1).
+pub const FULL_BLEED_CONTENT_FRACTION: f64 = 0.97;
+
+/// Mandala outer radius as a fraction of half the content region (§7.2.2).
+pub const MANDALA_RADIUS_FRACTION: f64 = 0.94;
+
+/// Largest number of segments an arc is ever flattened into.
+///
+/// A cap rather than a tolerance loop: §10 mechanism 4 forbids
+/// converge-until-epsilon, and a hostile radius must not turn into a
+/// gigabyte of points.
+pub const MAX_ARC_SEGMENTS: u32 = 4_096;
+
+/// Flattening tolerance in pixels: the largest deviation an arc's polyline is
+/// allowed from the true arc.
+const ARC_SAGITTA_PX: f64 = 0.1;
+
+/// A point in canvas pixels; `y` grows downward.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    /// Horizontal coordinate in pixels.
+    pub x: f64,
+    /// Vertical coordinate in pixels, growing downward.
+    pub y: f64,
+}
+
+impl Point {
+    /// A point.
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
+        Point { x, y }
+    }
+
+    /// This point translated by `(dx, dy)`.
+    #[must_use]
+    pub fn offset(self, dx: f64, dy: f64) -> Self {
+        Point::new(self.x + dx, self.y + dy)
+    }
+
+    /// Distance to `other`. `sqrt` of an exact sum of products — IEEE-exact
+    /// throughout, which is why `hypot` is banned and this is not (§10.11).
+    #[must_use]
+    pub fn distance(self, other: Point) -> f64 {
+        let dx = other.x - self.x;
+        let dy = other.y - self.y;
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    /// As a tiny-skia coordinate pair.
+    #[must_use]
+    pub fn to_f32(self) -> (f32, f32) {
+        (self.x as f32, self.y as f32)
+    }
+}
+
+/// Degrees to radians — exact scaling by a constant, no libm needed.
+#[must_use]
+pub fn radians(degrees: f64) -> f64 {
+    degrees * (TAU / 360.0)
+}
+
+/// Turns (as sketch lane 3 produces, §6.4) to radians.
+#[must_use]
+pub fn turns(turns: f64) -> f64 {
+    turns * TAU
+}
+
+/// The point at `angle` and `radius` from `center` (§7.2's polar layout).
+///
+/// `libm::cos`/`libm::sin`, never the std methods: glibc has changed its
+/// transcendental results between releases, and the golden set is shared
+/// across three triples (§10.11).
+#[must_use]
+pub fn polar(center: Point, radius: f64, angle: f64) -> Point {
+    Point::new(
+        center.x + radius * libm::cos(angle),
+        center.y + radius * libm::sin(angle),
+    )
+}
+
+/// How many line segments an arc of this radius and sweep is flattened into.
+///
+/// A pure function of the two inputs with a hard cap: the segment count is
+/// part of the output's definition, so two implementations that disagree here
+/// draw different pixels. Derived from the sagitta of a chord —
+/// `s ≈ r·θ²/8` — solved for the step that keeps `s ≤ 0.1 px`, then rounded
+/// up. Only `sqrt`, `ceil` and exact arithmetic are involved.
+#[must_use]
+pub fn arc_segments(radius: f64, sweep: f64) -> u32 {
+    let sweep = sweep.abs();
+    if !(sweep.is_finite() && radius.is_finite()) || sweep <= 0.0 || radius <= 0.0 {
+        return 1;
+    }
+    let step = (8.0 * ARC_SAGITTA_PX / radius).sqrt();
+    if !step.is_finite() || step <= 0.0 {
+        return MAX_ARC_SEGMENTS;
+    }
+    let count = (sweep / step).ceil();
+    if count >= f64::from(MAX_ARC_SEGMENTS) {
+        MAX_ARC_SEGMENTS
+    } else if count < 1.0 {
+        1
+    } else {
+        // 1 <= count < MAX_ARC_SEGMENTS, so the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            count as u32
+        }
+    }
+}
+
+/// Points along an arc, inclusive of both ends (`segments + 1` points).
+#[must_use]
+pub fn arc_points(center: Point, radius: f64, start: f64, end: f64) -> Vec<Point> {
+    arc_points_with(
+        center,
+        radius,
+        start,
+        end,
+        arc_segments(radius, end - start),
+    )
+}
+
+/// Points along an arc with an explicit segment count — for callers that need
+/// two arcs to share vertices exactly.
+#[must_use]
+pub fn arc_points_with(
+    center: Point,
+    radius: f64,
+    start: f64,
+    end: f64,
+    segments: u32,
+) -> Vec<Point> {
+    let segments = segments.clamp(1, MAX_ARC_SEGMENTS);
+    let mut points = Vec::with_capacity(segments as usize + 1);
+    let span = end - start;
+    for step in 0..=segments {
+        // Fraction first, then multiply: `start + span * (i / n)` has the
+        // exact endpoints `start` and `start + span` at i = 0 and i = n.
+        let fraction = f64::from(step) / f64::from(segments);
+        points.push(polar(center, radius, start + span * fraction));
+    }
+    points
+}
+
+/// A path through `points`, open. `None` for fewer than two points, which is
+/// what tiny-skia would reject anyway.
+#[must_use]
+pub fn polyline_path(points: &[Point]) -> Option<tiny_skia::Path> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut builder = PathBuilder::new();
+    for (index, point) in points.iter().enumerate() {
+        let (x, y) = point.to_f32();
+        if index == 0 {
+            builder.move_to(x, y);
+        } else {
+            builder.line_to(x, y);
+        }
+    }
+    builder.finish()
+}
+
+/// A closed polygon through `points`.
+#[must_use]
+pub fn polygon_path(points: &[Point]) -> Option<tiny_skia::Path> {
+    if points.len() < 3 {
+        return None;
+    }
+    let mut builder = PathBuilder::new();
+    for (index, point) in points.iter().enumerate() {
+        let (x, y) = point.to_f32();
+        if index == 0 {
+            builder.move_to(x, y);
+        } else {
+            builder.line_to(x, y);
+        }
+    }
+    builder.close();
+    builder.finish()
+}
+
+/// A closed annular sector — the shape every mandala ring band is made of
+/// (§7.2.2).
+///
+/// Outer edge counter-clockwise from `start` to `end`, inner edge back again,
+/// both flattened with [`arc_segments`].
+#[must_use]
+pub fn annular_sector_path(
+    center: Point,
+    inner_radius: f64,
+    outer_radius: f64,
+    start: f64,
+    end: f64,
+) -> Option<tiny_skia::Path> {
+    let (inner, outer) = if inner_radius <= outer_radius {
+        (inner_radius.max(0.0), outer_radius.max(0.0))
+    } else {
+        (outer_radius.max(0.0), inner_radius.max(0.0))
+    };
+    let segments = arc_segments(outer, end - start);
+    let mut points = arc_points_with(center, outer, start, end, segments);
+    if inner > 0.0 {
+        points.extend(arc_points_with(center, inner, end, start, segments));
+    } else {
+        points.push(center);
+    }
+    polygon_path(&points)
+}
+
+/// Where the plate's content lives on the canvas, given the furniture band
+/// (§7.4.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    size: f64,
+    furniture: bool,
+}
+
+impl Layout {
+    /// The layout for a render.
+    #[must_use]
+    pub fn new(opts: RenderOpts) -> Self {
+        Layout {
+            size: f64::from(opts.size),
+            furniture: opts.furniture,
+        }
+    }
+
+    /// Canvas edge in pixels.
+    #[must_use]
+    pub fn size(self) -> f64 {
+        self.size
+    }
+
+    /// Is the furniture band drawn?
+    #[must_use]
+    pub fn has_furniture(self) -> bool {
+        self.furniture
+    }
+
+    /// Height of the content region: `0.90 · size` with furniture, the whole
+    /// canvas without (§7.4.5).
+    #[must_use]
+    pub fn content_height(self) -> f64 {
+        if self.furniture {
+            self.size * FURNITURE_CONTENT_FRACTION
+        } else {
+            self.size
+        }
+    }
+
+    /// Top edge of the furniture band, or `None` when it is off (§7.4.5).
+    #[must_use]
+    pub fn band_top(self) -> Option<f64> {
+        if self.furniture {
+            Some(self.size * FURNITURE_CONTENT_FRACTION)
+        } else {
+            None
+        }
+    }
+
+    /// The furniture band rectangle, or `None` when it is off.
+    #[must_use]
+    pub fn band_rect(self) -> Option<Rect> {
+        let top = self.band_top()?;
+        Rect::from_ltrb(0.0, top as f32, self.size as f32, self.size as f32)
+    }
+
+    /// The tapestry's content square as `(origin, side)` (§7.3.1).
+    ///
+    /// With furniture: side `0.90 · size`, horizontally centered, flush
+    /// against the top of the band. Without: side `0.97 · size`, canvas
+    /// centered.
+    #[must_use]
+    pub fn content_square(self) -> (Point, f64) {
+        let side = if self.furniture {
+            self.size * FURNITURE_CONTENT_FRACTION
+        } else {
+            self.size * FULL_BLEED_CONTENT_FRACTION
+        };
+        let x = (self.size - side) / 2.0;
+        let y = if self.furniture {
+            0.0
+        } else {
+            (self.size - side) / 2.0
+        };
+        (Point::new(x, y), side)
+    }
+
+    /// The mandala's center (§7.2.2).
+    #[must_use]
+    pub fn mandala_center(self) -> Point {
+        Point::new(self.size / 2.0, self.content_height() / 2.0)
+    }
+
+    /// The mandala's outer radius `R` (§7.2.2).
+    #[must_use]
+    pub fn mandala_radius(self) -> f64 {
+        MANDALA_RADIUS_FRACTION * (self.content_height() / 2.0)
+    }
+}
+
+/// The drawing surface (§7.1).
+#[derive(Debug)]
+pub struct Canvas {
+    pixmap: Pixmap,
+    size: u32,
+    scale: f64,
+}
+
+impl Canvas {
+    /// A square canvas of `size` pixels.
+    ///
+    /// # Errors
+    /// [`RenderError::Canvas`] if tiny-skia refuses the allocation. `size` is
+    /// expected to have come through [`RenderOpts`], which clamps it to
+    /// `[512, 8192]`.
+    pub fn new(size: u32) -> Result<Self, RenderError> {
+        let pixmap = Pixmap::new(size, size).ok_or(RenderError::Canvas {
+            width: size,
+            height: size,
+        })?;
+        Ok(Canvas {
+            pixmap,
+            size,
+            scale: f64::from(size) / f64::from(crate::plate::REFERENCE_SIZE),
+        })
+    }
+
+    /// The canvas a set of options asks for.
+    ///
+    /// # Errors
+    /// As [`Canvas::new`].
+    pub fn for_opts(opts: RenderOpts) -> Result<Self, RenderError> {
+        Canvas::new(opts.size)
+    }
+
+    /// Canvas edge in pixels.
+    #[must_use]
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// `size / 2048` (§7.1).
+    #[must_use]
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// A length quoted for the 2048² reference canvas, in this canvas's
+    /// pixels.
+    #[must_use]
+    pub fn px(&self, at_reference_size: f64) -> f64 {
+        at_reference_size * self.scale
+    }
+
+    /// Flood the whole canvas (§7.2.10 step 1, §7.3.9 step 1).
+    pub fn fill(&mut self, color: Color) {
+        self.pixmap.fill(color);
+    }
+
+    /// An anti-aliased `SourceOver` paint for `color`.
+    ///
+    /// The only paint constructor in the crate, so no plate can reach a
+    /// backend-dependent blend mode (§2.3).
+    #[must_use]
+    pub fn paint(color: Color) -> Paint<'static> {
+        Paint {
+            shader: Shader::SolidColor(color),
+            anti_alias: true,
+            ..Paint::default()
+        }
+    }
+
+    /// A stroke of `width` pixels with round caps and joins — what stroked
+    /// glyphs (§7.4.1) and hairline outlines (§7.3.6) want.
+    #[must_use]
+    pub fn stroke(width: f64) -> Stroke {
+        Stroke {
+            width: width.max(f64::MIN_POSITIVE) as f32,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        }
+    }
+
+    /// Fill a path (non-zero winding).
+    pub fn fill_path(&mut self, path: &tiny_skia::Path, color: Color) {
+        let paint = Canvas::paint(color);
+        self.pixmap
+            .fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// Fill a path with an explicit paint, fill rule and transform.
+    pub fn fill_path_with(
+        &mut self,
+        path: &tiny_skia::Path,
+        paint: &Paint<'_>,
+        fill_rule: FillRule,
+        transform: Transform,
+    ) {
+        self.pixmap
+            .fill_path(path, paint, fill_rule, transform, None);
+    }
+
+    /// Stroke a path at `width` pixels.
+    pub fn stroke_path(&mut self, path: &tiny_skia::Path, color: Color, width: f64) {
+        let paint = Canvas::paint(color);
+        let stroke = Canvas::stroke(width);
+        self.pixmap
+            .stroke_path(path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    /// Stroke a path with an explicit paint, stroke and transform.
+    pub fn stroke_path_with(
+        &mut self,
+        path: &tiny_skia::Path,
+        paint: &Paint<'_>,
+        stroke: &Stroke,
+        transform: Transform,
+    ) {
+        self.pixmap
+            .stroke_path(path, paint, stroke, transform, None);
+    }
+
+    /// Fill an axis-aligned rectangle.
+    pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        let paint = Canvas::paint(color);
+        self.pixmap
+            .fill_rect(rect, &paint, Transform::identity(), None);
+    }
+
+    /// The pixmap, for encoding (§7.4.4).
+    #[must_use]
+    pub fn pixmap(&self) -> &Pixmap {
+        &self.pixmap
+    }
+
+    /// The pixmap, for a plate that needs an operation this wrapper does not
+    /// expose. Blend modes remain subject to §2.3.
+    pub fn pixmap_mut(&mut self) -> &mut Pixmap {
+        &mut self.pixmap
+    }
+
+    /// Consume the canvas, yielding the pixmap a [`Plate`](crate::Plate)
+    /// returns.
+    #[must_use]
+    pub fn into_pixmap(self) -> Pixmap {
+        self.pixmap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plate::{ArcWeighting, RenderOpts};
+
+    fn opts(size: u32, furniture: bool) -> RenderOpts {
+        RenderOpts::new(size, furniture, ArcWeighting::Sqrt)
+    }
+
+    #[test]
+    fn polar_places_the_cardinal_directions_where_expected() {
+        let center = Point::new(100.0, 100.0);
+        let east = polar(center, 10.0, 0.0);
+        assert!((east.x - 110.0).abs() < 1e-12 && (east.y - 100.0).abs() < 1e-12);
+        let south = polar(center, 10.0, TAU / 4.0);
+        assert!((south.x - 100.0).abs() < 1e-9 && (south.y - 110.0).abs() < 1e-12);
+        let west = polar(center, 10.0, TAU / 2.0);
+        assert!((west.x - 90.0).abs() < 1e-12 && (west.y - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn arc_flattening_is_a_bounded_pure_function() {
+        assert_eq!(arc_segments(100.0, TAU), arc_segments(100.0, -TAU));
+        assert!(arc_segments(4000.0, TAU) > arc_segments(50.0, TAU));
+        assert!(arc_segments(f64::MAX, TAU) <= MAX_ARC_SEGMENTS);
+        // Degenerate inputs return a usable count instead of panicking.
+        for radius in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!((1..=MAX_ARC_SEGMENTS).contains(&arc_segments(radius, TAU)));
+        }
+        for sweep in [0.0, f64::NAN, f64::INFINITY] {
+            assert!((1..=MAX_ARC_SEGMENTS).contains(&arc_segments(10.0, sweep)));
+        }
+    }
+
+    #[test]
+    fn arc_points_hit_their_endpoints_exactly() {
+        let center = Point::new(0.0, 0.0);
+        let points = arc_points_with(center, 50.0, 0.25, 1.75, 8);
+        assert_eq!(points.len(), 9);
+        assert_eq!(points[0], polar(center, 50.0, 0.25));
+        assert_eq!(points[8], polar(center, 50.0, 1.75));
+    }
+
+    #[test]
+    fn tiny_paths_are_none_rather_than_a_panic() {
+        assert!(polyline_path(&[]).is_none());
+        assert!(polyline_path(&[Point::new(1.0, 1.0)]).is_none());
+        assert!(polygon_path(&[Point::new(1.0, 1.0), Point::new(2.0, 2.0)]).is_none());
+        assert!(polyline_path(&[Point::new(1.0, 1.0), Point::new(2.0, 2.0)]).is_some());
+    }
+
+    #[test]
+    fn annular_sector_tolerates_swapped_radii_and_a_zero_hole() {
+        let center = Point::new(10.0, 10.0);
+        assert!(annular_sector_path(center, 8.0, 4.0, 0.0, 1.0).is_some());
+        assert!(annular_sector_path(center, 0.0, 4.0, 0.0, 1.0).is_some());
+        assert!(annular_sector_path(center, -3.0, 4.0, 0.0, 1.0).is_some());
+    }
+
+    #[test]
+    fn furniture_layout_matches_the_normative_fractions() {
+        let with = Layout::new(opts(2048, true));
+        assert_eq!(
+            with.content_height().to_bits(),
+            (2048.0_f64 * 0.9).to_bits()
+        );
+        assert_eq!(with.band_top(), Some(2048.0 * 0.9));
+        // §7.2.2: center at (0.5·size, 0.45·size), R = 0.94 × (0.90·size)/2.
+        assert_eq!(with.mandala_center(), Point::new(1024.0, 2048.0 * 0.45));
+        assert_eq!(
+            with.mandala_radius().to_bits(),
+            (0.94_f64 * (2048.0 * 0.9 / 2.0)).to_bits()
+        );
+        // §7.3.1: square of side 0.90·size, horizontally centered, flush top.
+        let (origin, side) = with.content_square();
+        assert_eq!(side.to_bits(), (2048.0_f64 * 0.9).to_bits());
+        assert_eq!(origin.y.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            origin.x.to_bits(),
+            ((2048.0_f64 - 2048.0 * 0.9) / 2.0).to_bits()
+        );
+    }
+
+    #[test]
+    fn full_bleed_layout_centers_on_the_canvas() {
+        let without = Layout::new(opts(2048, false));
+        assert_eq!(without.band_top(), None);
+        assert!(without.band_rect().is_none());
+        assert_eq!(without.content_height().to_bits(), 2048.0_f64.to_bits());
+        assert_eq!(without.mandala_center(), Point::new(1024.0, 1024.0));
+        assert_eq!(
+            without.mandala_radius().to_bits(),
+            (0.94 * 1024.0_f64).to_bits()
+        );
+        let (origin, side) = without.content_square();
+        assert_eq!(side.to_bits(), (2048.0_f64 * 0.97).to_bits());
+        assert_eq!(origin.x.to_bits(), origin.y.to_bits());
+    }
+
+    #[test]
+    fn canvas_scales_linearly_from_the_reference_size() {
+        let canvas = Canvas::new(512).expect("512 is in range");
+        assert_eq!(canvas.size(), 512);
+        assert_eq!(canvas.scale().to_bits(), 0.25_f64.to_bits());
+        assert_eq!(canvas.px(8.0).to_bits(), 2.0_f64.to_bits());
+    }
+
+    #[test]
+    fn drawing_actually_marks_the_surface() {
+        let mut canvas = Canvas::new(512).unwrap();
+        canvas.fill(Color::from_rgba8(0, 0, 0, 255));
+        let before = canvas.pixmap().data().to_vec();
+        let path = polyline_path(&[Point::new(10.0, 10.0), Point::new(400.0, 300.0)]).unwrap();
+        canvas.stroke_path(&path, Color::from_rgba8(255, 255, 255, 255), 3.0);
+        assert_ne!(before, canvas.pixmap().data());
+    }
+
+    #[test]
+    fn a_canvas_bigger_than_tiny_skia_allows_is_an_error_not_a_panic() {
+        // tiny-skia caps pixmap dimensions; RenderOpts clamps long before
+        // this, but the error path must exist rather than unwrap.
+        let err = Canvas::new(u32::MAX).unwrap_err();
+        assert!(matches!(err, RenderError::Canvas { .. }));
+    }
+}

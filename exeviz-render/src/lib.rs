@@ -44,5 +44,44 @@
 //!   `blake3::derive_key` from the fingerprint (§6.1). `thread_rng`,
 //!   `SmallRng`, and clock/PID/env-derived entropy are lint-banned.
 //!
-//! Nothing is implemented yet: PR 1 is workspace scaffolding. The render
-//! foundation lands in PR 9 and the two plates in PRs 10–12.
+//! # What is here (PR 9, the render foundation)
+//!
+//! * [`plate`] — the [`Plate`] trait, [`RenderOpts`], and the `[512, 8192]`
+//!   size clamp every plate's geometry is written against (§7.1).
+//! * [`seed`] — §6 in full: `derive_key` layer seeds with version-free
+//!   contexts, `ChaCha8Rng`, order-independent indexed noise, and §6.4's
+//!   normative sketch-lane → parameter table.
+//! * [`palette`] — the eight Oklch families with both 13-anchor sets, the
+//!   entropy ramp, and sketch-driven selection and perturbation (§7.4.2,
+//!   §7.4.3). The anchor *values* are placeholders pending the scheduled
+//!   print proof (Resolved Question 2); the structure is final.
+//! * [`font`] — the stroke font (§7.4.1): all text is paths, no font stack.
+//! * [`png`] — the encoder (§7.4.4, §2.4.1): fixed filter, ordered `tEXt`,
+//!   no `tIME`, Latin-1 transliteration.
+//! * [`canvas`] — the tiny-skia surface, the shared polar/arc geometry, and
+//!   the furniture-band layout arithmetic both plates derive from (§7.4.5).
+//!
+//! # What is not here
+//!
+//! The plates (PR 10 tapestry, PR 11 mandala), the furniture band's contents
+//! (PR 12), the CLI's `render`/`plates` subcommands and the golden and
+//! cross-process determinism harnesses (PR 10). Nothing in this crate reads a
+//! file or writes one; encoding produces bytes and the caller decides where
+//! they go.
+
+pub mod canvas;
+pub mod font;
+pub mod palette;
+pub mod plate;
+pub mod png;
+pub mod seed;
+
+#[cfg(test)]
+mod test_support;
+
+pub use canvas::{Canvas, Layout, Point};
+pub use palette::{Family, Oklch, Palette};
+pub use plate::{ArcWeighting, Plate, RenderError, RenderOpts};
+pub use png::{PngError, PngMetadata};
+pub use seed::{layer_seed, LayerNoise, PlateSeeds, SketchParams};
+pub use tiny_skia::Pixmap;

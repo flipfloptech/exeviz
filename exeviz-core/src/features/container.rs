@@ -447,12 +447,24 @@ impl Import {
     /// carries.
     #[must_use]
     pub fn qualified_name(&self) -> String {
-        format!(
-            "{}!{}",
-            truncate_middle(&self.library, SYMBOL_NAME_MAX_BYTES),
-            truncate_middle(&self.symbol, SYMBOL_NAME_MAX_BYTES)
-        )
+        qualified_import_name(&self.library, &self.symbol)
     }
+}
+
+/// [`Import::qualified_name`] over a library and symbol that are not (yet) an
+/// [`Import`] — §5.2's call-target token, quoted from the container parse.
+///
+/// The tokenizer holds a `ParsedImport`, not a schema record, and building a
+/// throwaway `Import` per call site to ask it for its name would be an
+/// allocation per import and a second place that knows the rule. The rule is
+/// here: cap both halves with the §3.3 truncation, join with `!`.
+#[must_use]
+pub fn qualified_import_name(library: &str, symbol: &str) -> String {
+    format!(
+        "{}!{}",
+        truncate_middle(library, SYMBOL_NAME_MAX_BYTES),
+        truncate_middle(symbol, SYMBOL_NAME_MAX_BYTES)
+    )
 }
 
 /// One exported symbol (§3.3).

@@ -66,6 +66,14 @@ fn byte_tier_is_bounded_regardless_of_input() {
 /// value: "no sidecar is smaller than ~343 KiB … a 52-byte ELF header produces
 /// a 351,220-byte sidecar, 6,754× the input".
 ///
+/// The exact byte count moved by **+264** in PR 8 and the band below moved
+/// with it, which is worth writing down rather than quietly re-pinning:
+/// §5's identity stopped being a placeholder, so the sketch's eight lanes are
+/// full-width decimals instead of eight `0`s (+135), and this input — 52 bytes
+/// with no executable section — now earns a `fingerprint_byte_only` warning
+/// record (+129). §12.4's two *stated* claims are unchanged: the floor is
+/// 343.2 KiB and the ratio is 6,759×, still "~343 KiB" and "~6,754×".
+///
 /// The floor is the other half of "input-size-independent", and it is the half
 /// a reader sizing storage will be surprised by: the digram grid is dense and
 /// unconditional, so it is paid in full by a 52-byte file. 52 bytes is exactly
@@ -99,7 +107,7 @@ fn the_sidecar_floor_is_the_dense_digram_grid() {
     // release moves its length. Everything else is pinned to the byte by
     // `tests/golden/analysis/sidecars.txt`.
     assert!(
-        (351_150..=351_300).contains(&sidecar),
+        (351_400..=351_600).contains(&sidecar),
         "§12.4 says ~343 KiB for a 52-byte input; measured {sidecar}"
     );
     // The document `exeviz features --out` writes is one byte longer than the

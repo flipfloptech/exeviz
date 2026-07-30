@@ -8,34 +8,34 @@
 #
 # Regenerate: cargo test -p exeviz-core --test golden_analysis -- --ignored regenerate
 #
-# analysis_version 4
+# analysis_version 5
 # features_format_version 1
-elf/elf32-i386-dyn.elf                     374252  15d301faed1b0a17524b7b70b6be697d85d00dab9d1223f7d5c4c8900cc7c60a
-elf/elf64-aarch64-dyn.elf                  376363  bc7f09c631872841c0baef46760becdd184fbb4192bec23f66e7fdbfa8d18074
-elf/elf64-x86_64-codegen-rebased.elf       383459  dc4d90fa812b4c5f053b25745b996ec447d93996fd4ae576a0c9ee6860affab2
-elf/elf64-x86_64-codegen-relinked.elf      383282  d77afd5aa595d4f8039d2714290504c92248d715f5893b7e522368f1aed1d1d5
-elf/elf64-x86_64-codegen.elf               383273  d65c0a70352d45489205028489f6e90fc4ebdd031bc677b163e5ed5b9d0afa50
-elf/elf64-x86_64-dyn.elf                   379802  c072907e9ae0251a16a430b4643bb4f46298d1b248308e6ce0c2748dc5307b36
-elf/elf64-x86_64-pie-unstripped.elf        446065  6ad2ec9f9655e15bcafd7c602b993faf1612c3e90423e6c5c867d6684d8e4eef
-elf/elf64-x86_64-so.elf                    379542  d9afc986651ca82d409aeae6c0c545951a96844c9996a50cff123f001a288f3f
-elf/elf64-x86_64-static-stripped.elf       364365  1fb5fbf418b0830b7b5dcc5441bf168771f658abc7759fb8b46b8c28b756a04a
-elf/elf64be-ppc64-exec.elf                 376295  a09439bedc755807b7a21e0a335ebd836a5bd1f2e77bbbff620082ef8317b994
-malformed/elf32-absurd-shnum.elf          1692509  c9e0370d8913647d15a45934b30073c1ec6e0866615b6a1c01736e11f7e6c97f
-malformed/elf64-bad-shstrndx.elf           379765  b442dab67aedbdc39b7563c57d2a8bd4d79a66b9c848832a94450e85a8bbf3d0
+elf/elf32-i386-dyn.elf                     374393  b2660f9f2cd5519955650225d2d5e3072184d0ec6739f7c576e4f0d03d886ba6
+elf/elf64-aarch64-dyn.elf                  376641  95f505dcd4975ad277d002b8ec2c91b275df7c327227bb0cc6803a691c776a84
+elf/elf64-x86_64-codegen-rebased.elf       383600  4fff9f807c58a239dccf6eb98fe67f24a17644a9189666cb1e55c88366646f02
+elf/elf64-x86_64-codegen-relinked.elf      383423  cd8b8ec16ede3969e5cc2129b6d40f089a7848b055d8ddc125e4f869716921c0
+elf/elf64-x86_64-codegen.elf               383414  2a62a06866ecdafade6f3124fa6930f22979237aa9edb10f2e776c5081f9e23b
+elf/elf64-x86_64-dyn.elf                   379944  af93dbacedfa6119ef4207939c2edb5194a2d6837cf23c0a3153969b77725542
+elf/elf64-x86_64-pie-unstripped.elf        446207  c3bd927e5519ce43d8464a9dc19802af24bbcbcf74f193e8721cce58287c7680
+elf/elf64-x86_64-so.elf                    379684  88881990ecfbd15881318718e4d91bba87329e1295c41979e03854dc7e40231d
+elf/elf64-x86_64-static-stripped.elf       364508  0c23870a1b30b065a79d7c18643d4d448d2cec0f3cb06ba93b1367228365a52f
+elf/elf64be-ppc64-exec.elf                 376574  6df0be7577b8a376c9a7730f5ebafa58ea996a8185893557c11b8d4c34160a93
+malformed/elf32-absurd-shnum.elf          1692773  1240ea5310783495b0a269c6d75fb5ffd5f5a627cddc268a8ae04cf29831d0e3
+malformed/elf64-bad-shstrndx.elf           379908  b6352eb160bcff66ec97960671b7046ecd972c6bcf37a9d73ea5a6ad10f61588
 malformed/elf64-header-truncated.elf        error  ELF header is unusable: Invalid ELF header size or alignment
-malformed/elf64-huge-sizes.elf             467687  8f24f1d216c0b20a918a2ca2f5606cca7b0d1d9b2c3f5efb7fb50ab31c1e081a
-malformed/elf64-overlapping-sections.elf   379955  76fdfb3327386a7661f647decac1063b89d8c01cdfb604fe2e823e68bb679e68
-malformed/elf64-section-past-eof.elf       378380  e9c39986c3589c16fc4d3458168d65356e3ccace41b9f3540957a637347cbd70
-malformed/elf64-truncated-imports.elf      379517  561d2b04bd9cdee519d2ea2b049cf17b7c3cb6c1d393bd11a2810cb2c2d1821d
-malformed/elf64-truncated-shdr.elf         367462  01d02253c4321609a64903170591521a1bdf5084921c3bc9d638766658f8160a
-malformed/elf64-zero-vsize.elf             380545  6148112c5a7a413a5ad6a4857ce0fefd591e29615c0579c61255312e39c53ee8
+malformed/elf64-huge-sizes.elf             467829  adf9a3e780ec786d0f25f85b7ebc584966dbe221ccddf4aee6b9b07819c82238
+malformed/elf64-overlapping-sections.elf   380097  1f68ad77a3174100a59adef0c3309ba21da3bf61b367ea9e432a89572a3ecb4f
+malformed/elf64-section-past-eof.elf       378658  f34b3e0760d756c5c30ac53c8c2fbd926f22c3a6e88a989543b19f3d7a36c7e7
+malformed/elf64-truncated-imports.elf      379659  f99fa1359701d13190a3eb0266ffcc3ee4b1a8f3e308fae231b5f86385bd0b26
+malformed/elf64-truncated-shdr.elf         367717  686785bbe6f65cb76c7b13898b5390b1e88ee21d4db811e7633e67fa6ca04bee
+malformed/elf64-zero-vsize.elf             380822  36d6e7d5ed02ed65f948f483acf275ce4c853049da27a6928020ea4018590070
 malformed/empty.bin                         error  input file is empty
 malformed/not-a-container.bin               error  input is not an ELF or PE binary
-malformed/pe64-bad-datadirs.exe            369722  375da60b623801e4dbca75de0e66a91397a3f8569212ebf9a9827d57490d714e
-malformed/pe64-huge-sizes.exe              479111  a66631f13ff3807174c7301dc997d4ed8381ba4262450b2ff5fe9f7ca087474b
-malformed/pe64-overlapping-sections.exe    370915  8b9e69cd044b2ace72e9a0548f5b96b4e289d511d76562d76370759f4a334a80
-malformed/pe64-section-past-eof.exe        370066  ef9c906aea02d17a8476b6443a40fb3f08ca7ad5c1cb3c6f6b104a40b727cb9b
-malformed/pe64-truncated.exe               353476  cb6429e234bcc56b899e47e5062138d91a5341b5f393550ee8e367e7b500c336
-pe/pe32-i386.dll                           369721  0dfa7f1d5d363ec0360953290c72d66ba9e70f716e54b4df1934b635dce86e4e
-pe/pe64-x86_64-packed.exe                  410395  6ab422545f9c1e4341d1a45824f2cc93def3611aded7822298644862b7c4082a
-pe/pe64-x86_64.exe                         370760  6c874ade78b88ae83f5ab7e8fdd772bd70e56e97871c0d29e75048eb6a48ecb0
+malformed/pe64-bad-datadirs.exe            370003  dec5b2483450cc3614eb38aa0e0c8223c186275da146c4a2194c9fc7745040f4
+malformed/pe64-huge-sizes.exe              479391  81262598513db323fa864ff1103d062ee22799b7f649bec995093271e7ae8a7d
+malformed/pe64-overlapping-sections.exe    371056  2e7a09c42a6eb52eeafb84ad5e7160a758418a0ba2b6c5974c74bcc4d462cf74
+malformed/pe64-section-past-eof.exe        370346  3043d8c50a8607df3219d68352d967a9fcd7e3fd470b75f2d706d10583e57336
+malformed/pe64-truncated.exe               353736  af71100d20a49b262e6e7d4884c6073bcdca737c844682d2cdf06641aeeeb4eb
+pe/pe32-i386.dll                           369999  ad87ec3d9e4bef9e9f52a6cfc912c5986a96221e197fdd797f169314926521d1
+pe/pe64-x86_64-packed.exe                  410665  6827a63371f3ebea63ca82d79b8f76c40daedcb13016b64615ed2ded90d67a03
+pe/pe64-x86_64.exe                         370901  1aad0bbb120bb746a1fb4df7ff2f05215efee469483ad8968aa1def51323c043

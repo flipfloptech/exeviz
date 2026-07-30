@@ -19,8 +19,10 @@
 //! | classification | §4.6 | [`crate::classify`] |
 //! | strings | §4.7 | [`crate::strings`] |
 //! | packer heuristic | §4.9 | [`crate::classify::packer_check`] |
-//! | fingerprint | §5 | later; `identity` carries the zero fingerprint |
+//! | fingerprint and sketch | §5 | [`crate::identity`] |
 //! | `finalize()` | §3.9 | [`Features::finalize`] |
+//!
+//! Every stage §4 lists now runs. The schema carries no placeholder values.
 //!
 //! # Two deviations, and why
 //!
@@ -50,11 +52,14 @@
 //!   producer and `Features::verify` share one implementation of the rule.
 //! * `reloc_density` — §3.3 says "lowest loaded VA" and stops there;
 //!   `loaded_va_span` states the whole rule the buckets need.
-//! * `placeholder_identity` — §5's producer is PR 8's, and `Features::verify`
-//!   requires 64 hex characters regardless. Its `discovery` provenance block
-//!   is not a placeholder: §4.4 produces it.
-//! * `code_features` — §3.5 is filled by three stages, and this is the table
-//!   of which fields each one owns.
+//! * `code_features` — §3.5 is filled by four stages now that §5.3's
+//!   `norm_hash` is real, and this is the table of which fields each one owns.
+//! * **where §5 runs** — this module's `assemble` rather than
+//!   [`analyze_with`], because
+//!   its inputs are the assembled container block and byte tier rather than
+//!   the raw stage outputs. The reason that is safe (and normative) is
+//!   §5.4's: `Container::canonical_import_blob` is byte-identical before and
+//!   after `finalize()`.
 
 use std::path::Path;
 
@@ -67,14 +72,14 @@ use crate::container::{
 };
 use crate::discovery;
 use crate::features::limits::{
-    BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, MAX_RELOC_BUCKETS, NORM_HASH_HEX_LEN, TEXTURE_SPAN_BYTES,
+    BYTE_CLASS_COUNT, MAX_RELOC_BUCKETS, NORM_HASH_HEX_LEN, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
-    Arch, BinaryFormat, ByteFeatures, CodeFeatures, CodeTexture, Container, DiscoveryProvenance,
-    EntropyCurve, Export, Features, FingerprintKind, Function, Identity, Import, InputInfo,
-    RelocDensity, Section, SectionKind, Segment, SegmentKind, Warning, WarningCode,
-    ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION,
+    Arch, BinaryFormat, ByteFeatures, CodeFeatures, CodeTexture, Container, EntropyCurve, Export,
+    Features, Function, Import, InputInfo, RelocDensity, Section, SectionKind, Segment,
+    SegmentKind, Warning, WarningCode, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, TOOL_VERSION,
 };
+use crate::identity;
 use crate::strings;
 
 /// Analyze one input and return its finalized [`Features`] (§4).
@@ -212,6 +217,26 @@ fn assemble(stages: Assembly<'_>) -> Features {
         relocs: reloc_density(parse),
         strings: strings.sample,
     };
+    let byte_features = ByteFeatures {
+        entropy,
+        digram: bytes.digram,
+        trigram: bytes.trigram,
+        class_map: classified.class_map,
+    };
+
+    // Stage 8 — fingerprint and sketch (§5). It runs here, after the container
+    // block and the byte tier are assembled, because those two *are* its
+    // inputs: §5.4 hashes `Container::canonical_import_blob` (byte-identical
+    // before and after `finalize()`, which is what lets identity be computed
+    // at this stage at all) and §5.6 hashes byte-pass products. It reads no
+    // option: §5.6's invariant is that no identity input depends on a flag.
+    let identified = identity::run(identity::Input {
+        parse,
+        data,
+        discovered: &discovered,
+        container: &container,
+        bytes: &byte_features,
+    });
 
     let mut features = Features {
         format_version: FEATURES_FORMAT_VERSION,
@@ -226,16 +251,18 @@ fn assemble(stages: Assembly<'_>) -> Features {
             little_endian: parse.little_endian,
             entry_va: parse.entry_va,
         },
-        identity: placeholder_identity(discovered.provenance.clone()),
+        identity: identified.identity,
         container,
-        bytes: ByteFeatures {
-            entropy,
-            digram: bytes.digram,
-            trigram: bytes.trigram,
-            class_map: classified.class_map,
-        },
-        code: code_features(&discovered, &metrics),
-        warnings: warnings(parse, &discovered, &metrics, &strings.warnings, packer),
+        bytes: byte_features,
+        code: code_features(&discovered, &metrics, &identified.norm_hashes),
+        warnings: warnings(
+            parse,
+            &discovered,
+            &metrics,
+            &strings.warnings,
+            &identified.warnings,
+            packer,
+        ),
         finalized: false,
     };
     features.finalize();
@@ -446,18 +473,22 @@ fn exports(parse: &ContainerParse) -> Vec<Export> {
 /// |---|---|---|
 /// | `entry_va`, `ranges`, `claimed_len`, `name`, `discovery`, `fingerprint_member`, `instr_count` | §4.4 discovery | measured |
 /// | `basic_blocks`, `cfg_edges`, `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`, `len_hist`, `call_edges`, `opclass_totals` | §4.5 CFG metrics | measured |
-/// | `norm_hash` | §5.3 normalization | placeholder |
+/// | `norm_hash` | §5.3 normalization | measured |
 /// | `callees_out`, `callers_in`, `Import::call_count` | `finalize()` (§3.9 step 3) | recomputed there |
 ///
-/// One placeholder is left, and it is not zero: `Features::verify` requires
-/// `norm_hash` to be 32 lower-case hex characters, so it is 32 zeros — a value
-/// no BLAKE3 prefix takes. PR 8 replaces it. The `basic_blocks = 1,
-/// cyclomatic = 1` pair PR 5 left here is **gone**: every function now carries
-/// what §4.5 measured for it.
+/// **No placeholders are left.** PR 5's `basic_blocks = 1, cyclomatic = 1` pair
+/// went with PR 6, and PR 8 replaced the 32-zero `norm_hash` PR 5 left here
+/// with §5.3's digest — the last field in the code tier that was not a
+/// measurement.
 ///
-/// The metrics arrive as a list **parallel to `discovered.functions`**, so the
-/// two are zipped by position rather than looked up by address.
-fn code_features(discovered: &discovery::Discovered, metrics: &cfg::CfgMetrics) -> CodeFeatures {
+/// The metrics and the hashes both arrive as lists **parallel to
+/// `discovered.functions`**, so all three are zipped by position rather than
+/// looked up by address.
+fn code_features(
+    discovered: &discovery::Discovered,
+    metrics: &cfg::CfgMetrics,
+    norm_hashes: &[String],
+) -> CodeFeatures {
     CodeFeatures {
         functions: discovered
             .functions
@@ -473,7 +504,7 @@ fn code_features(discovered: &discovery::Discovered, metrics: &cfg::CfgMetrics) 
                     name: function.name.clone(),
                     discovery: function.discovery,
                     fingerprint_member: function.fingerprint_member,
-                    norm_hash: "0".repeat(NORM_HASH_HEX_LEN),
+                    norm_hash: norm_hash_for(norm_hashes, position),
                     instr_count: function.instr_count,
                     basic_blocks: measured.basic_blocks,
                     cfg_edges: measured.cfg_edges,
@@ -495,6 +526,20 @@ fn code_features(discovered: &discovery::Discovered, metrics: &cfg::CfgMetrics) 
         },
         opclass_totals: metrics.opclass_totals,
     }
+}
+
+/// §5.3's hash for one function, by position.
+///
+/// The fallback is the 32 zeros PR 5 shipped as a placeholder, and it is
+/// unreachable: [`identity::run`] returns one hash per discovered function.
+/// `Features::verify` requires 32 lower-case hex characters whatever happens,
+/// and zero is the value no BLAKE3 prefix takes — so a bug here shows up as a
+/// visibly impossible hash rather than as a panic (§9.6).
+fn norm_hash_for(norm_hashes: &[String], position: usize) -> String {
+    norm_hashes
+        .get(position)
+        .cloned()
+        .unwrap_or_else(|| "0".repeat(NORM_HASH_HEX_LEN))
 }
 
 /// The §4.5 metrics for one function, by position.
@@ -527,6 +572,7 @@ fn warnings(
     discovered: &discovery::Discovered,
     metrics: &cfg::CfgMetrics,
     strings: &[Warning],
+    identity: &[Warning],
     packer: Option<Warning>,
 ) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = parse
@@ -543,6 +589,7 @@ fn warnings(
     warnings.extend(discovered.warnings.iter().cloned());
     warnings.extend(metrics.warnings.iter().cloned());
     warnings.extend(strings.iter().cloned());
+    warnings.extend(identity.iter().cloned());
     warnings.extend(packer);
     warnings
 }
@@ -637,31 +684,6 @@ fn widen_span(span: Option<(u64, u64)>, (start, end): (u64, u64)) -> Option<(u64
     match span {
         Some((low, high)) => Some((low.min(start), high.max(end))),
         None => Some((start, end)),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Placeholders for stages that have not landed
-// ---------------------------------------------------------------------------
-
-/// The identity block before PR 8 computes one (§3.2, §5).
-///
-/// `Features::verify` requires 64 canonical lower-case hex characters, so the
-/// field cannot simply be empty. Zero is the value that cannot be mistaken for
-/// a fingerprint: no BLAKE3 output is all zeros, and `ByteOnly` is what §5.6's
-/// triggers give an input whose identity has not been computed.
-///
-/// The `discovery` block is **not** a placeholder: §3.2's provenance is
-/// discovery's own output — how the function set was obtained — and it is
-/// filled here from §4.4's result. PR 8 replaces the three fields around it
-/// (`kind`, `fingerprint`, `sketch`) and leaves this one alone.
-fn placeholder_identity(discovery: DiscoveryProvenance) -> Identity {
-    Identity {
-        kind: FingerprintKind::ByteOnly,
-        fingerprint: "0".repeat(FINGERPRINT_HEX_LEN),
-        normalization_version: NORMALIZATION_VERSION,
-        sketch: [0; 8],
-        discovery,
     }
 }
 

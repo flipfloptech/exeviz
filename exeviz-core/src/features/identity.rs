@@ -1,6 +1,8 @@
 //! Identity: fingerprint, sketch, and discovery provenance (design §3.2, §5).
 //!
-//! The producer is PR 8; this module owns the types. Two properties of the
+//! The producer is [`crate::identity`]; this module owns the types, the
+//! §6.3 finalizer both it and the render stage draw from, and — since PR 8 —
+//! the freeze that `NORMALIZATION_VERSION` now carries. Two properties of the
 //! shape are load-bearing rather than cosmetic:
 //!
 //! * `sketch` is eight `u64` MinHash lanes, and §6.4's normative lane→parameter
@@ -40,6 +42,27 @@ impl Identity {
     pub fn fingerprint_bytes(&self) -> Option<[u8; 32]> {
         codec::decode_lower_hex::<32>(&self.fingerprint)
     }
+}
+
+/// The `splitmix64` finalizer, with the committed constants (§5.5, §6.3).
+///
+/// Two callers, one implementation, and the second one is why this lives in the
+/// schema module rather than beside its producer: §5.5 defines a sketch lane as
+/// `min over elements of splitmix64(element ^ LANE_SALT[j])`, and §6.3 defines
+/// every render-stage jitter as `splitmix64(layer_seed64 ^ index)`. The render
+/// crate resolves `exeviz-core` with `types-only` (§2.3) and so cannot reach
+/// the analysis side at all; a private copy over there would be a second
+/// definition of a function whose whole job is to be the same one everywhere.
+///
+/// The constants are Vigna's, unchanged, and are part of the sketch's
+/// specification: altering one is a `NORMALIZATION_VERSION` event (§5.5) and a
+/// `PLATE_VERSION` event for every plate (§6.3).
+#[must_use]
+pub fn splitmix64(value: u64) -> u64 {
+    let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// Which identity construction ran (§5.4, §5.6).
@@ -136,6 +159,19 @@ mod tests {
             ..identity
         };
         assert_eq!(bad.fingerprint_bytes(), None);
+    }
+
+    /// The finalizer is a specification, not an implementation detail: these
+    /// vectors are Vigna's reference outputs for the first draws of a
+    /// splitmix64 sequence seeded at 0, and a change to any constant moves
+    /// every sketch lane (§5.5) and every render jitter (§6.3).
+    #[test]
+    fn splitmix64_matches_the_reference_vectors() {
+        assert_eq!(splitmix64(0x0000_0000_0000_0000), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(splitmix64(0x9e37_79b9_7f4a_7c15), 0x6e78_9e6a_a1b9_65f4);
+        assert_eq!(splitmix64(0x3c6e_f372_fe94_f82a), 0x06c4_5d18_8009_454f);
+        // Deterministic and total: no input is special-cased.
+        assert_eq!(splitmix64(u64::MAX), splitmix64(u64::MAX));
     }
 
     #[test]

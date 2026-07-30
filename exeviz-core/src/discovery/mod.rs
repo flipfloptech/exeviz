@@ -58,9 +58,10 @@
 //!   [`Discovered::thunk_extents`] (precedence 3). It fills `basic_blocks`, `cfg_edges`,
 //!   `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`,
 //!   `len_hist`, `call_edges` and `opclass_totals`.
-//! * **PR 8 (fingerprint, §5)** gets the `fingerprint_member` flag and the
-//!   provenance block; `norm_hash` is left at its placeholder, because §5.3
-//!   defines it over the normalized token stream, which is PR 8's.
+//! * **[`crate::identity`] (fingerprint and sketch, §5)** gets the
+//!   `fingerprint_member` flag — which is the whole canonical set, and so the
+//!   whole fingerprint — the claimed ranges it normalizes, the thunk table its
+//!   `lib!symbol` tokens resolve through, and the provenance block.
 
 mod descent;
 mod ehframe;
@@ -126,7 +127,8 @@ pub struct Discovered {
     pub thunk_extents: Vec<(u64, u64)>,
     /// One run per executable section, with provisional section indices.
     pub texture: Vec<TextureRun>,
-    /// §3.2's provenance block, complete except for what PR 8 owns.
+    /// §3.2's provenance block. Complete: §5 fills the three fields around
+    /// it (`kind`, `fingerprint`, `sketch`) and leaves this one alone.
     pub provenance: DiscoveryProvenance,
     /// Warnings this stage produced (§3.7): `DecodeErrors`,
     /// `FunctionRangeCapReached`, `BudgetExhausted`.

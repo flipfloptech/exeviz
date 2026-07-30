@@ -7,7 +7,7 @@
 //! it is made of, and who it calls. Those are the numbers both plates read —
 //! ring 4's arc color and the tapestry's tint are the dominant opcode class
 //! (§7.2.4, §7.3.5), the hub's chords are the call graph (§7.2.5) — and the
-//! numbers PR 8's sketch will summarize.
+//! numbers §5.5's sketch summarizes.
 //!
 //! | field (§3.5) | produced by |
 //! |---|---|
@@ -49,7 +49,7 @@
 //! Either refusal sets `BudgetExhausted` (§9.5) and leaves the partial result
 //! standing, which is deterministic because the traversal order is fixed.
 //!
-//! # What PR 8 inherits
+//! # What §5's identity inherits
 //!
 //! Per function: `basic_blocks`, `cfg_edges`, `cyclomatic`, `loop_depth_max`,
 //! `branch_count`, the 16-lane `opclass_mix_b64` and the 15-bin `len_hist`,

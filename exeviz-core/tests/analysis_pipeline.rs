@@ -21,6 +21,7 @@ use exeviz_core::container::ContainerError;
 use exeviz_core::discovery;
 use exeviz_core::features::{
     Arch, BinaryFormat, CallTarget, Discovery, Features, FingerprintKind, Function, WarningCode,
+    NORMALIZATION_VERSION,
 };
 
 /// Analyze a fixture by relative path.
@@ -127,8 +128,8 @@ fn the_byte_tier_is_the_byte_pass() {
     }
 }
 
-/// §3.1's identity fields, as far as this PR produces them: the file hash is
-/// real, the fingerprint is the documented placeholder (§5's producer is PR 8).
+/// §3.1's identity fields, now that every one of them is produced: the file
+/// hash, §5.4's fingerprint, §5.5's lanes, and §3.2's provenance.
 #[test]
 fn input_and_identity_carry_what_this_stage_knows() {
     let data = common::fixture("elf/elf64-x86_64-dyn.elf");
@@ -141,9 +142,16 @@ fn input_and_identity_carry_what_this_stage_knows() {
         features.input.file_blake3,
         blake3::hash(&data).to_hex().to_string()
     );
-    assert_eq!(features.identity.kind, FingerprintKind::ByteOnly);
-    assert_eq!(features.identity.fingerprint, "0".repeat(64));
-    assert_eq!(features.identity.sketch, [0; 8]);
+    // §5 is produced, not placeheld: this image has code, so identity is
+    // Semantic and its fingerprint is a real digest.
+    assert_eq!(features.identity.kind, FingerprintKind::Semantic);
+    assert_ne!(features.identity.fingerprint, "0".repeat(64));
+    assert!(features.identity.fingerprint_bytes().is_some());
+    assert_ne!(features.identity.sketch, [0; 8]);
+    assert_eq!(
+        features.identity.normalization_version,
+        NORMALIZATION_VERSION
+    );
 
     // §3.2's provenance is not a placeholder: discovery (§4.4) produces it,
     // and it must describe the function set the same sidecar carries.
@@ -175,12 +183,10 @@ fn input_and_identity_carry_what_this_stage_knows() {
 }
 
 /// The code tier as the pipeline produces it (§3.5): discovery's extents
-/// (§4.4) and the CFG metrics over them (§4.5) are both measured, and
-/// `norm_hash` is the one field still carrying a documented placeholder. Both
-/// halves are asserted, because PR 8 filling the last one in is exactly when
-/// this test should be updated.
+/// (§4.4), the CFG metrics over them (§4.5), and — since PR 8 — §5.3's
+/// `norm_hash`, which was the last placeholder in the tier.
 #[test]
-fn the_code_tier_is_measured_except_for_the_norm_hash() {
+fn the_code_tier_is_fully_measured() {
     let features = analyze("elf/elf64-x86_64-dyn.elf");
     let code = &features.code;
     assert!(!code.functions.is_empty(), "an x86-64 image decodes");
@@ -197,11 +203,14 @@ fn the_code_tier_is_measured_except_for_the_norm_hash() {
     assert!(entry.claimed_len > 0);
     assert!(code.functions.iter().any(|f| f.name.is_some()));
 
-    // §5.3's `norm_hash` is the one placeholder left in the code tier.
-    // Everything else is measured: §4.4 owns the extents, §4.5 the metrics.
+    // Nothing in the code tier is a placeholder any more: §4.4 owns the
+    // extents, §4.5 the metrics, §5.3 the hash.
     let mut mix_total = vec![0u64; 16];
+    let mut distinct_hashes = std::collections::BTreeSet::new();
     for function in &code.functions {
-        assert_eq!(function.norm_hash, "0".repeat(32), "§5.3 is PR 8's");
+        assert_ne!(function.norm_hash, "0".repeat(32), "§5.3 is measured");
+        assert_eq!(function.norm_hash.len(), 32);
+        distinct_hashes.insert(function.norm_hash.clone());
         assert!(
             function.basic_blocks >= 1,
             "a function with claimed bytes has at least one block (§4.5.1)"
@@ -230,6 +239,13 @@ fn the_code_tier_is_measured_except_for_the_norm_hash() {
         code.opclass_totals.to_vec(),
         mix_total,
         "§3.5's totals are the sum of the per-function mixtures"
+    );
+    // Distinct bodies get distinct hashes: a `norm_hash` that was a constant
+    // would satisfy every assertion above and make the fingerprint useless.
+    assert!(
+        distinct_hashes.len() > 1,
+        "{} functions share one norm_hash",
+        code.functions.len()
     );
     // The committed corpus is hand-assembled straight-line code (§11.1), so
     // the branching, looping and jump-table shapes are covered by the unit

@@ -33,7 +33,8 @@
 //! runs on two machines decode the same bytes identically (§10).
 
 use iced_x86::{
-    Decoder as IcedDecoder, DecoderOptions, FlowControl, Instruction, Mnemonic, Register,
+    ConstantOffsets, Decoder as IcedDecoder, DecoderOptions, FlowControl, Instruction, Mnemonic,
+    Register,
 };
 
 use crate::container::ContainerArch;
@@ -145,7 +146,7 @@ impl Flow {
 /// One decoded instruction, reduced to what §4.4 and §4.5 need.
 ///
 /// The full `iced-x86` instruction is still available to in-crate consumers
-/// through `Decoder::last` — PR 6's opcode classification and PR 8's
+/// through `Decoder::last` — §4.5's opcode classification and §5.2's
 /// normalization both need operand detail — but nothing outside this crate
 /// sees an `iced-x86` type (§2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,12 +267,28 @@ impl<'data> Decoder<'data> {
 
     /// The raw `iced-x86` instruction from the last [`Decoder::decode`].
     ///
-    /// In-crate only: PR 6 classifies opcodes from it and PR 8 normalizes
+    /// In-crate only: §4.5 classifies opcodes from it and §5.2 normalizes
     /// operands from it, and neither wants a second decode. `exeviz-render`
     /// cannot reach it — this crate resolves without `iced-x86` at all under
     /// `types-only` (§2.3).
     pub(crate) fn last(&self) -> &Instruction {
         &self.instruction
+    }
+
+    /// Where the last [`Decoder::decode`]'s displacement and immediate fields
+    /// sit **inside the encoding**, as byte offsets from the instruction's
+    /// first byte.
+    ///
+    /// In-crate only, and §5.2's relocation rule is the reason it exists: a
+    /// displacement whose encoded bytes a relocation patches carries a value
+    /// that moves with the image's base, so identity replaces it with `rel`
+    /// rather than hashing whatever this build's linker left there. The
+    /// instruction alone cannot answer where that field is — the answer
+    /// depends on the prefixes, the ModRM/SIB shape and the address size, all
+    /// of which only the decoder that produced it knows — so this is read from
+    /// the decoder, and only while the instruction is still its last.
+    pub(crate) fn constant_offsets(&self) -> ConstantOffsets {
+        self.inner.get_constant_offsets(&self.instruction)
     }
 
     fn summarize(&self, va: u64) -> Insn {
@@ -296,16 +313,18 @@ impl<'data> Decoder<'data> {
             // because [`Flow`] is meant to be the one flow vocabulary in the
             // crate and a consumer-side patch would make that false.
             //
-            // **NOTE (PR 8 freeze, §4.4.2 owner).** This is canonical-phase
-            // behavior: it changes which bytes descent claims, so it is
+            // **This is canonical-phase behavior and it is now frozen.** It
+            // changes which bytes descent claims, so it is
             // `NORMALIZATION_VERSION` territory (§2.5, §5.5). It landed in
-            // PR 6, *before* version 1 froze and while every `norm_hash` is
+            // PR 6, *before* version 1 froze and while every `norm_hash` was
             // still 32 zeros — the same trade §4.4.4 records for `.eh_frame`
             // seeding ("promoted before `NORMALIZATION_VERSION` 1 ever
             // freezes, so it costs no identity break"). Measured on the
             // dogfooding corpus: `_start` in a glibc binary claims 38 bytes /
             // 13 instructions instead of 48 / 14, and a `hlt`-terminated
-            // block loses one false CFG edge.
+            // block loses one false CFG edge. From PR 8 onward that licence is
+            // spent: changing this line moves fingerprints, and costs a
+            // `NORMALIZATION_VERSION` bump with every golden regenerated.
             FlowControl::Next if instruction.mnemonic() == Mnemonic::Hlt => Flow::Trap,
             FlowControl::Next => Flow::Sequential,
             FlowControl::Call => Flow::Call,

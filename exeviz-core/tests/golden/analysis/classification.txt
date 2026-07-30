@@ -10,7 +10,7 @@
 #
 # Regenerate: cargo test -p exeviz-core --test golden_classification -- --ignored regenerate
 #
-# analysis_version 4
+# analysis_version 5
 # features_format_version 1
 
 ## elf/elf32-i386-dyn.elf size=2808 runs=35
@@ -48,7 +48,7 @@
 ## elf/elf64-aarch64-dyn.elf size=4192 runs=25
    classes  header=2416 code_unclaimed=144 relocation=120 symbol_table=747 ascii_string=99 zero_run=79 data=587
    strings  count=38 bytes=443 sample=38 longest="deterministic corpus, docs/DESIGN.md 11.1"
-   warnings unsupported_isa_tier2
+   warnings unsupported_isa_tier2 fingerprint_byte_only
    section                       off=0        size=0        -
    section  .comment             off=1928     size=26       ascii_string=25 zero_run=1
    section  .symtab              off=1960     size=144      symbol_table=144
@@ -294,7 +294,7 @@
 ## elf/elf64be-ppc64-exec.elf size=4176 runs=25
    classes  header=2416 code_unclaimed=144 relocation=120 symbol_table=737 ascii_string=99 zero_run=88 data=572
    strings  count=38 bytes=433 sample=38 longest="deterministic corpus, docs/DESIGN.md 11.1"
-   warnings unsupported_isa_tier2
+   warnings unsupported_isa_tier2 fingerprint_byte_only
    section                       off=0        size=0        -
    section  .comment             off=1912     size=26       ascii_string=25 zero_run=1
    section  .symtab              off=1944     size=144      symbol_table=144
@@ -327,7 +327,7 @@
 ## malformed/elf32-absurd-shnum.elf size=168077 runs=6
    classes  header=168052 ascii_string=7 data=16 overlay=2
    strings  count=1 bytes=7 sample=1 longest=".filler"
-   warnings overlapping_sections no_symbols section_count_cap_reached
+   warnings overlapping_sections no_symbols section_count_cap_reached fingerprint_byte_only
    section                       off=52       size=16       data=16
    section  .filler              off=52       size=16       data=16
    section  .filler              off=52       size=16       data=16
@@ -4527,7 +4527,7 @@
 ## malformed/elf64-section-past-eof.elf size=4200 runs=33
    classes  header=2416 code=26 code_unclaimed=32 import_stub=22 relocation=120 symbol_table=748 ascii_string=99 zero_run=79 data=658
    strings  count=38 bytes=444 sample=38 longest="deterministic corpus, docs/DESIGN.md 11.1"
-   warnings truncated_file section_clamped section_clamped section_clamped overlapping_sections
+   warnings truncated_file section_clamped section_clamped section_clamped overlapping_sections fingerprint_byte_only
    section                       off=0        size=0        -
    section  .comment             off=1936     size=26       ascii_string=25 zero_run=1
    section  .symtab              off=1968     size=144      symbol_table=144
@@ -4593,11 +4593,12 @@
 ## malformed/elf64-truncated-shdr.elf size=2607 runs=105
    classes  header=823 code=44 code_unclaimed=471 ascii_string=444 zero_run=220 data=431 overlay=174
    strings  count=38 bytes=444 sample=38 longest="deterministic corpus, docs/DESIGN.md 11.1"
-   warnings truncated_file malformed_section_table no_symbols
+   warnings truncated_file malformed_section_table no_symbols fingerprint_byte_only
 
 ## malformed/elf64-zero-vsize.elf size=4200 runs=40
    classes  header=2416 code=26 code_unclaimed=32 import_stub=22 relocation=120 symbol_table=748 ascii_string=99 zero_run=79 data=553 overlay=105
    strings  count=38 bytes=444 sample=38 longest="deterministic corpus, docs/DESIGN.md 11.1"
+   warnings fingerprint_byte_only
    section                       off=0        size=0        -
    section  .comment             off=1936     size=26       ascii_string=25 zero_run=1
    section  .symtab              off=1968     size=144      symbol_table=144
@@ -4630,7 +4631,7 @@
 ## malformed/pe64-bad-datadirs.exe size=3584 runs=43
    classes  header=1024 code=17 code_unclaimed=31 relocation=512 symbol_table=512 ascii_string=164 utf16_string=58 zero_run=950 pad_run=16 data=300
    strings  count=20 bytes=311 sample=20 longest="exeviz wide-character fixture"
-   warnings malformed_imports malformed_imports malformed_imports malformed_relocs no_symbols
+   warnings malformed_imports malformed_imports malformed_imports malformed_relocs no_symbols fingerprint_byte_only
    section  .text                off=1024     size=512      code=17 code_unclaimed=31 zero_run=448 pad_run=16
    section  .rdata               off=1536     size=512      ascii_string=140 zero_run=72 data=300
    section  .data                off=2048     size=512      ascii_string=24 utf16_string=58 zero_run=430
@@ -4640,7 +4641,7 @@
 ## malformed/pe64-huge-sizes.exe size=3584 runs=43
    classes  header=1024 code=17 code_unclaimed=31 relocation=512 symbol_table=512 ascii_string=164 utf16_string=58 zero_run=950 pad_run=16 data=300
    strings  count=20 bytes=311 sample=20 longest="exeviz wide-character fixture"
-   warnings malformed_section_table
+   warnings malformed_section_table fingerprint_byte_only
    section  .rdata               off=1536     size=512      ascii_string=140 zero_run=72 data=300
    section  .data                off=2048     size=512      ascii_string=24 utf16_string=58 zero_run=430
    section  .reloc               off=2560     size=512      relocation=512
@@ -4660,7 +4661,7 @@
 ## malformed/pe64-section-past-eof.exe size=3584 runs=43
    classes  header=1024 code=17 code_unclaimed=31 relocation=512 symbol_table=512 ascii_string=164 utf16_string=58 zero_run=950 pad_run=16 overlay=300
    strings  count=20 bytes=311 sample=20 longest="exeviz wide-character fixture"
-   warnings truncated_file section_clamped section_clamped overlapping_sections malformed_imports malformed_imports malformed_imports no_symbols
+   warnings truncated_file section_clamped section_clamped overlapping_sections malformed_imports malformed_imports malformed_imports no_symbols fingerprint_byte_only
    section  .text                off=1024     size=512      code=17 code_unclaimed=31 zero_run=448 pad_run=16
    section  .rdata               off=3584     size=0        -
    section  .data                off=2048     size=1536     relocation=512 symbol_table=512 ascii_string=24 utf16_string=58 zero_run=430
@@ -4670,11 +4671,12 @@
 ## malformed/pe64-truncated.exe size=485 runs=1
    classes  header=485
    strings  count=3 bytes=53 sample=3 longest="!This program cannot be run in DOS mode."
-   warnings truncated_file malformed_section_table malformed_imports malformed_imports malformed_imports malformed_relocs no_symbols
+   warnings truncated_file malformed_section_table malformed_imports malformed_imports malformed_imports malformed_relocs no_symbols fingerprint_byte_only
 
 ## pe/pe32-i386.dll size=3584 runs=43
    classes  header=1024 code=7 code_unclaimed=36 import_stub=6 relocation=512 symbol_table=512 ascii_string=164 utf16_string=58 zero_run=1029 pad_run=15 data=221
    strings  count=20 bytes=311 sample=20 longest="exeviz wide-character fixture"
+   warnings fingerprint_byte_only
    section  .text                off=1024     size=512      code=7 code_unclaimed=36 import_stub=6 zero_run=448 pad_run=15
    section  .rdata               off=1536     size=512      ascii_string=140 zero_run=151 data=221
    section  .data                off=2048     size=512      ascii_string=24 utf16_string=58 zero_run=430
@@ -4684,7 +4686,7 @@
 ## pe/pe64-x86_64-packed.exe size=13824 runs=55
    classes  header=512 code=29 code_unclaimed=33 ascii_string=159 high_entropy=12106 zero_run=895 pad_run=32 data=58
    strings  count=23 bytes=198 sample=23 longest="This program cannot be run in DOS mode."
-   warnings no_symbols suspected_packer
+   warnings no_symbols suspected_packer fingerprint_byte_only
    section  UPX0                 off=0        size=0        -
    section  UPX1                 off=512      size=12800    code=29 code_unclaimed=33 ascii_string=121 high_entropy=12106 zero_run=479 pad_run=32
    section  UPX2                 off=13312    size=512      ascii_string=38 zero_run=416 data=58

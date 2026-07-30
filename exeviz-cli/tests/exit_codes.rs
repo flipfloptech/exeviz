@@ -5,9 +5,11 @@
 //! them out of exeviz's table is that we translate every outcome ourselves.
 //! Canned invocations here assert the exact code.
 //!
-//! Rows reachable with `features` alone: **0, 2, 3 and 5**. Row 5 is a JSON
-//! write failure, which §8.3 defines as "cannot write PNG/JSON" and is
-//! therefore reachable before any renderer exists. Row 4 is unreachable by any
+//! Rows reachable with `features` and `fingerprint`: **0, 2, 3 and 5**. Row 5
+//! is a JSON write failure, which §8.3 defines as "cannot write PNG/JSON" and
+//! is therefore reachable before any renderer exists (`fingerprint` has no
+//! `--out`, so it reaches row 5 only through a closed stdout, which no canned
+//! invocation can produce). Row 4 is unreachable by any
 //! canned invocation in a correct build — that is what the row *means* — and
 //! is pinned instead by a unit test on the mapping function
 //! (`exeviz-cli/src/error.rs`). The render-specific invocations join this file
@@ -52,12 +54,36 @@ fn row_0_success() {
     );
     assert!(String::from_utf8_lossy(&full.stdout).contains("\"prologue_scan_enabled\":true"));
 
+    // §8.1's `fingerprint`: the identity block, and nothing else, on stdout.
+    let output = assert_exit(&["fingerprint", elf_path], 0);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with("kind: semantic\nfingerprint: "),
+        "{stdout}"
+    );
+    assert_eq!(stdout.lines().count(), 4, "§8.2's four fields: {stdout}");
+    let json = assert_exit(&["fingerprint", elf_path, "--json"], 0);
+    let json = String::from_utf8_lossy(&json.stdout);
+    assert!(json.starts_with("{\"kind\":\"semantic\","), "{json}");
+    // It is a projection of the sidecar, so the two agree field for field.
+    let sidecar = String::from_utf8_lossy(&full.stdout);
+    let fingerprint = stdout
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix("fingerprint: "))
+        .expect("the second line is the fingerprint");
+    assert!(
+        sidecar.contains(&format!("\"fingerprint\":\"{fingerprint}\"")),
+        "`fingerprint` and `features` disagree"
+    );
+
     // `--help` and `--version` are successful invocations, whatever clap calls
     // them internally, and their text is the payload — so it goes to stdout.
     for args in [
         vec!["--help"],
         vec!["--version"],
         vec!["features", "--help"],
+        vec!["fingerprint", "--help"],
     ] {
         let output = assert_exit(&args, 0);
         assert!(!output.stdout.is_empty(), "{args:?} printed nothing");
@@ -77,11 +103,17 @@ fn row_2_usage() {
         vec!["features", path, "--nonesuch"],    // unknown flag
         vec!["features", path, path],            // a second positional
         vec!["features", path, "--out"],         // a flag missing its value
-        vec!["fingerprint", path],               // PR 8
-        vec!["render", path],                    // PR 10
-        vec!["diff", path, path],                // PR 16
-        vec!["plates"],                          // PR 10
-        vec!["features", path, "--raw-salvage"], // PR 17
+        vec!["fingerprint"],                     // no INPUT
+        vec!["fingerprint", path, path],         // a second positional
+        vec!["fingerprint", path, "--nonesuch"], // unknown flag
+        // §8.1 gives `fingerprint` no discovery flag, because identity cannot
+        // depend on one (§4.4.2, §5.6).
+        vec!["fingerprint", path, "--no-prologue-scan"],
+        vec!["fingerprint", path, "--raw-salvage"], // PR 17
+        vec!["render", path],                       // PR 10
+        vec!["diff", path, path],                   // PR 16
+        vec!["plates"],                             // PR 10
+        vec!["features", path, "--raw-salvage"],    // PR 17
     ] {
         let output = assert_exit(&args, 2);
         assert!(
@@ -104,12 +136,17 @@ fn row_3_input() {
         fixture("malformed/not-a-container.bin"),
     ] {
         let path = path.to_str().expect("utf-8 path").to_owned();
-        let output = assert_exit(&["features", &path], 3);
-        assert!(output.stdout.is_empty(), "{path}: wrote a partial sidecar");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).starts_with("exeviz: "),
-            "{path}: unprefixed error report"
-        );
+        for subcommand in ["features", "fingerprint"] {
+            let output = assert_exit(&[subcommand, &path], 3);
+            assert!(
+                output.stdout.is_empty(),
+                "{subcommand} {path}: wrote a partial payload"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stderr).starts_with("exeviz: "),
+                "{subcommand} {path}: unprefixed error report"
+            );
+        }
     }
 }
 

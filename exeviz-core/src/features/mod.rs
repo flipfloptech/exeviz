@@ -61,11 +61,11 @@ pub use code::{
 };
 pub use codec::CodecError;
 pub use container::{
-    Container, Export, Import, RelocDensity, Section, SectionKind, Segment, SegmentKind,
-    StringKind, StringRef, StringSample, PERM_R, PERM_W, PERM_X,
+    qualified_import_name, Container, Export, Import, RelocDensity, Section, SectionKind, Segment,
+    SegmentKind, StringKind, StringRef, StringSample, PERM_R, PERM_W, PERM_X,
 };
 pub use finalize::FinalizeError;
-pub use identity::{DiscoveryProvenance, FingerprintKind, Identity, SeedKind};
+pub use identity::{splitmix64, DiscoveryProvenance, FingerprintKind, Identity, SeedKind};
 pub use text::{
     escape_name_for_token, truncate_middle, TRUNCATION_DIGEST_HEX, TRUNCATION_MARKER,
     TRUNCATION_MIN_BUDGET, TRUNCATION_OVERHEAD,

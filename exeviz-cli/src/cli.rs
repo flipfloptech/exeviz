@@ -8,13 +8,16 @@
 //!
 //! # Subcommands that are not here yet
 //!
-//! §8.1 lists five subcommands and this crate wires one: `features`. The rest
-//! land with their producers (`render` and `plates` in PR 10, `fingerprint` in
-//! PR 8, `diff` in PR 16), and so does one of `features`'s own flags:
+//! §8.1 lists five subcommands and this crate wires two: `features` and
+//! `fingerprint`. The rest land with their producers (`render` and `plates` in
+//! PR 10, `diff` in PR 16), and so does one flag both of the wired ones list:
 //! `--raw-salvage` selects the salvage pipeline (PR 17). It is not accepted
 //! today, and that is deliberate — accepting a flag that changes nothing would
 //! be a quieter lie than rejecting one that is not implemented.
-//! `--no-prologue-scan` *is* wired, because discovery phase 2 now exists.
+//! `--no-prologue-scan` *is* wired on `features`, because discovery phase 2 now
+//! exists — and is deliberately **not** on `fingerprint`, which §8.1 does not
+//! give it: identity is flag-independent (§4.4.2, §5.6), so a flag that could
+//! only ever produce the same output would advertise the opposite.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -44,6 +47,8 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Analyze a binary and emit its canonical `Features` sidecar.
     Features(FeaturesArgs),
+    /// Print a binary's fingerprint, sketch and identity kind.
+    Fingerprint(FingerprintArgs),
 }
 
 /// `exeviz features <INPUT> [--out PATH] [--pretty]` (§8.1).
@@ -73,6 +78,22 @@ pub(crate) struct FeaturesArgs {
     /// (§5.6, §11.6).
     #[arg(long = "no-prologue-scan")]
     pub(crate) no_prologue_scan: bool,
+}
+
+/// `exeviz fingerprint <INPUT> [--json]` (§8.1, §8.2).
+///
+/// No `--no-prologue-scan`: §8.1 does not list it here, and §5.6's invariant is
+/// that no identity input depends on a flag — so the flag could only ever
+/// produce identical output, while its presence would suggest otherwise.
+#[derive(Debug, Args)]
+pub(crate) struct FingerprintArgs {
+    /// The ELF or PE binary to fingerprint.
+    #[arg(value_name = "INPUT")]
+    pub(crate) input: PathBuf,
+
+    /// Machine-readable JSON on one line, instead of the human table.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// What an invocation turned out to be.
@@ -149,7 +170,9 @@ mod tests {
         let Invocation::Run(cli) = parse(["exeviz", "features", "/bin/ls"]).expect("parses") else {
             panic!("expected a command");
         };
-        let Command::Features(args) = cli.command;
+        let Command::Features(args) = cli.command else {
+            panic!("expected `features`");
+        };
         assert_eq!(args.input, PathBuf::from("/bin/ls"));
         assert_eq!(args.out, None);
         assert!(!args.pretty);
@@ -169,7 +192,9 @@ mod tests {
         else {
             panic!("expected a command");
         };
-        let Command::Features(args) = cli.command;
+        let Command::Features(args) = cli.command else {
+            panic!("expected `features`");
+        };
         assert!(args.no_prologue_scan);
     }
 
@@ -180,9 +205,36 @@ mod tests {
         else {
             panic!("expected a command");
         };
-        let Command::Features(args) = cli.command;
+        let Command::Features(args) = cli.command else {
+            panic!("expected `features`");
+        };
         assert_eq!(args.out, Some(PathBuf::from("b.json")));
         assert!(args.pretty);
+    }
+
+    /// §8.1's `fingerprint <INPUT> [--json]`, and the flag it deliberately
+    /// does not take.
+    #[test]
+    fn a_fingerprint_invocation_parses() {
+        let Invocation::Run(cli) = parse(["exeviz", "fingerprint", "/bin/ls"]).expect("parses")
+        else {
+            panic!("expected a command");
+        };
+        let Command::Fingerprint(args) = cli.command else {
+            panic!("expected `fingerprint`");
+        };
+        assert_eq!(args.input, PathBuf::from("/bin/ls"));
+        assert!(!args.json);
+
+        let Invocation::Run(cli) =
+            parse(["exeviz", "fingerprint", "a.bin", "--json"]).expect("parses")
+        else {
+            panic!("expected a command");
+        };
+        let Command::Fingerprint(args) = cli.command else {
+            panic!("expected `fingerprint`");
+        };
+        assert!(args.json);
     }
 
     #[test]
@@ -204,13 +256,20 @@ mod tests {
     #[test]
     fn everything_clap_rejects_is_a_usage_error() {
         for args in [
-            vec!["exeviz"],                                   // no subcommand
-            vec!["exeviz", "features"],                       // no INPUT
-            vec!["exeviz", "features", "a", "--nope"],        // unknown flag
-            vec!["exeviz", "features", "a", "b"],             // too many positionals
-            vec!["exeviz", "render", "a"],                    // not wired yet (PR 10)
-            vec!["exeviz", "features", "a", "--raw-salvage"], // not wired yet (PR 17)
-            vec!["exeviz", "features", "a", "--out"],         // flag without its value
+            vec!["exeviz"],                                      // no subcommand
+            vec!["exeviz", "features"],                          // no INPUT
+            vec!["exeviz", "features", "a", "--nope"],           // unknown flag
+            vec!["exeviz", "features", "a", "b"],                // too many positionals
+            vec!["exeviz", "render", "a"],                       // not wired yet (PR 10)
+            vec!["exeviz", "features", "a", "--raw-salvage"],    // not wired yet (PR 17)
+            vec!["exeviz", "features", "a", "--out"],            // flag without its value
+            vec!["exeviz", "fingerprint"],                       // no INPUT
+            vec!["exeviz", "fingerprint", "a", "b"],             // too many positionals
+            vec!["exeviz", "fingerprint", "a", "--raw-salvage"], // not wired yet (PR 17)
+            // Identity is flag-independent (§4.4.2, §5.6), so §8.1 gives
+            // `fingerprint` no discovery flag and neither does this parser.
+            vec!["exeviz", "fingerprint", "a", "--no-prologue-scan"],
+            vec!["exeviz", "fingerprint", "a", "--pretty"],
         ] {
             let error = usage_error(&args);
             assert_eq!(error.exit_code(), 2, "{args:?}");

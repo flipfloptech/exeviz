@@ -7,9 +7,9 @@
 //! ([`cli::parse`], `try_parse_from`, never `Error::exit`), so a clap upgrade
 //! cannot reshuffle codes.
 //!
-//! One subcommand is wired: `features` (§8.1). `render` and `plates` land with
-//! the tapestry in PR 10, `fingerprint` with identity in PR 8, and `diff` in
-//! PR 16; `cli.rs` records which flags belong to which.
+//! Two subcommands are wired: `features` and `fingerprint` (§8.1). `render`
+//! and `plates` land with the tapestry in PR 10 and `diff` in PR 16; `cli.rs`
+//! records which flags belong to which.
 //!
 //! # The three channels
 //!
@@ -20,9 +20,11 @@
 //! * **the exit code** carries the §8.3 row, and is the only thing a script
 //!   has to read.
 
+mod analyze;
 mod cli;
 mod error;
 mod features;
+mod fingerprint;
 
 use cli::{Command, Invocation};
 use error::{CliError, EXIT_SUCCESS};
@@ -42,6 +44,7 @@ fn run() -> Result<(), CliError> {
         Invocation::Message(text) => print_message(&text),
         Invocation::Run(parsed) => match parsed.command {
             Command::Features(args) => features::run(&args),
+            Command::Fingerprint(args) => fingerprint::run(&args),
         },
     }
 }

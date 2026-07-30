@@ -82,6 +82,18 @@ pub mod discovery;
 #[cfg(feature = "analysis")]
 pub mod cfg;
 
+// Fingerprint and sketch (§5) — the §5.2 normalization tokenizer, §5.3's
+// per-function hash, §5.4's fingerprint over the canonical multiset, §5.5's
+// 8-lane MinHash and §5.6's ByteOnly fallback. The module documents itself.
+//
+// Compiled only under the `analysis` feature: it decodes through `iced-x86`.
+// The *types* it fills — `Identity`, `Function::norm_hash` — live in
+// `features` and are visible to `exeviz-render` under `types-only` (§2.3),
+// which is the whole point of the split: PR 9 seeds from a fingerprint it can
+// read and a producer it cannot reach.
+#[cfg(feature = "analysis")]
+pub mod identity;
+
 // The string scanner (§4.7) — ASCII and UTF-16LE runs, the exact totals, and
 // the deterministic ≤ 512-entry sample. The module documents itself.
 //

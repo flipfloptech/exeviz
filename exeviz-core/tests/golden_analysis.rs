@@ -6,16 +6,31 @@
 //! normalized exactly as §11.2 requires so that cutting a release does not
 //! churn a golden.
 //!
-//! # Why hashes rather than the sidecars themselves
+//! # Three layers, because one is not enough
 //!
-//! §11.3 already establishes hashes as the golden form for artifacts too large
-//! to commit, and a sidecar is one: the digram field alone is 349,528 bytes, so
-//! byte-for-byte goldens for this corpus would be ~8 MiB of JSON that PRs 5–8
-//! would each regenerate wholesale. The table below is ~2 KiB and catches the
-//! same class of change — any movement in any analysis output, for any
-//! fixture. Byte-for-byte feature goldens are still owed, and PR 7 is where
-//! they land: after the classifier, when `bytes.class_map` and
-//! `Section::class_tally` stop being the provisional values PR 4 emits.
+//! §11.2 asks for a byte comparison of the canonical sidecar per fixture.
+//! Taken literally for this corpus that is ~10 MiB of single-line JSON — each
+//! sidecar is ≥ 343 KiB, almost all of it the dense digram grid (§12.4) — and
+//! a diff of it says only "line 1 changed". So the guarantee is split into
+//! three, and each layer is complete in what it claims:
+//!
+//! 1. **This table** — one BLAKE3 per fixture over the normalized canonical
+//!    sidecar. *Detection* is complete: any byte of any fixture's output that
+//!    moves, moves a hash here.
+//! 2. **`golden_classification.rs`** — the class histogram, the per-section
+//!    `class_tally`, the string totals and the warning codes, in text.
+//!    *Explanation* is complete for what PR 7 produces: a diff says which
+//!    class gained which bytes in which section of which fixture.
+//! 3. **[`BYTE_GOLDENS`]** — three fixtures whose canonical sidecar is
+//!    committed verbatim, so the repository carries the literal bytes of real
+//!    pipeline output (the hand-built samples in `golden_features.rs` pin the
+//!    schema, not the pipeline). They span the three shapes that differ most:
+//!    an ELF with real code, a PE with imports and relocations, and the packed
+//!    PE, whose sidecar is the degenerate one.
+//!
+//! Layer 3 is PR 7 discharging the debt PR 4 recorded here; it is deliberately
+//! not all 25 fixtures, because layers 1 and 2 already cover every fixture and
+//! 10 MiB of unreadable JSON would buy nothing that layer 1 does not.
 //!
 //! # What this buys §11.9
 //!
@@ -50,6 +65,25 @@ use support::GOLDEN_TOOL_VERSION;
 
 const REGENERATE: &str = "regenerate with: cargo test -p exeviz-core --test golden_analysis \
                           -- --ignored regenerate";
+
+/// The fixtures whose canonical sidecar is committed byte for byte (§11.2).
+///
+/// Three, chosen to span the shapes: `codegen` is the only fixture with real
+/// control flow and every §14.2 lane, `pe64-x86_64.exe` carries imports,
+/// exports, relocations and a UTF-16 string, and the packed PE is the
+/// degenerate case — one function, an unreadable payload, and §4.9's warning.
+const BYTE_GOLDENS: [&str; 3] = [
+    "elf/elf64-x86_64-codegen.elf",
+    "pe/pe64-x86_64-packed.exe",
+    "pe/pe64-x86_64.exe",
+];
+
+/// Path of one byte-for-byte golden: the fixture path with `/` flattened.
+fn byte_golden_path(fixture: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/features/pipeline")
+        .join(format!("{}.json", fixture.replace('/', "_")))
+}
 
 /// What a fixture analyzed to.
 #[derive(Debug, PartialEq, Eq)]
@@ -112,20 +146,36 @@ fn outcomes() -> Vec<(String, Outcome)> {
         .collect()
 }
 
+/// Every row, not just the first: a change that moves one fixture and a change
+/// that moves twenty look identical when the harness stops at the first
+/// mismatch, and *which* fixtures moved is the whole diagnosis — it is what
+/// says whether a defect was caught by the corpus as a whole or by one fixture
+/// that happens to exercise it (the measurement PR 7's fixture work rests on).
 #[test]
 fn analysis_goldens_match() {
     let committed = read_golden();
+    let mut moved: Vec<String> = Vec::new();
     for (name, outcome) in outcomes() {
-        let expected = committed
-            .get(&name)
-            .unwrap_or_else(|| panic!("{name}: no golden row — the corpus grew; {REGENERATE}"));
-        let produced = outcome.columns();
-        assert_eq!(
-            produced, *expected,
-            "{name}: analysis output moved. If that was deliberate it is an \
-             ANALYSIS_VERSION event (§2.5, §11.9); {REGENERATE}"
-        );
+        let Some(expected) = committed.get(&name) else {
+            moved.push(format!("{name}: no golden row — the corpus grew"));
+            continue;
+        };
+        let (bytes, hash) = outcome.columns();
+        if (&bytes, &hash) != (&expected.0, &expected.1) {
+            moved.push(format!(
+                "{name}: {} {} → {bytes} {hash}",
+                expected.0, expected.1
+            ));
+        }
     }
+    assert!(
+        moved.is_empty(),
+        "{} of {} fixtures moved. If that was deliberate it is an ANALYSIS_VERSION \
+         event (§2.5, §11.9); {REGENERATE}\n  {}",
+        moved.len(),
+        committed.len(),
+        moved.join("\n  ")
+    );
 }
 
 /// The table and the corpus must be the same set: a fixture added without its
@@ -173,6 +223,42 @@ fn the_golden_table_records_the_current_versions() {
     }
 }
 
+/// §11.2's byte comparison, on real pipeline output rather than on a
+/// hand-built value: three fixtures' canonical sidecars, committed verbatim.
+#[test]
+fn byte_for_byte_goldens_match() {
+    for fixture in BYTE_GOLDENS {
+        let data = common::fixture(fixture);
+        let features =
+            analysis::analyze(&data, fixture).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        let produced = normalized_sidecar(&features);
+        let path = byte_golden_path(fixture);
+        let golden = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("reading {}: {error}\n{REGENERATE}", path.display()));
+        let golden = golden.trim_end_matches('\n');
+        assert_eq!(
+            produced.len(),
+            golden.len(),
+            "{fixture}: sidecar is {} bytes, golden is {} bytes; {REGENERATE}",
+            produced.len(),
+            golden.len()
+        );
+        assert!(
+            produced == golden,
+            "{fixture}: canonical sidecar differs from the committed golden; {REGENERATE}"
+        );
+        // A committed golden is a sidecar: it parses, verifies, and its
+        // `analysis_version` is the current one (§11.2, §11.9).
+        let parsed = Features::from_json_str(golden)
+            .unwrap_or_else(|error| panic!("{fixture}: golden does not parse: {error}"));
+        parsed
+            .verify()
+            .unwrap_or_else(|error| panic!("{fixture}: golden violates {error}"));
+        assert_eq!(parsed.analysis_version, ANALYSIS_VERSION, "{fixture}");
+        assert_eq!(parsed.format_version, FEATURES_FORMAT_VERSION, "{fixture}");
+    }
+}
+
 /// Rewrite the table. Ignored by default; run deliberately, and only alongside
 /// the version bump §11.9 requires.
 #[test]
@@ -203,6 +289,20 @@ fn regenerate() {
     }
     std::fs::write(&path, text).expect("writing the golden table");
     eprintln!("wrote {}", path.display());
+
+    for fixture in BYTE_GOLDENS {
+        let data = common::fixture(fixture);
+        let features =
+            analysis::analyze(&data, fixture).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        let path = byte_golden_path(fixture);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("creating the golden directory");
+        }
+        let mut text = normalized_sidecar(&features);
+        text.push('\n');
+        std::fs::write(&path, text).expect("writing a byte golden");
+        eprintln!("wrote {}", path.display());
+    }
 }
 
 fn golden_path() -> PathBuf {

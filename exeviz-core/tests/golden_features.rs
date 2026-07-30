@@ -11,15 +11,12 @@
 //! `tests/support`. They pin the *schema*: field order, enum spellings, packed
 //! encodings, and the output of `finalize()`.
 //!
-//! The *analysis* is pinned next door, in `golden_analysis.rs`: one BLAKE3 per
-//! fixture over the canonical sidecar the pipeline produces, with the same
-//! `tool_version` normalization. PR 4 took that form rather than committing
-//! the sidecars themselves — each is ≥ 343 KiB, almost all of it the dense
-//! digram grid — and §11.3 already blesses hashes as the golden form for
-//! artifacts of that size. The byte-for-byte fixture goldens this file will
-//! grow are owed at **PR 7**, when the classifier replaces the provisional
-//! class map and the zeroed `Section::class_tally` that PR 4 emits; until
-//! then a byte golden would pin two fields that are known to be temporary.
+//! The *analysis* is pinned next door, in `golden_analysis.rs`, in three
+//! layers: one BLAKE3 per fixture (detection), the readable classification
+//! report in `golden_classification.rs` (explanation), and — since PR 7, which
+//! is where PR 4's note said they were owed — three fixtures' canonical
+//! sidecars committed **byte for byte**, now that the classifier has replaced
+//! the provisional class map and the zeroed `Section::class_tally`.
 //!
 //! Both harnesses live under the same §11.9 CI rule, which lets a feature
 //! golden move only alongside an `ANALYSIS_VERSION` or

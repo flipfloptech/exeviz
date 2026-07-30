@@ -28,7 +28,8 @@ pub const FEATURES_FORMAT_VERSION: u32 = 1;
 /// | 1 | the byte tier and the container mapping (PR 4) |
 /// | 2 | the code tier: two-phase discovery, thunks and `CodeTexture` (PR 5) |
 /// | 3 | CFG metrics: blocks, edges, cyclomatic, loop depth, the §14.2 opcode-class table, and the call graph (PR 6); `hlt` reclassified as `Flow::Trap`, which also moves discovery's claimed bytes (see `NORMALIZATION_VERSION`) |
-pub const ANALYSIS_VERSION: u32 = 3;
+/// | 4 | §4.6's classifier replaces PR 4's provisional one-run class map, §3.3's `class_tally` stops being zeros, §4.7's string scan fills `container.strings`, and §4.9's heuristic can add a `SuspectedPacker` warning (PR 7) |
+pub const ANALYSIS_VERSION: u32 = 4;
 
 /// Bumped when the fingerprint token rules (§5.2) **or** canonical discovery
 /// behavior (§4.4.2) change — i.e. whenever an existing binary's fingerprint

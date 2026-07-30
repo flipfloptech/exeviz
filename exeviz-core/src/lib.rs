@@ -82,6 +82,22 @@ pub mod discovery;
 #[cfg(feature = "analysis")]
 pub mod cfg;
 
+// The string scanner (§4.7) — ASCII and UTF-16LE runs, the exact totals, and
+// the deterministic ≤ 512-entry sample. The module documents itself.
+//
+// Compiled only under the `analysis` feature: it is a producer, and the schema
+// value it fills (`StringSample`) lives in `features`, which `types-only` has.
+#[cfg(feature = "analysis")]
+pub mod strings;
+
+// Semantic classification (§4.6) — the precedence-ordered, gap-free class map,
+// the per-section `class_tally`, and §4.9's packer heuristic. The module
+// documents itself.
+//
+// Compiled only under the `analysis` feature.
+#[cfg(feature = "analysis")]
+pub mod classify;
+
 // Container parsing (§4.1) — ELF and PE sections, segments, imports, exports,
 // relocations and the entry point, with the clamp/warn policy that keeps
 // hostile inputs from becoming errors. The module documents itself; docs

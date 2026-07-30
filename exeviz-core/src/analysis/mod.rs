@@ -16,11 +16,20 @@
 //! | fused byte pass | §4.2–4.3 | [`crate::bytepass`] |
 //! | function discovery | §4.4 | [`crate::discovery`] |
 //! | CFG metrics | §4.5 | [`crate::cfg`] |
-//! | classification | §4.6 | later; see `provisional_class_map` below |
-//! | strings | §4.7 | later; `container.strings` is empty |
-//! | packer heuristic | §4.9 | later |
+//! | classification | §4.6 | [`crate::classify`] |
+//! | strings | §4.7 | [`crate::strings`] |
+//! | packer heuristic | §4.9 | [`crate::classify::packer_check`] |
 //! | fingerprint | §5 | later; `identity` carries the zero fingerprint |
 //! | `finalize()` | §3.9 | [`Features::finalize`] |
+//!
+//! # One deviation from §4's stage list, and why
+//!
+//! §4 orders the stages "… → CFG metrics → classification → strings → packer
+//! heuristic → …", but §4.6's precedence 5 *is* §4.7's output: the classifier
+//! cannot run before the scanner it consumes. The scan therefore runs first
+//! and classification second. Nothing observable changes — stage order is not
+//! a schema property, and both stages are pure functions of their inputs — but
+//! the list above is the order this module actually runs, not §4's.
 //!
 //! # The mapping is a rename, and the places where it is not
 //!
@@ -34,9 +43,6 @@
 //!   producer and `Features::verify` share one implementation of the rule.
 //! * `reloc_density` — §3.3 says "lowest loaded VA" and stops there;
 //!   `loaded_va_span` states the whole rule the buckets need.
-//! * `provisional_class_map` — §4.6's classifier is PR 7's, but §3.4's
-//!   gap-free invariant is checked *now*, so this pass emits the one map it
-//!   can honestly produce.
 //! * `placeholder_identity` — §5's producer is PR 8's, and `Features::verify`
 //!   requires 64 hex characters regardless. Its `discovery` provenance block
 //!   is not a placeholder: §4.4 produces it.
@@ -47,6 +53,7 @@ use std::path::Path;
 
 use crate::bytepass;
 use crate::cfg;
+use crate::classify;
 use crate::container::{
     self, ContainerArch, ContainerError, ContainerFormat, ContainerParse, ParseWarningCode,
     SectionRole, SegmentRole,
@@ -56,12 +63,12 @@ use crate::features::limits::{
     BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, MAX_RELOC_BUCKETS, NORM_HASH_HEX_LEN, TEXTURE_SPAN_BYTES,
 };
 use crate::features::{
-    Arch, BinaryFormat, ByteClass, ByteFeatures, ClassMap, ClassMapBuilder, CodeFeatures,
-    CodeTexture, Container, DiscoveryProvenance, EntropyCurve, Export, Features, FingerprintKind,
-    Function, Identity, Import, InputInfo, RelocDensity, Section, SectionKind, Segment,
-    SegmentKind, StringSample, Warning, WarningCode, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION,
-    NORMALIZATION_VERSION, TOOL_VERSION,
+    Arch, BinaryFormat, ByteFeatures, CodeFeatures, CodeTexture, Container, DiscoveryProvenance,
+    EntropyCurve, Export, Features, FingerprintKind, Function, Identity, Import, InputInfo,
+    RelocDensity, Section, SectionKind, Segment, SegmentKind, Warning, WarningCode,
+    ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION,
 };
+use crate::strings;
 
 /// Analyze one input and return its finalized [`Features`] (§4).
 ///
@@ -116,9 +123,32 @@ pub fn analyze_with(
     // re-walks its claimed bytes; empty-but-present when Tier 2 found
     // nothing, exactly like the stage before it.
     let metrics = cfg::run(&parse, data, &discovered);
-    Ok(assemble(
-        data, input_name, &parse, bytes, discovered, metrics,
-    ))
+    // Stage 5 — the string scan (§4.7). Before classification, because §4.6's
+    // precedence 5 is this stage's output (see the module docs).
+    let strings = strings::scan(data);
+    // Stage 6 — semantic classification (§4.6): the gap-free class map and
+    // §3.3's per-section tallies.
+    let classified = classify::run(
+        &parse,
+        data,
+        &bytes.entropy,
+        &bytes.runs,
+        &strings.spans,
+        &discovered,
+    );
+    // Stage 7 — the packer heuristic (§4.9). A warning, never a failure.
+    let packer = classify::packer_check(&parse, &bytes.entropy, data.len() as u64);
+    Ok(assemble(Assembly {
+        data,
+        input_name,
+        parse: &parse,
+        bytes,
+        discovered,
+        metrics,
+        strings,
+        classified,
+        packer,
+    }))
 }
 
 /// What the CLI's analysis flags select (§8.2).
@@ -134,28 +164,46 @@ pub struct Options {
     pub discovery: discovery::Options,
 }
 
-/// Build the schema value from the stage outputs and close it with §3.9's
-/// `finalize()`.
-fn assemble(
-    data: &[u8],
-    input_name: &str,
-    parse: &ContainerParse,
+/// Every stage's output, on the way to [`assemble`].
+///
+/// One struct rather than nine parameters: the pipeline grew a stage in each
+/// of PRs 4–7 and the signature grew with it.
+struct Assembly<'a> {
+    data: &'a [u8],
+    input_name: &'a str,
+    parse: &'a ContainerParse,
     bytes: bytepass::BytePass,
     discovered: discovery::Discovered,
     metrics: cfg::CfgMetrics,
-) -> Features {
+    strings: strings::Scan,
+    classified: classify::Classification,
+    packer: Option<Warning>,
+}
+
+/// Build the schema value from the stage outputs and close it with §3.9's
+/// `finalize()`.
+fn assemble(stages: Assembly<'_>) -> Features {
+    let Assembly {
+        data,
+        input_name,
+        parse,
+        bytes,
+        discovered,
+        metrics,
+        strings,
+        classified,
+        packer,
+    } = stages;
     let file_size = data.len() as u64;
     let entropy = bytes.entropy;
 
     let container = Container {
-        sections: sections(parse, file_size, &entropy),
+        sections: sections(parse, file_size, &entropy, &classified.tallies),
         segments: segments(parse),
         imports: imports(parse),
         exports: exports(parse),
         relocs: reloc_density(parse),
-        // §4.7's scanner is PR 7's; "no strings detected" is also the
-        // pre-scan state, and it is what an empty `StringSample` says.
-        strings: StringSample::empty(),
+        strings: strings.sample,
     };
 
     let mut features = Features {
@@ -177,10 +225,10 @@ fn assemble(
             entropy,
             digram: bytes.digram,
             trigram: bytes.trigram,
-            class_map: provisional_class_map(file_size),
+            class_map: classified.class_map,
         },
         code: code_features(&discovered, &metrics),
-        warnings: warnings(parse, &discovered, &metrics),
+        warnings: warnings(parse, &discovered, &metrics, &strings.warnings, packer),
         finalized: false,
     };
     features.finalize();
@@ -271,7 +319,15 @@ fn warning_code_of(code: ParseWarningCode) -> WarningCode {
 
 /// Sections (§3.3), in table order with provisional indices — `finalize()`
 /// sorts them and assigns the real ones (§3.9).
-fn sections(parse: &ContainerParse, file_size: u64, entropy: &EntropyCurve) -> Vec<Section> {
+///
+/// `tallies` is §4.6's output, one entry per section **in this same order**,
+/// so the two are zipped by position exactly as the CFG metrics are.
+fn sections(
+    parse: &ContainerParse,
+    file_size: u64,
+    entropy: &EntropyCurve,
+    tallies: &[[u64; BYTE_CLASS_COUNT]],
+) -> Vec<Section> {
     parse
         .sections
         .iter()
@@ -291,9 +347,13 @@ fn sections(parse: &ContainerParse, file_size: u64, entropy: &EntropyCurve) -> V
                 section.file.start,
                 section.file.end(),
             ),
-            // §4.6's tally is the classifier's, and it is computed from the
-            // class map: zeros until PR 7 produces both together.
-            class_tally: [0; BYTE_CLASS_COUNT],
+            // §4.6's tally, by position. The fallback is unreachable —
+            // `classify::run` produces one entry per parsed section — and
+            // zeros are what a section with no file bytes carries anyway.
+            class_tally: tallies
+                .get(position)
+                .copied()
+                .unwrap_or([0; BYTE_CLASS_COUNT]),
         })
         .collect()
 }
@@ -451,13 +511,16 @@ fn metrics_for(metrics: &cfg::CfgMetrics, position: usize) -> cfg::FunctionMetri
 /// `UnsupportedIsaTier2` is emitted here, for a non-x86 image, because it is a
 /// fact the container parse establishes and v1 will never decode those
 /// architectures (§1.2, §9.2) — the sidecar should say so rather than leave a
-/// reader to infer it from an empty `code` tier. Discovery and the CFG stage
-/// emit their own — budget, decode errors, range cap, edge cap — and neither
-/// says anything about the ISA, which the container already established.
+/// reader to infer it from an empty `code` tier. Discovery, the CFG stage, the
+/// string scan and §4.9's heuristic emit their own; none of them says anything
+/// about the ISA, which the container already established. §4.6 emits none:
+/// see [`classify::Classification`].
 fn warnings(
     parse: &ContainerParse,
     discovered: &discovery::Discovered,
     metrics: &cfg::CfgMetrics,
+    strings: &[Warning],
+    packer: Option<Warning>,
 ) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = parse
         .warnings
@@ -472,6 +535,8 @@ fn warnings(
     }
     warnings.extend(discovered.warnings.iter().cloned());
     warnings.extend(metrics.warnings.iter().cloned());
+    warnings.extend(strings.iter().cloned());
+    warnings.extend(packer);
     warnings
 }
 
@@ -571,28 +636,6 @@ fn widen_span(span: Option<(u64, u64)>, (start, end): (u64, u64)) -> Option<(u64
 // ---------------------------------------------------------------------------
 // Placeholders for stages that have not landed
 // ---------------------------------------------------------------------------
-
-/// The class map this pass can honestly produce: one `Data` run over the whole
-/// file (§3.4's gap-free invariant), split at `u32::MAX` for inputs above
-/// 4 GiB.
-///
-/// §4.6's classifier is PR 7's, and it is a **precedence** rule: a byte is
-/// `ZeroRun` only if it is not first `Header`, `Relocation`, `SymbolTable`,
-/// `ImportStub`, `Code` or a string — and four of those six producers do not
-/// exist yet. This pass does detect runs ([`bytepass::ByteRun`]) and does know
-/// which windows clear §3.6's high-entropy threshold, but emitting either as a
-/// class now would put bytes in classes the finished classifier will move them
-/// out of: a zero run inside the ELF header is `Header`, not `ZeroRun`. A map
-/// that is provisionally coarse is honest; one that is confidently wrong is
-/// not, and both are replaced wholesale by PR 7.
-///
-/// `Data` is the right coarse value: §3.6 defines it as "the default for
-/// mapped, unclassified bytes", which is exactly what these bytes are.
-fn provisional_class_map(file_size: u64) -> ClassMap {
-    let mut builder = ClassMapBuilder::new();
-    builder.push(ByteClass::Data, file_size);
-    builder.finish()
-}
 
 /// The identity block before PR 8 computes one (§3.2, §5).
 ///
@@ -785,26 +828,5 @@ mod tests {
         assert_eq!(density.base_va, 0);
         assert_eq!(density.total, 1);
         assert!(density.counts().expect("decodes").is_empty());
-    }
-
-    /// The provisional class map is gap-free for every size, including the
-    /// `u32::MAX` split §3.4 permits (which no real input reaches, and which
-    /// `finalize()` checks anyway).
-    #[test]
-    fn the_provisional_class_map_covers_the_file() {
-        for size in [0u64, 1, 4_096, u64::from(u32::MAX) + 7] {
-            let map = provisional_class_map(size);
-            assert_eq!(map.covered_len().expect("decodes"), size);
-            let runs = map.runs().expect("decodes");
-            assert!(runs.iter().all(|run| run.class == ByteClass::Data));
-            assert_eq!(
-                runs.len(),
-                if size == 0 {
-                    0
-                } else {
-                    size.div_ceil(u64::from(u32::MAX)) as usize
-                }
-            );
-        }
     }
 }

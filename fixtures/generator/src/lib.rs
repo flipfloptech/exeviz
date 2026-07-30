@@ -36,8 +36,10 @@
 //! committed: multi-megabyte resource-exhaustion shapes that the cap tests
 //! generate in memory and throw away (§9.6, §12.1).
 
+pub mod code;
 pub mod elf;
 pub mod malformed;
+pub mod packed;
 pub mod pe;
 pub mod stress;
 pub mod writer;
@@ -102,6 +104,37 @@ pub fn corpus() -> Vec<Fixture> {
             kind: ElfKind::PieUnstripped,
         }),
     );
+    // The code-bearing trio (§11.1): a `.text` that is real x86-64, plus the
+    // relinked and rebased variants §11.6's invariance properties need. PR 6's
+    // review measured the rest of the corpus at 0 CFG edges and 0 branches;
+    // these are what let a code-tier golden move at all.
+    add(
+        "elf/elf64-x86_64-codegen.elf",
+        elf::build(&ElfSpec {
+            class64: true,
+            endian: Endian::Little,
+            machine: elf::EM_X86_64,
+            kind: ElfKind::CodeRich,
+        }),
+    );
+    add(
+        "elf/elf64-x86_64-codegen-relinked.elf",
+        elf::build(&ElfSpec {
+            class64: true,
+            endian: Endian::Little,
+            machine: elf::EM_X86_64,
+            kind: ElfKind::CodeRichRelinked,
+        }),
+    );
+    add(
+        "elf/elf64-x86_64-codegen-rebased.elf",
+        elf::build(&ElfSpec {
+            class64: true,
+            endian: Endian::Little,
+            machine: elf::EM_X86_64,
+            kind: ElfKind::CodeRichRebased,
+        }),
+    );
     add(
         "elf/elf32-i386-dyn.elf",
         elf::build(&ElfSpec {
@@ -137,6 +170,9 @@ pub fn corpus() -> Vec<Fixture> {
             kind: PeKind::Exe,
         }),
     );
+    // §11.1's "self-built UPX-style packed sample", and the only fixture that
+    // trips all four of §4.9's signals.
+    add("pe/pe64-x86_64-packed.exe", packed::pe64_upx());
     add(
         "pe/pe32-i386.dll",
         pe::build(&PeSpec {

@@ -378,9 +378,19 @@ fn the_container_mapping_preserves_the_tables() {
         "every relocation of this fixture lands inside the loaded span"
     );
 
-    // §4.7's scanner is PR 7's.
-    assert_eq!(container.strings.total_count, 0);
-    assert!(container.strings.sample.is_empty());
+    // §4.7's scanner ran: this fixture's `.dynstr`, `.shstrtab` and `.comment`
+    // hold real names, so both totals are non-zero and the sample is under its
+    // cap and in canonical order (`finalize()` checks the order; this checks
+    // that there is something in it).
+    assert!(container.strings.total_count > 0);
+    assert!(container.strings.total_bytes >= container.strings.total_count * 6);
+    assert!(!container.strings.sample.is_empty());
+    assert!(container.strings.sample.len() <= 512);
+    assert!(container
+        .strings
+        .sample
+        .iter()
+        .any(|string| string.text.contains("libexeviz")));
 }
 
 /// §3.7's codes are §4.1's codes renamed, and the rename must survive a

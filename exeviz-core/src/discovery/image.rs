@@ -42,6 +42,14 @@ pub(crate) const EXEC_BYTES_BUDGET: u64 = 512 * 1024 * 1024;
 pub(crate) struct Region<'data> {
     /// Virtual address of `bytes[0]`.
     pub(crate) va: u64,
+    /// File offset of `bytes[0]` — §4.8's VA→offset rule, materialized.
+    ///
+    /// `bytes` is a window of the input, so this is derivable from the two
+    /// pointers; carrying it is what keeps the derivation out of the
+    /// classifier (§4.6), which needs the *inverse* map — a claimed VA range
+    /// becomes the file bytes that back it — and must not re-invent the
+    /// first-claim trim to get there.
+    pub(crate) file_off: u64,
     /// The bytes themselves — a borrowed window of the input file.
     pub(crate) bytes: &'data [u8],
     /// Does the section or segment backing this region carry `X`?
@@ -111,6 +119,7 @@ impl<'data> ImageView<'data> {
                 };
                 candidates.push(Region {
                     va: section.va,
+                    file_off: section.file.start,
                     bytes,
                     executable: section.perms & PERM_X != 0,
                     section: u32::try_from(index).ok(),
@@ -137,6 +146,7 @@ impl<'data> ImageView<'data> {
                 };
                 candidates.push(Region {
                     va: segment.va,
+                    file_off: segment.file.start,
                     bytes,
                     executable: segment.perms & PERM_X != 0,
                     section: None,
@@ -179,6 +189,9 @@ impl<'data> ImageView<'data> {
             covered_to = start.saturating_add(keep);
             regions.push(Region {
                 va: start,
+                // The head trim moves the file offset exactly as far as it
+                // moves the address: both name the same byte.
+                file_off: region.file_off.saturating_add(skip),
                 bytes,
                 ..region
             });
@@ -205,6 +218,40 @@ impl<'data> ImageView<'data> {
         self.regions
             .get(position)
             .filter(|region| region.contains(va))
+    }
+
+    /// The file intervals backing the address range `[start_va, end_va)`,
+    /// appended to `out` as `(file offset, length)` pairs in ascending address
+    /// order (§4.8's inverse rule).
+    ///
+    /// A range may cross a region boundary — a function whose bytes span two
+    /// sections, or a claimed range that runs into unmapped address space — so
+    /// this yields zero, one or several intervals, and addresses backed by no
+    /// file bytes yield nothing. That is the same answer §4.8 gives for BSS,
+    /// and it is why the classifier appends rather than returning one range:
+    /// `Code` is a set of file bytes, not an interval.
+    pub(crate) fn file_ranges_of(&self, start_va: u64, end_va: u64, out: &mut Vec<(u64, u64)>) {
+        if end_va <= start_va {
+            return;
+        }
+        // The region containing `start_va`, or the first one after it.
+        let mut index = match self.regions.binary_search_by_key(&start_va, |r| r.va) {
+            Ok(position) => position,
+            Err(0) => 0,
+            Err(position) => position - 1,
+        };
+        while let Some(region) = self.regions.get(index) {
+            index += 1;
+            if region.va >= end_va {
+                break;
+            }
+            let lo = start_va.max(region.va);
+            let hi = end_va.min(region.end_va());
+            if hi <= lo {
+                continue;
+            }
+            out.push((region.file_off.saturating_add(lo - region.va), hi - lo));
+        }
     }
 
     /// Is `va` a byte of an executable region?

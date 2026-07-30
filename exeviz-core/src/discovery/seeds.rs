@@ -53,6 +53,19 @@ const THUNK_CAP: usize = 65_536;
 pub(crate) struct ThunkHit {
     /// Address of the stub's first byte.
     pub(crate) va: u64,
+    /// Bytes the stub occupies: the absorbed `endbr64`/`bnd` prefixes plus the
+    /// indirect jump itself.
+    ///
+    /// §3.5's `Thunk` carries only the address, because that is what a caller
+    /// calls and what §7.2.7's ticks need. The *extent* is recorded here
+    /// because §4.6 precedence 3 classifies "thunk byte ranges", and this scan
+    /// is the only place that knows where a stub ends: it has already decoded
+    /// the jump. Deriving it again in the classifier would be a second decoder
+    /// with a second chance to disagree — and matching the stub to a function
+    /// entry instead does not work, because a stub nothing calls is a barrier
+    /// (`seeds.entries`) rather than a discovered function: 96 of `/usr/bin/ls`'s
+    /// 98 `-fno-plt` jump stubs are exactly that shape.
+    pub(crate) len: u64,
     /// Provisional import index — the position of the import in
     /// `ContainerParse::imports`, which is the provisional index the analysis
     /// stage assigns and `finalize()` rewrites (§3.9).
@@ -412,10 +425,10 @@ fn scan_thunks(parse: &ContainerParse, image: &ImageView<'_>, bitness: Bitness, 
 
             let stub_va = region.va.saturating_add(start as u64);
             let jump_va = region.va.saturating_add(jump_at as u64);
-            let Some(slot) = decoder
+            let Some((slot, stub_len)) = decoder
                 .decode(jump_va)
                 .filter(|insn| insn.flow == Flow::IndirectJump)
-                .and_then(|insn| insn.indirect_slot)
+                .and_then(|insn| insn.indirect_slot.map(|slot| (slot, insn.len)))
             else {
                 continue;
             };
@@ -438,6 +451,9 @@ fn scan_thunks(parse: &ContainerParse, image: &ImageView<'_>, bitness: Bitness, 
             };
             seeds.thunks.push(ThunkHit {
                 va: stub_va,
+                len: jump_va
+                    .saturating_sub(stub_va)
+                    .saturating_add(u64::from(stub_len)),
                 import,
                 kind,
             });

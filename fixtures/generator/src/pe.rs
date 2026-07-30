@@ -130,6 +130,17 @@ pub fn build(spec: &PeSpec) -> Vec<u8> {
     let data: Vec<u8> = {
         let mut v = b"exeviz synthetic fixture\0".to_vec();
         v.resize(0x40, 0);
+        // A UTF-16LE run, which is what a Windows binary's strings actually
+        // look like and what §3.6's `Utf16String` class exists for. No fixture
+        // had one, so class 7 was unreachable from the committed corpus.
+        for character in "exeviz wide-character fixture".chars() {
+            let mut units = [0u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                v.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        v.extend_from_slice(&[0, 0]);
+        v.resize(0xc0, 0);
         v
     };
 
@@ -213,6 +224,35 @@ pub fn build(spec: &PeSpec) -> Vec<u8> {
     }
     let image_size = rva;
     let file_size = off;
+
+    // The import thunk's displacement, now that both ends are placed. PE32 has
+    // no RIP-relative addressing, so its `jmp [disp32]` carries the absolute
+    // address — the other form §4.4.2's scan resolves.
+    if spec.machine == IMAGE_FILE_MACHINE_AMD64 || spec.machine == IMAGE_FILE_MACHINE_I386 {
+        let text_rva = secs
+            .iter()
+            .find(|s| s.name == ".text")
+            .expect("no .text section")
+            .rva;
+        let iat_rva = secs
+            .iter()
+            .find(|s| s.name == ".rdata")
+            .expect("no .rdata section")
+            .rva
+            + rdata_plan.iat_off;
+        let slot = u64::from(iat_rva) + spec.image_base();
+        let next = u64::from(text_rva + THUNK_OFFSET + 6) + spec.image_base();
+        let disp = if spec.plus {
+            (slot as i64 - next as i64) as u32
+        } else {
+            slot as u32
+        };
+        let text = secs
+            .iter_mut()
+            .find(|s| s.name == ".text")
+            .expect("no .text section");
+        text.data[THUNK_DISP_OFFSET..THUNK_DISP_OFFSET + 4].copy_from_slice(&disp.to_le_bytes());
+    }
 
     let find = |name: &str| {
         secs.iter()
@@ -360,6 +400,16 @@ pub fn build(spec: &PeSpec) -> Vec<u8> {
 }
 
 const ENTRY_OFFSET: u32 = 0x10;
+
+/// Offset in `.text` of the IAT jump stub, and of its displacement field.
+///
+/// A PE import thunk is ordinary `.text` — `jmp [rip + iat_slot]` — and
+/// §4.4.2's seed-4 scan finds it by that shape and then *verifies* the slot
+/// against the import table. No PE fixture had one, so `ThunkKind::Iat`,
+/// §3.6's `ImportStub` class and the `IatThunk` seed were all unreachable from
+/// the committed corpus.
+const THUNK_OFFSET: u32 = 0x30;
+const THUNK_DISP_OFFSET: usize = (THUNK_OFFSET + 2) as usize;
 /// Header (8) plus six `u16` entries: three real fixups, one
 /// `IMAGE_REL_BASED_ABSOLUTE` with a **non-zero** offset, and two zero words.
 /// The non-zero ABSOLUTE entry is deliberate: `object` filters the all-zero
@@ -384,6 +434,12 @@ fn code_blob(spec: &PeSpec) -> Vec<u8> {
         v.extend_from_slice(&[0x48, 0x83, 0xec, 0x28, 0xe8, 0xf3, 0xff, 0xff]);
         v.extend_from_slice(&[0xff, 0x31, 0xc9, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
         v.extend_from_slice(&[0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]);
+        v.extend_from_slice(&[0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]);
+        // 0x20: an import thunk — `jmp [rip + iat]`, displacement patched
+        // once layout knows where the IAT is.
+        debug_assert_eq!(v.len(), THUNK_OFFSET as usize);
+        v.extend_from_slice(&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
+        v.extend_from_slice(&[0xcc, 0xcc]);
         v.extend_from_slice(&[0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]);
     } else {
         for _ in 0..16 {

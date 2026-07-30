@@ -53,7 +53,9 @@
 //!   — plus [`crate::disasm`] to walk them with,
 //!   [`DiscoveredFunction::table_targets`] for the intra-function edges an
 //!   indirect jump does not name, and [`Discovered::thunks`] to resolve a call
-//!   through a stub to an import. It fills `basic_blocks`, `cfg_edges`,
+//!   through a stub to an import.
+//! * **[`crate::classify`] (§4.6)** gets the claimed ranges (precedence 4) and
+//!   [`Discovered::thunk_extents`] (precedence 3). It fills `basic_blocks`, `cfg_edges`,
 //!   `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`,
 //!   `len_hist`, `call_edges` and `opclass_totals`.
 //! * **PR 8 (fingerprint, §5)** gets the `fingerprint_member` flag and the
@@ -113,6 +115,15 @@ pub struct Discovered {
     pub functions: Vec<DiscoveredFunction>,
     /// Import thunks (§3.5), with provisional import indices.
     pub thunks: Vec<Thunk>,
+    /// `(address, length)` of every thunk's stub bytes, parallel to
+    /// [`Discovered::thunks`] — §4.6 precedence 3's input.
+    ///
+    /// §3.5's `Thunk` records the address alone, because that is what a caller
+    /// calls; the classifier needs the extent, and the stub scan is where it
+    /// is known (§4.4.2 seed 4 decodes the jump to resolve the slot). Kept
+    /// beside the schema list rather than inside it so the sidecar shape does
+    /// not move for an internal need.
+    pub thunk_extents: Vec<(u64, u64)>,
     /// One run per executable section, with provisional section indices.
     pub texture: Vec<TextureRun>,
     /// §3.2's provenance block, complete except for what PR 8 owns.
@@ -134,6 +145,7 @@ impl Discovered {
         Discovered {
             functions: Vec::new(),
             thunks: Vec::new(),
+            thunk_extents: Vec::new(),
             texture: Vec::new(),
             provenance: DiscoveryProvenance {
                 prologue_scan_enabled: options.prologue_scan,
@@ -247,7 +259,7 @@ pub fn run(parse: &ContainerParse, data: &[u8], options: Options) -> Discovered 
     }
 
     let seeds_used: Vec<SeedKind> = found.sources.iter().copied().collect();
-    let thunks = found
+    let thunks: Vec<Thunk> = found
         .thunks
         .iter()
         .map(|hit| Thunk {
@@ -256,6 +268,7 @@ pub fn run(parse: &ContainerParse, data: &[u8], options: Options) -> Discovered 
             kind: hit.kind,
         })
         .collect();
+    let thunk_extents = found.thunks.iter().map(|hit| (hit.va, hit.len)).collect();
 
     let mut functions = core::mem::take(&mut engine.functions);
     name_functions(&mut functions, &found.names);
@@ -263,6 +276,7 @@ pub fn run(parse: &ContainerParse, data: &[u8], options: Options) -> Discovered 
     Discovered {
         functions,
         thunks,
+        thunk_extents,
         texture: engine.texture.finish(),
         provenance: DiscoveryProvenance {
             canonical_function_count,

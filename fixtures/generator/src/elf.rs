@@ -11,6 +11,7 @@
 //! not a working program. Fixtures are parser food (§11.1), and the tool never
 //! runs its input (§1.5).
 
+use crate::code::{self, Routine};
 use crate::writer::{Endian, StrTab, Writer};
 
 // --- ELF constants (spec values; the generator deliberately shares no header
@@ -117,6 +118,47 @@ pub enum ElfKind {
     /// fixture crosses that threshold — the rest are `ET_EXEC` at `0x400000`,
     /// or have shadows of a few hundred bytes against code at `0x1000`.
     PieUnstripped,
+    /// A dynamically linked executable whose `.text` is **real, decodable
+    /// x86-64** ([`crate::code`]): conditional branches, two loop nests, a
+    /// four-entry jump table, `syscall`, `hlt` followed by padding, `int3` on
+    /// a live path, a tail call, an indirect call, and the SIMD/crypto/system
+    /// opcode lanes nothing else in the corpus reaches (§11.1).
+    ///
+    /// The rest of the corpus is parser food. PR 6's review measured it at 34
+    /// functions, 34 basic blocks, **0 edges and 0 branches**, and showed by
+    /// mutation that three of four injected §4.5 defects passed the goldens
+    /// green. This kind and its two variants are what make the code tier's
+    /// goldens able to move.
+    CodeRich,
+    /// [`ElfKind::CodeRich`] with the routines emitted in a different order —
+    /// the "relinked (shuffled object order)" fixture §11.1 asks for, and what
+    /// §11.6's link-order invariance property needs to be testable at all.
+    CodeRichRelinked,
+    /// [`ElfKind::CodeRich`] at a different image base — §11.1's "rebased"
+    /// fixture. Every instruction byte is identical to `CodeRich`'s (the
+    /// branches are relative and the jump table holds offsets), so a
+    /// fingerprint that moves between the two moved because of an address.
+    CodeRichRebased,
+}
+
+impl ElfKind {
+    /// Offset of the entry point inside `.text` — nonzero only where the
+    /// routine order moved `_start` off the front (§11.6's relinked variant).
+    fn entry_offset(self) -> u64 {
+        self.routines()
+            .map(|order| code::text_blob(order, None).offset_of("_start"))
+            .unwrap_or(0)
+    }
+
+    /// The order this kind emits [`crate::code`]'s routines in, or `None` for
+    /// the kinds whose `.text` is the old placeholder blob.
+    fn routines(self) -> Option<&'static [Routine]> {
+        match self {
+            ElfKind::CodeRich | ElfKind::CodeRichRebased => Some(&code::LINKED),
+            ElfKind::CodeRichRelinked => Some(&code::RELINKED),
+            _ => None,
+        }
+    }
 }
 
 /// Everything that varies between the ELF fixtures.
@@ -140,6 +182,9 @@ impl ElfSpec {
     fn base(&self) -> u64 {
         match self.kind {
             ElfKind::SharedObject | ElfKind::PieUnstripped => 0,
+            // The rebased variant differs from `CodeRich` in exactly one
+            // number, which is the point of it (§11.6).
+            ElfKind::CodeRichRebased => 0x1_4000_0000,
             _ if self.class64 => 0x40_0000,
             _ => 0x0804_8000,
         }
@@ -281,6 +326,34 @@ impl Layout {
 
 fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
     match spec.kind {
+        // The code-bearing kinds import the same two libraries as `DynExec`
+        // (so the PLT, the versioned imports and the thunk scan are all still
+        // exercised) and define no `.text` symbols dynamically: their function
+        // names live in `.symtab`, which is where a real static-linked-style
+        // executable puts them.
+        ElfKind::CodeRich | ElfKind::CodeRichRelinked | ElfKind::CodeRichRebased => vec![
+            DynSym {
+                name: "puts",
+                define: None,
+                size: 0,
+                stt: STT_FUNC,
+                version: 2,
+            },
+            DynSym {
+                name: "cos",
+                define: None,
+                size: 0,
+                stt: STT_FUNC,
+                version: 3,
+            },
+            DynSym {
+                name: "helper_init",
+                define: None,
+                size: 0,
+                stt: STT_FUNC,
+                version: 1,
+            },
+        ],
         ElfKind::DynExec | ElfKind::PieUnstripped => vec![
             DynSym {
                 name: "puts",
@@ -413,8 +486,54 @@ fn verneeds(spec: &ElfSpec) -> Vec<Verneed> {
 }
 
 /// Static symbols (`.symtab`) as (name, section, offset, size, binding, type).
+///
+/// The code-bearing kinds derive theirs from the assembler's own label table,
+/// so a routine that moves takes its symbol with it: a fixture whose symbols
+/// point at the wrong bytes would seed discovery with addresses that are not
+/// function starts, which is a worse lie than having no symbols at all.
 fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
+    if let Some(order) = spec.kind.routines() {
+        let blob = code::text_blob(order, None);
+        // ELF requires every local symbol before every global one (`sh_info`
+        // is the index of the first global), so the rows are grouped rather
+        // than emitted in address order — `readelf` warns about a table that
+        // interleaves them, and a warning in a fixture is a bug in the
+        // fixture.
+        let mut rows: Vec<SymRow> = vec![("fixture.S", None, 0, 0, 0, STT_FILE)];
+        let mut globals: Vec<SymRow> = Vec::new();
+        rows.extend(blob.routines.iter().filter_map(|(name, offset, len)| {
+            // `_start` and two entry points are global; the rest are local,
+            // which is the mix a real object file has.
+            let global = matches!(*name, "_start" | "dispatch" | "syscall_exit");
+            let row: SymRow = (
+                *name,
+                Some(".text"),
+                *offset,
+                *len,
+                if global { STB_GLOBAL } else { 0 },
+                STT_FUNC,
+            );
+            if global {
+                globals.push(row);
+                None
+            } else {
+                Some(row)
+            }
+        }));
+        rows.extend(globals);
+        rows.push((
+            "exeviz_jump_table",
+            Some(".rodata"),
+            0,
+            (code::TABLE_ENTRIES * 4) as u64,
+            STB_GLOBAL,
+            STT_OBJECT,
+        ));
+        return rows;
+    }
     match spec.kind {
+        // Handled above.
+        ElfKind::CodeRich | ElfKind::CodeRichRelinked | ElfKind::CodeRichRebased => Vec::new(),
         ElfKind::DynExec | ElfKind::PieUnstripped => vec![
             ("fixture.c", None, 0, 0, 0, STT_FILE),
             ("helper", Some(".text"), 0x38, 0x10, 0, STT_FUNC),
@@ -464,6 +583,9 @@ fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
 /// PLT-relocated imports, in `.rela.plt` order.
 fn plt_imports(spec: &ElfSpec) -> Vec<&'static str> {
     match spec.kind {
+        ElfKind::CodeRich | ElfKind::CodeRichRelinked | ElfKind::CodeRichRebased => {
+            vec!["puts", "cos"]
+        }
         ElfKind::DynExec | ElfKind::PieUnstripped => vec!["puts", "cos"],
         ElfKind::SharedObject => vec!["puts"],
         ElfKind::StaticStripped => Vec::new(),
@@ -479,8 +601,53 @@ fn interp(spec: &ElfSpec) -> &'static str {
     }
 }
 
+/// `.rodata`: the fixture's two strings, preceded — for the code-bearing kinds
+/// — by [`Routine::Dispatch`]'s four-entry jump table.
+///
+/// The table is **first** in the section so its address is `addr(".rodata")`,
+/// which is what `.text`'s `lea` computes and what the entries are relative to
+/// (§4.4.2). Like `.text` it is fixed-width in both passes.
+fn rodata_blob(spec: &ElfSpec, addrs: Option<CodeAddrs>) -> Vec<u8> {
+    let mut v = Vec::new();
+    if let Some(order) = spec.kind.routines() {
+        let blob = code::text_blob(order, None);
+        v.extend_from_slice(&code::table_bytes(
+            &blob,
+            addrs.map(|a| code::Addrs {
+                text_va: a.text_va,
+                table_va: a.table_va,
+            }),
+        ));
+    }
+    v.extend_from_slice(b"exeviz synthetic fixture\0");
+    v.extend_from_slice(b"deterministic corpus, docs/DESIGN.md 11.1\0");
+    v
+}
+
+/// Absolute addresses the code-bearing `.text` needs, once layout has fixed
+/// them (§11.1). `None` during the sizing pass — displacements are
+/// fixed-width, so the two passes agree on every length.
+#[derive(Debug, Clone, Copy)]
+struct CodeAddrs {
+    text_va: u64,
+    table_va: u64,
+}
+
 /// Instruction-ish bytes for a code section. Never executed (§1.5).
-fn code_blob(spec: &ElfSpec, section: &str) -> Vec<u8> {
+///
+/// For the code-bearing kinds `.text` is [`crate::code`]'s assembled routines
+/// — real, decodable x86-64 — and for every other kind it is the placeholder
+/// blob the corpus has always had.
+fn code_blob(spec: &ElfSpec, section: &str, addrs: Option<CodeAddrs>) -> Vec<u8> {
+    if section == ".text" {
+        if let Some(order) = spec.kind.routines() {
+            let addrs = addrs.map(|a| code::Addrs {
+                text_va: a.text_va,
+                table_va: a.table_va,
+            });
+            return code::text_blob(order, addrs).bytes;
+        }
+    }
     let x86 = spec.machine == EM_X86_64 || spec.machine == EM_386;
     let mut v = Vec::new();
     match section {
@@ -560,11 +727,7 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
         b
     };
     let note_size = 4 + 4 + 4 + 4 + 20; // namesz, descsz, type, "GNU\0", 20-byte id
-    let rodata: Vec<u8> = {
-        let mut v = b"exeviz synthetic fixture\0".to_vec();
-        v.extend_from_slice(b"deterministic corpus, docs/DESIGN.md 11.1\0");
-        v
-    };
+    let rodata = rodata_blob(spec, None);
     let eh_frame = eh_frame_blob(spec.endian, wide);
 
     let dyn_count = dynamic_entry_count(spec, &vneeds);
@@ -577,8 +740,8 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
         0
     };
     let plt_count = plt.len() as u64;
-    let text_len = code_blob(spec, ".text").len() as u64;
-    let init_len = code_blob(spec, ".init").len() as u64;
+    let text_len = code_blob(spec, ".text", None).len() as u64;
+    let init_len = code_blob(spec, ".init", None).len() as u64;
 
     let mut secs: Vec<Sec> = Vec::new();
     let mut push = |name, sh_type, flags, align, entsize, link, info, size| {
@@ -596,7 +759,14 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
         });
     };
     push("", 0, 0, 0, 0, "", 0, 0);
-    if matches!(spec.kind, ElfKind::DynExec | ElfKind::PieUnstripped) {
+    if matches!(
+        spec.kind,
+        ElfKind::DynExec
+            | ElfKind::PieUnstripped
+            | ElfKind::CodeRich
+            | ElfKind::CodeRichRelinked
+            | ElfKind::CodeRichRebased
+    ) {
         push(
             ".interp",
             SHT_PROGBITS,
@@ -932,6 +1102,13 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
     // the end of the writable image, so the memory image runs past the file.
     let shoff = off.div_ceil(spec.word_size()) * spec.word_size();
     let layout = Layout { secs };
+    // Now that layout is fixed, the code-bearing kinds can resolve their two
+    // absolute references: `.text`'s own address and the jump table's, which
+    // sits at the head of `.rodata`.
+    let code_addrs = CodeAddrs {
+        text_va: layout.addr(".text"),
+        table_va: layout.addr(".rodata"),
+    };
 
     // --- pass two: content ---------------------------------------------------
     let mut w = Writer::new(spec.endian);
@@ -954,10 +1131,10 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
             ".rela.dyn" | ".rel.dyn" => write_dyn_relocs(&mut w, spec, &layout, &syms),
             ".relr.dyn" => write_relr(&mut w, spec, &layout),
             ".rela.plt" | ".rel.plt" => write_plt_relocs(&mut w, spec, &layout, &syms, &plt),
-            ".init" | ".fini" => w.bytes(&code_blob(spec, ".init")),
-            ".plt" => write_plt(&mut w, spec, plt.len()),
-            ".text" => w.bytes(&code_blob(spec, ".text")),
-            ".rodata" => w.bytes(&rodata),
+            ".init" | ".fini" => w.bytes(&code_blob(spec, ".init", None)),
+            ".plt" => write_plt(&mut w, spec, &layout, plt.len()),
+            ".text" => w.bytes(&code_blob(spec, ".text", Some(code_addrs))),
+            ".rodata" => w.bytes(&rodata_blob(spec, Some(code_addrs))),
             ".eh_frame" => w.bytes(&eh_frame),
             ".tdata" => w.word(wide, 0x1234_5678),
             ".init_array" => w.word(wide, layout.addr(".init")),
@@ -1042,7 +1219,11 @@ fn debug_info_blob() -> Vec<u8> {
 fn program_header_count(spec: &ElfSpec) -> usize {
     match spec.kind {
         // PHDR, INTERP, LOAD×2, DYNAMIC, NOTE, TLS, GNU_EH_FRAME, GNU_RELRO, GNU_STACK
-        ElfKind::DynExec | ElfKind::PieUnstripped => 10,
+        ElfKind::DynExec
+        | ElfKind::PieUnstripped
+        | ElfKind::CodeRich
+        | ElfKind::CodeRichRelinked
+        | ElfKind::CodeRichRebased => 10,
         ElfKind::SharedObject => 9,
         // PHDR, LOAD×2, NOTE, GNU_EH_FRAME, GNU_STACK
         ElfKind::StaticStripped => 6,
@@ -1090,7 +1271,9 @@ fn write_ehdr(
     w.u16(spec.etype());
     w.u16(spec.machine);
     w.u32(1);
-    let entry = layout.addr(".text");
+    // `_start` is `.text + 0` for every kind but the relinked one, where the
+    // whole point is that it moved.
+    let entry = layout.addr(".text") + spec.kind.entry_offset();
     w.word(wide, entry);
     w.word(wide, spec.ehsize()); // e_phoff: program headers follow the header
     w.word(wide, shoff);
@@ -1391,26 +1574,63 @@ fn write_relr(w: &mut Writer, spec: &ElfSpec, layout: &Layout) {
     w.word(wide, 0b111); // odd: bitmap — data+1·word and data+2·word
 }
 
-fn write_plt(w: &mut Writer, spec: &ElfSpec, entries: usize) {
+/// The PLT: one 16-byte entry per relocated import, behind `PLT0`.
+///
+/// **The displacements are real**, and they did not used to be: every stub
+/// jumped through `[rip + 0]`, an address no import owns, so §4.4.2's thunk
+/// scan — which verifies a candidate stub against `ParsedImport::slot_va`
+/// before believing it — rejected all of them. The whole committed corpus
+/// produced **zero** `Thunk` records, and §3.6's `ImportStub` byte class was
+/// unreachable, which no test could see because nothing asserted the corpus
+/// covered the class. It does now (`golden_classification.rs`).
+fn write_plt(w: &mut Writer, spec: &ElfSpec, layout: &Layout, entries: usize) {
     let x86 = spec.machine == EM_X86_64 || spec.machine == EM_386;
-    for i in 0..=entries {
-        if x86 {
-            if i == 0 {
-                // push [rip+got+8]; jmp [rip+got+16]; nop padding
-                w.bytes(&[0xff, 0x35, 0x00, 0x00, 0x00, 0x00]);
-                w.bytes(&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
-                w.bytes(&[0x0f, 0x1f, 0x40, 0x00]);
-            } else {
-                // endbr64; bnd jmp [rip+slot]; nop padding
-                w.bytes(&[0xf3, 0x0f, 0x1e, 0xfa]);
-                w.bytes(&[0xf2, 0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
-                w.bytes(&[0x0f, 0x1f, 0x44, 0x00, 0x00]);
-            }
-        } else {
+    if !x86 {
+        for _ in 0..=entries {
             for _ in 0..4 {
                 w.u32(0xd503_201f);
             }
         }
+        return;
+    }
+    let plt = layout.addr(".plt");
+    let gotplt = layout.addr(".got.plt");
+    let word = spec.word_size();
+    for index in 0..=entries {
+        let entry_va = plt + index as u64 * 16;
+        // PLT0 pushes the link-map word and jumps through the resolver slot;
+        // entry `i` jumps through `.got.plt[3 + i - 1]`, which is the slot
+        // `.rela.plt` binds to import `i - 1`.
+        let slot = if index == 0 {
+            gotplt + 2 * word
+        } else {
+            gotplt + (3 + index as u64 - 1) * word
+        };
+        if index == 0 {
+            // push [rip + gotplt+word]; jmp [rip + gotplt+2*word]; nop
+            w.bytes(&[0xff, 0x35]);
+            w.u32(rip_disp(spec, gotplt + word, entry_va + 6));
+            w.bytes(&[0xff, 0x25]);
+            w.u32(rip_disp(spec, slot, entry_va + 12));
+            w.bytes(&[0x0f, 0x1f, 0x40, 0x00]);
+        } else {
+            // endbr64; bnd jmp [rip + slot]; nop padding
+            w.bytes(&[0xf3, 0x0f, 0x1e, 0xfa]);
+            w.bytes(&[0xf2, 0xff, 0x25]);
+            w.u32(rip_disp(spec, slot, entry_va + 11));
+            w.bytes(&[0x0f, 0x1f, 0x44, 0x00, 0x00]);
+        }
+    }
+}
+
+/// The 32-bit displacement field of an indirect jump: RIP-relative in 64-bit
+/// code, an absolute address in 32-bit code — the two forms §4.4.2's stub scan
+/// resolves.
+fn rip_disp(spec: &ElfSpec, slot: u64, next_insn_va: u64) -> u32 {
+    if spec.class64 {
+        (slot as i64 - next_insn_va as i64) as u32
+    } else {
+        slot as u32
     }
 }
 

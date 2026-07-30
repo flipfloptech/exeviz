@@ -109,6 +109,16 @@ pub enum FinalizeError {
         /// The cap.
         cap: usize,
     },
+    /// A section's `class_tally` does not partition its file range: the 13
+    /// lanes must sum to `Section::file_size` (§3.3, §4.6).
+    SectionClassTally {
+        /// Which section.
+        section: u32,
+        /// What the lanes sum to.
+        found: u64,
+        /// What the section's file range is.
+        expected: u64,
+    },
     /// The class map is not gap-free: Σ run lengths ≠ `file_size` (§3.4).
     ClassMapCoverage {
         /// Bytes the runs cover.
@@ -321,6 +331,15 @@ impl core::fmt::Display for FinalizeError {
             FinalizeError::CapExceeded { collection, len, cap } => {
                 write!(f, "{collection}: {len} elements exceeds the cap of {cap}")
             }
+            FinalizeError::SectionClassTally {
+                section,
+                found,
+                expected,
+            } => write!(
+                f,
+                "container.sections[{section}].class_tally sums to {found}, but the section's \
+                 file range is {expected} bytes (§3.3)"
+            ),
             FinalizeError::ClassMapCoverage { covered, file_size } => write!(
                 f,
                 "bytes.class_map: runs cover {covered} bytes, file_size is {file_size} (§3.4)"
@@ -1063,6 +1082,24 @@ impl Features {
                     section: section.index,
                     found: section.entropy_q,
                     expected,
+                });
+            }
+            // §3.3's `class_tally` is "bytes per ByteClass within this
+            // section's file range", so the thirteen lanes partition that
+            // range and sum to exactly its length. Checked for the same reason
+            // `entropy_q` is: a producer that gets it wrong draws a wrong
+            // ring-1 histogram rather than failing, and §4.6 computes the
+            // tally in the same sweep as the class map — one sweep, one
+            // invariant, checked here rather than trusted.
+            let tally: u64 = section
+                .class_tally
+                .iter()
+                .fold(0u64, |sum, lane| sum.saturating_add(*lane));
+            if tally != section.file_size {
+                return Err(FinalizeError::SectionClassTally {
+                    section: section.index,
+                    found: tally,
+                    expected: section.file_size,
                 });
             }
         }

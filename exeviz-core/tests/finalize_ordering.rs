@@ -1573,6 +1573,43 @@ fn section_entropy_must_be_the_window_mean() {
     ));
 }
 
+/// §3.3's `class_tally` counts bytes *within the section's file range*, so its
+/// thirteen lanes partition that range: they sum to `file_size`, exactly. The
+/// classifier (§4.6) computes the tally in the same sweep as the class map, so
+/// this check is what keeps the two from drifting — a producer that
+/// double-counts a byte, or drops the last one, fails here rather than drawing
+/// a wrong ring-1 histogram.
+#[test]
+fn section_class_tallies_must_partition_the_section() {
+    let features = rich_features();
+    for section in &features.container.sections {
+        let sum: u64 = section.class_tally.iter().sum();
+        assert_eq!(sum, section.file_size, "{}", section.name);
+    }
+
+    // One byte moved out of the range …
+    let mut draft = rich_draft();
+    let section = &mut draft.container.sections[0];
+    let lane = section
+        .class_tally
+        .iter()
+        .position(|count| *count > 0)
+        .expect("the sample tallies something");
+    section.class_tally[lane] -= 1;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SectionClassTally { .. })
+    ));
+
+    // … and one too many, counted in a different lane.
+    let mut draft = rich_draft();
+    draft.container.sections[0].class_tally[ByteClass::Code.index()] += 1;
+    assert!(matches!(
+        draft.try_finalize(),
+        Err(FinalizeError::SectionClassTally { .. })
+    ));
+}
+
 /// §4.1 clamps section file ranges to the file; a range past EOF is a producer
 /// that skipped the clamp, and it is what makes the §4.8 translation helpers
 /// safe on a verified value.

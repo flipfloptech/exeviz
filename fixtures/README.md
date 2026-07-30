@@ -19,7 +19,24 @@ fresh generation, or if a file exists here that the generator does not
 produce — so a forgotten regeneration cannot reach review.
 
 Nothing here is executable. The code sections hold plausible instruction
-bytes, not working programs; exeviz never runs its input (§1.5).
+bytes, not working programs; exeviz never runs its input (§1.5). The
+`codegen` fixtures are the exception to "plausible": their `.text` is real,
+`objdump`-verified x86-64, assembled by [`generator/src/code.rs`](generator/src/code.rs)
+— still never run, but genuinely decodable.
+
+## Why the code-bearing fixtures exist
+
+PR 6's review measured the whole committed corpus and found the code tier
+could not move: **34 functions, 34 basic blocks, 0 CFG edges, 0 conditional
+branches, maximum loop depth 0, maximum cyclomatic complexity 1**, with 9 of
+the 16 §14.2 opcode lanes structurally zero — no conditional branch, no `jmp`,
+no `syscall`, no `hlt` anywhere. Four §4.5 defects injected into the analyzer
+on purpose passed the goldens **three times out of four**. The three `codegen`
+fixtures are the fix: between them they carry conditional branches, a counted
+loop, two nested loops, a four-entry jump table in the shape §4.4.2 matches,
+`syscall`, `hlt` followed by 16 bytes of padding, `int3` on a live path, a
+tail call, an indirect call, and at least one instruction in **all sixteen**
+opcode lanes.
 
 ## Well-formed
 
@@ -28,11 +45,15 @@ bytes, not working programs; exeviz never runs its input (§1.5).
 | `elf/elf64-x86_64-dyn.elf` | ELF64 LSB executable: interpreter, 10 program headers (incl. `PT_TLS`, `PT_GNU_RELRO`, `PT_GNU_STACK`), versioned imports from two libraries, exports, `.rela.dyn` + `.rela.plt`, `.symtab` and `.dynsym` |
 | `elf/elf64-x86_64-so.elf` | ELF64 shared object: `DT_SONAME`, three exports, and a `SHT_RELR` section (the packed relative relocations modern glibc systems ship) |
 | `elf/elf64-x86_64-static-stripped.elf` | ELF64 static executable with no dynamic tables and no symbol tables — the `NoSymbols` path |
+| `elf/elf64-x86_64-codegen.elf` | ELF64 dynamic executable whose `.text` is seven real x86-64 routines: branches, loops, a 4-entry jump table, `syscall`, `hlt` + padding, `int3`, a tail call, an indirect call, all 16 opcode lanes |
+| `elf/elf64-x86_64-codegen-relinked.elf` | the same seven routines in a different order — §11.1's "relinked (shuffled object order)" variant, and what §11.6's link-order invariance property needs |
+| `elf/elf64-x86_64-codegen-rebased.elf` | the same image at image base `0x140000000` — §11.1's "rebased" variant; every instruction byte is identical, only addresses move |
 | `elf/elf32-i386-dyn.elf` | ELF32 LSB executable using `SHT_REL` (no addends), the 32-bit symbol and relocation layouts |
 | `elf/elf64-aarch64-dyn.elf` | ELF64 AArch64 — Tier 2 is unsupported for this ISA (§9.2), container parsing is not |
 | `elf/elf64be-ppc64-exec.elf` | ELF64 **MSB** PowerPC64: the big-endian reader path |
 | `pe/pe64-x86_64.exe` | PE32+ console executable: imports by name and by ordinal from two DLLs **plus a delay-load directory**, three exports (one a forwarder), `.reloc` with `DIR64` fixups and a non-zero-offset `ABSOLUTE` entry, a debug section |
 | `pe/pe32-i386.dll` | PE32 DLL: the 32-bit optional header, 4-byte IAT slots, `HIGHLOW` fixups, and `AddressOfEntryPoint = 0` (a DLL with no `DllMain`) |
+| `pe/pe64-x86_64-packed.exe` | §11.1's self-built UPX-style packed sample: `UPX0` (RWX, no file bytes, virtual size larger than the file), `UPX1` (RWX, 12 KiB of high-entropy payload behind a decodable stub), `UPX2` (a two-symbol import table). Trips all four §4.9 signals; nothing else in the corpus, and none of 400 system binaries swept, trips two |
 
 ## Malformed (the §4.1 degrade paths)
 

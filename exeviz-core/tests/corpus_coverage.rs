@@ -1,0 +1,296 @@
+//! What the committed corpus must be able to reach (design §11.1).
+//!
+//! # Why this file exists
+//!
+//! PR 6's review measured the whole corpus and found the code tier could not
+//! move: **34 functions, 34 basic blocks, 0 CFG edges, 0 conditional branches,
+//! maximum loop depth 0, maximum cyclomatic complexity 1**, and 9 of the 16
+//! §14.2 opcode lanes structurally zero. He then proved the consequence by
+//! mutation — of four §4.5 defects injected on purpose (deleted jump-table
+//! edges and leaders, `loop_depth_max` forced to zero, a dropped conditional
+//! fall-through, a cyclomatic off-by-one), **three passed every golden**. Two
+//! real bugs PR 6 fixed (`syscall` misclassified, `hlt` deleting a canonical
+//! function) could not have moved a golden either, because no fixture contains
+//! a `syscall` or a `hlt`.
+//!
+//! Goldens catch changes to what the corpus *exercises*. This file asserts
+//! what the corpus exercises, so that the coverage cannot quietly regress: a
+//! future PR that simplifies a fixture, or a discovery change that stops
+//! following jump tables, fails **here**, with a sentence saying which
+//! property was lost — rather than by leaving a golden green.
+//!
+//! Every threshold below is a floor, deliberately well under what the corpus
+//! actually produces today, so that ordinary movement does not trip it.
+
+#![cfg(feature = "analysis")]
+
+mod common;
+
+use exeviz_core::analysis;
+use exeviz_core::features::{ByteClass, Features, OpClass, SeedKind, ThunkKind};
+
+fn corpus() -> Vec<(String, Features)> {
+    common::all_fixtures()
+        .into_iter()
+        .filter_map(|(name, data)| {
+            let features = analysis::analyze(&data, &name).ok()?;
+            Some((name, features))
+        })
+        .collect()
+}
+
+/// §4.5.1 — the corpus contains real control flow: branches, edges and blocks.
+#[test]
+fn the_corpus_contains_conditional_branches_and_cfg_edges() {
+    let corpus = corpus();
+    let branches: u32 = corpus
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .map(|function| function.branch_count)
+        .sum();
+    let edges: u32 = corpus
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .map(|function| function.cfg_edges)
+        .sum();
+    let multi_block = corpus
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .filter(|function| function.basic_blocks > 1)
+        .count();
+    assert!(branches >= 10, "the corpus has {branches} branches");
+    assert!(edges >= 20, "the corpus has {edges} CFG edges");
+    assert!(
+        multi_block >= 10,
+        "only {multi_block} functions have more than one block"
+    );
+}
+
+/// §4.5.2 — natural loops, and a nest at least two deep. A `loop_depth_max`
+/// forced to zero must break something.
+#[test]
+fn the_corpus_contains_nested_loops() {
+    let depths: Vec<u16> = corpus()
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .map(|function| function.loop_depth_max)
+        .collect();
+    assert!(
+        depths.iter().any(|depth| *depth >= 1),
+        "no fixture contains a loop"
+    );
+    assert!(
+        depths.iter().any(|depth| *depth >= 2),
+        "no fixture contains a loop *nest*: {depths:?}"
+    );
+}
+
+/// §4.5.1 — a function with a cyclomatic complexity above 1, so an off-by-one
+/// in the closed form is visible.
+#[test]
+fn the_corpus_contains_a_function_of_complexity_above_one() {
+    let max = corpus()
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .map(|function| function.cyclomatic)
+        .max()
+        .unwrap_or(0);
+    assert!(max >= 3, "the corpus tops out at cyclomatic {max}");
+}
+
+/// §4.4.2's jump-table matcher: a function whose block count can only come
+/// from a resolved table. The `dispatch` routine has one four-entry table and
+/// nothing else that branches, so deleting the table's leaders or its edges
+/// moves this fixture's numbers.
+#[test]
+fn the_corpus_contains_a_resolved_jump_table() {
+    let corpus = corpus();
+    let dispatch = corpus
+        .iter()
+        .flat_map(|(name, features)| features.code.functions.iter().map(move |f| (name, f)))
+        .find(|(_, function)| function.name.as_deref() == Some("dispatch"))
+        .map(|(_, function)| function)
+        .expect("no `dispatch` function: the code-bearing fixture is gone");
+    // entry, four cases, the default, and the block after the guard.
+    assert!(
+        dispatch.basic_blocks >= 6,
+        "dispatch has {} blocks: the four table targets are not leaders",
+        dispatch.basic_blocks
+    );
+    assert!(
+        dispatch.cfg_edges >= 5,
+        "dispatch has {} edges: the table's edges are missing",
+        dispatch.cfg_edges
+    );
+}
+
+/// §14.2 — every one of the sixteen opcode lanes is reached by some fixture.
+/// Nine were structurally zero before PR 7.
+#[test]
+fn the_corpus_reaches_every_opclass_lane() {
+    let mut totals = [0u64; 16];
+    for (_, features) in corpus() {
+        for (lane, count) in features.code.opclass_totals.iter().enumerate() {
+            totals[lane] += count;
+        }
+    }
+    let empty: Vec<&str> = OpClass::ALL
+        .iter()
+        .filter(|class| totals[class.index()] == 0)
+        .map(|class| class.name())
+        .collect();
+    assert!(
+        empty.is_empty(),
+        "opcode lanes no fixture reaches: {empty:?}"
+    );
+}
+
+/// The two instructions PR 6 fixed bugs around, and which no fixture
+/// contained: `syscall` (misclassified as `Other`) and `hlt` (treated as
+/// falling through, which deleted a canonical function).
+#[test]
+fn the_corpus_contains_a_syscall_and_a_hlt() {
+    let corpus = corpus();
+    let system: u64 = corpus
+        .iter()
+        .map(|(_, features)| features.code.opclass_totals[OpClass::System.index()])
+        .sum();
+    assert!(system >= 2, "the corpus has {system} System-class opcodes");
+
+    // `hlt` ends a block without a successor, so the routine that ends in one
+    // claims exactly its own instructions and none of the padding after it.
+    let syscall_exit = corpus
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .find(|function| function.name.as_deref() == Some("syscall_exit"))
+        .expect("no `syscall_exit` function: the code-bearing fixture is gone");
+    assert_eq!(
+        syscall_exit.instr_count, 5,
+        "syscall_exit should claim endbr64/mov/xor/syscall/hlt and stop"
+    );
+    assert_eq!(
+        syscall_exit.claimed_len, 14,
+        "descent claimed the padding after the `hlt`"
+    );
+}
+
+/// §4.4.2 seed 4 and §3.5's `Thunk`: both formats' stub shapes are present.
+/// The corpus produced **zero** thunks before PR 7 — every PLT stub jumped
+/// through `[rip + 0]`, which no import owns.
+#[test]
+fn the_corpus_contains_both_thunk_shapes() {
+    let corpus = corpus();
+    let kinds: Vec<ThunkKind> = corpus
+        .iter()
+        .flat_map(|(_, features)| &features.code.thunks)
+        .map(|thunk| thunk.kind)
+        .collect();
+    assert!(
+        kinds.contains(&ThunkKind::Plt),
+        "no ELF PLT stub: {kinds:?}"
+    );
+    assert!(kinds.contains(&ThunkKind::Iat), "no PE IAT stub: {kinds:?}");
+    let seeds: Vec<SeedKind> = corpus
+        .iter()
+        .flat_map(|(_, features)| features.identity.discovery.seeds_used.clone())
+        .collect();
+    assert!(seeds.contains(&SeedKind::PltThunk));
+    assert!(seeds.contains(&SeedKind::IatThunk));
+}
+
+/// §3.6 — every byte class is produced by some fixture. `ImportStub` and
+/// `Utf16String` were unreachable before PR 7.
+#[test]
+fn the_corpus_reaches_every_byte_class() {
+    let mut totals = [0u64; 13];
+    for (name, features) in corpus() {
+        for run in features
+            .bytes
+            .class_map
+            .runs()
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            totals[run.class.index()] += u64::from(run.len);
+        }
+    }
+    let empty: Vec<&str> = ByteClass::ALL
+        .iter()
+        .filter(|class| totals[class.index()] == 0)
+        .map(|class| class.name())
+        .collect();
+    assert!(
+        empty.is_empty(),
+        "byte classes no fixture reaches: {empty:?}"
+    );
+}
+
+/// §11.6's two invariance fixtures exist and differ in the way they are
+/// supposed to: the relinked one holds the same routines at different
+/// addresses, the rebased one holds identical code at a different base.
+///
+/// PR 8 turns these into fingerprint-equality assertions; until then, the
+/// property they need is that the fixtures are *shaped* right.
+#[test]
+fn the_relinked_and_rebased_variants_are_what_they_claim() {
+    let base = analysis::analyze(
+        &common::fixture("elf/elf64-x86_64-codegen.elf"),
+        "codegen.elf",
+    )
+    .expect("parses");
+    let relinked = analysis::analyze(
+        &common::fixture("elf/elf64-x86_64-codegen-relinked.elf"),
+        "relinked.elf",
+    )
+    .expect("parses");
+    let rebased = analysis::analyze(
+        &common::fixture("elf/elf64-x86_64-codegen-rebased.elf"),
+        "rebased.elf",
+    )
+    .expect("parses");
+
+    let names = |features: &Features| -> Vec<String> {
+        let mut out: Vec<String> = features
+            .code
+            .functions
+            .iter()
+            .filter_map(|function| function.name.clone())
+            .collect();
+        out.sort();
+        out
+    };
+    let shape = |features: &Features| -> Vec<(u32, u32, u32, u16)> {
+        let mut out: Vec<(u32, u32, u32, u16)> = features
+            .code
+            .functions
+            .iter()
+            .map(|function| {
+                (
+                    function.instr_count,
+                    function.basic_blocks,
+                    function.cfg_edges,
+                    function.loop_depth_max,
+                )
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    };
+
+    // Same routines, same per-function shape, different addresses.
+    assert_eq!(names(&base), names(&relinked));
+    assert_eq!(shape(&base), shape(&relinked));
+    let base_entries: Vec<u64> = base.code.functions.iter().map(|f| f.entry_va).collect();
+    let relinked_entries: Vec<u64> = relinked.code.functions.iter().map(|f| f.entry_va).collect();
+    assert_ne!(
+        base_entries, relinked_entries,
+        "the relinked fixture did not move anything"
+    );
+
+    // The rebased one is the same image at another base: same shape, every
+    // address shifted by the same amount.
+    assert_eq!(names(&base), names(&rebased));
+    assert_eq!(shape(&base), shape(&rebased));
+    let delta = rebased.input.entry_va - base.input.entry_va;
+    assert_eq!(delta, 0x1_4000_0000 - 0x40_0000);
+    assert_ne!(base.input.file_blake3, rebased.input.file_blake3);
+}

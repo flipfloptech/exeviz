@@ -129,6 +129,26 @@ pub const ENTROPY_Q_MAX: u16 = 4_096;
 /// `ByteClass::HighEntropy` threshold: 7.2 bits × 512 (§3.6, §4.6 item 7).
 pub const HIGH_ENTROPY_Q: u16 = 3_686;
 
+// --- packer heuristic (§4.9) -------------------------------------------------
+
+/// §4.9 signal (a)'s entropy threshold: 7.0 bits × 512.
+///
+/// Deliberately **not** [`HIGH_ENTROPY_Q`]: §3.6's class threshold is 7.2 bits
+/// and §4.9's packer signal is 7.0, and the two are different questions — one
+/// asks "does this byte look like compressed data", the other "does this
+/// *image* look packed". Sharing a constant would silently couple a
+/// classification tweak to the heuristic.
+pub const PACKER_ENTROPY_Q: u16 = 3_584;
+
+/// §4.9 signal (a)'s share of mapped bytes, in percent.
+pub const PACKER_HIGH_ENTROPY_PERCENT: u128 = 60;
+
+/// §4.9 signal (b): fewer than this many imports is a signal.
+pub const PACKER_MIN_IMPORTS: usize = 5;
+
+/// §4.9's rule: at least this many of the four signals must fire.
+pub const PACKER_SIGNALS_REQUIRED: usize = 2;
+
 /// Smallest entropy window (§3.4). A file below this size is one window.
 pub const ENTROPY_WINDOW_MIN: u32 = 256;
 

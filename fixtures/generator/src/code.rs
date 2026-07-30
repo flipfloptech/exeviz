@@ -483,7 +483,7 @@ fn emit_if_else(asm: &mut Asm) {
 ///   cpuid                  ; System
 ///   emms                   ; Other — the sixteenth lane, and the only one
 ///                          ;         no ordinary instruction reaches
-///   mov  eax, [abs32]      ; an absolute displacement a text relocation
+///   movabs rax, [abs64]    ; an absolute displacement a text relocation
 ///                          ;   patches — §5.2's `rel` rule, which no other
 ///                          ;   fixture reaches
 ///   nop dword ptr [rax]    ; Nop (multi-byte)
@@ -510,7 +510,7 @@ fn emit_mixed(asm: &mut Asm) {
     asm.db(&[0x66, 0x0f, 0x38, 0xdc, 0xc1]); // aesenc xmm0, xmm1
     asm.db(&[0x0f, 0xa2]); // cpuid
     asm.db(&[0x0f, 0x77]); // emms — §14.2 lane 15, `Other`
-    asm.mov_abs32(); // mov eax, [rodata] — relocated, see `Asm::mov_abs32`
+    asm.mov_abs64(); // movabs rax, [rodata] — relocated, see `Asm::mov_abs64`
     asm.db(&[0x0f, 0x1f, 0x00]); // nop dword ptr [rax]
                                  // `SVW_^[` — six printable bytes that are also six instructions.
     asm.db(&[0x53, 0x56, 0x57, 0x5f, 0x5e, 0x5b]);
@@ -625,24 +625,35 @@ impl Asm {
         self.db(&disp.to_le_bytes());
     }
 
-    /// `mov eax, dword ptr [disp32]` — an **absolute** displacement naming
-    /// `.rodata`, whose four encoded bytes the ELF builder covers with a text
+    /// `movabs rax, [disp64]` — an **absolute** displacement naming `.rodata`,
+    /// whose eight encoded bytes the ELF builder covers with a text
     /// relocation.
     ///
     /// This is the corpus's only reach into §5.2's relocation rule
     /// ("displacement values that overlap any relocation → `rel`"), and the
-    /// pairing is what makes it a real test: the *rebased* fixture holds the
-    /// same instruction with a different absolute address, so without the rule
-    /// the token would move from `d17_32` to `d33_64` and rebase invariance
-    /// (§11.6) would fail. With it, both read `mem(-,-,rel)`.
+    /// pairing with the rebased fixture is what makes it a *property* rather
+    /// than a spelling: `.rodata` sits at `0x4005d0` in the base image and
+    /// `0x1400005d0` in the rebased one, so the same instruction's
+    /// displacement is 23 bits in one and 33 in the other. §5.2 buckets those
+    /// as `d17_32` and `d33_64` — **different tokens** — unless the rule
+    /// replaces both with `rel`. So `rebasing_does_not_move_identity` fails
+    /// without the rule and passes with it.
+    ///
+    /// **The 64-bit form is deliberate**, and the 32-bit one it replaced is
+    /// why: `mov eax, [disp32]` truncates `0x1400005d0` to `0x400005d0`, which
+    /// is still 31 bits and still `d17_32`, so both sides bucketed alike and
+    /// the property held whether the rule fired or not. PR 8's reviewer caught
+    /// the claim; the fixture is what makes it true. An assembler picks this
+    /// encoding on its own once an absolute address exceeds 32 bits, so the
+    /// shape is a real one, not a contrivance.
     ///
     /// The offset recorded here is the displacement field's, not the
-    /// instruction's: `8b 04 25 <disp32>` puts it three bytes in.
-    fn mov_abs32(&mut self) {
-        self.db(&[0x8b, 0x04, 0x25]); // mov eax, dword ptr [disp32]
+    /// instruction's: `48 a1 <disp64>` puts it two bytes in.
+    fn mov_abs64(&mut self) {
+        self.db(&[0x48, 0xa1]); // movabs rax, qword ptr [disp64]
         assert!(self.abs_disp.is_none(), "one relocated displacement, once");
         self.abs_disp = Some(self.bytes.len() as u64);
-        let address = self.addrs.map_or(0, |addrs| addrs.table_va as u32);
+        let address = self.addrs.map_or(0, |addrs| addrs.table_va);
         self.db(&address.to_le_bytes());
     }
 

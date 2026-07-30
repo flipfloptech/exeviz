@@ -187,13 +187,28 @@ fn link_order_does_not_move_identity() {
 /// addresses moved — so no token may carry an address.
 ///
 /// This is also **§5.2's relocation rule, end to end**. `mixed_ops` holds a
-/// `mov eax, [abs32]` naming `.rodata`, so the rebased variant encodes a
-/// different absolute displacement — 22 bits against 33. The two hash alike
-/// only because a text relocation covers those four bytes and the rule
-/// replaces them with `rel`; delete the relocation and this test fails
-/// (measured: `mixed_ops` moves from `652a1f56…` to `663923d6…`). It is the
-/// rule's only coverage outside a unit test, since fully linked images have no
-/// text relocations at all.
+/// `movabs rax, [abs64]` naming `.rodata`, which sits at `0x4005d0` in this
+/// image and `0x1400005d0` in the rebased one: 23 bits against 33, which §5.2
+/// buckets as `d17_32` and `d33_64`. The two hash alike **only** because a
+/// text relocation covers those eight bytes and the rule replaces both with
+/// `rel` — disable the rule and this test fails, which is the fault injection
+/// that earns the sentence.
+///
+/// It did not earn it before. PR 8's reviewer caught the claim: the fixture
+/// then held a 32-bit `mov eax, [abs32]`, and `0x1400005d0` truncated to
+/// `0x400005d0` is still 31 bits and still `d17_32`, so both sides bucketed
+/// alike and the property passed whether the rule fired or not — the removal
+/// moved `mixed_ops` identically on both sides. The fixture was widened to the
+/// 64-bit form, which is also what an assembler emits once an absolute address
+/// exceeds 32 bits, so the property is now the rule's end-to-end coverage
+/// rather than a sentence about it.
+///
+/// The rule's other two protectors, both confirmed by disabling it:
+/// `identity::tests::relocated_displacements_are_replaced` for the field
+/// boundaries, and `golden_analysis` for the token it produces.
+/// `golden_classification` is *not* one of them — it records byte classes and
+/// warning codes, which no token reaches, and it stays green with the rule
+/// off. Naming it would repeat the mistake this comment exists to correct.
 #[test]
 fn rebasing_does_not_move_identity() {
     let base = analyze(CODEGEN, &common::fixture(CODEGEN));

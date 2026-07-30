@@ -12,9 +12,9 @@
 # features_format_version 1
 elf/elf32-i386-dyn.elf                     374393  b2660f9f2cd5519955650225d2d5e3072184d0ec6739f7c576e4f0d03d886ba6
 elf/elf64-aarch64-dyn.elf                  376641  95f505dcd4975ad277d002b8ec2c91b275df7c327227bb0cc6803a691c776a84
-elf/elf64-x86_64-codegen-rebased.elf       384158  d99540f14e2ac7d119e4163864adfd32b5f279b9534915d0e4d2f77443144359
-elf/elf64-x86_64-codegen-relinked.elf      383975  ed54074f90d05af44fdc4082cbf9898d69a39edcddbe8e3b0c5f418d82198c5f
-elf/elf64-x86_64-codegen.elf               383966  355258ca3d9b49ac57ae9d6db37919d3a37df0fce8c36ff4c04934b521213704
+elf/elf64-x86_64-codegen-rebased.elf       384159  09cef25d19799f40758820a14ad49e86500b53becab4780fa2ec2e28405a5a59
+elf/elf64-x86_64-codegen-relinked.elf      383976  476f84bcd72fdb9ddcbbbeeeac6091a8b3bfcaa1762eb59db0ed357cb28fa0e4
+elf/elf64-x86_64-codegen.elf               383967  89fbf4880acda20c3d3247792f79640a4f73ca37d9f961bb2c79860df4668a41
 elf/elf64-x86_64-dyn.elf                   379944  af93dbacedfa6119ef4207939c2edb5194a2d6837cf23c0a3153969b77725542
 elf/elf64-x86_64-pie-unstripped.elf        446207  c3bd927e5519ce43d8464a9dc19802af24bbcbcf74f193e8721cce58287c7680
 elf/elf64-x86_64-so.elf                    379684  88881990ecfbd15881318718e4d91bba87329e1295c41979e03854dc7e40231d

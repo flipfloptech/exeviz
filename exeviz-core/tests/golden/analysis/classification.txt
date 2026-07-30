@@ -79,7 +79,7 @@
    section  .bss                 off=1928     size=0        -
 
 ## elf/elf64-x86_64-codegen-rebased.elf size=4560 runs=48
-   classes  header=2416 code=288 code_unclaimed=85 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=73 pad_run=16 data=594
+   classes  header=2416 code=291 code_unclaimed=82 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=73 pad_run=16 data=594
    strings  count=42 bytes=486 sample=42 longest="deterministic corpus, docs/DESIGN.md 11.1"
    section                       off=0        size=0        -
    section  .comment             off=2120     size=26       ascii_string=25 zero_run=1
@@ -96,7 +96,7 @@
    section  .rela.plt            off=1040     size=48       relocation=48
    section  .init                off=1088     size=16       code=13 code_unclaimed=3
    section  .plt                 off=1104     size=48       code_unclaimed=37 import_stub=11
-   section  .text                off=1152     size=320      code=262 code_unclaimed=42 pad_run=16
+   section  .text                off=1152     size=320      code=265 code_unclaimed=39 pad_run=16
    section  .fini                off=1472     size=16       code=13 code_unclaimed=3
    section  .rodata              off=1488     size=99       ascii_string=65 utf16_string=12 data=22
    section  .eh_frame            off=1592     size=28       data=28
@@ -111,7 +111,7 @@
    section  .bss                 off=2120     size=0        -
 
 ## elf/elf64-x86_64-codegen-relinked.elf size=4560 runs=48
-   classes  header=2416 code=288 code_unclaimed=85 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=590
+   classes  header=2416 code=291 code_unclaimed=82 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=590
    strings  count=42 bytes=486 sample=42 longest="deterministic corpus, docs/DESIGN.md 11.1"
    section                       off=0        size=0        -
    section  .comment             off=2120     size=26       ascii_string=25 zero_run=1
@@ -128,7 +128,7 @@
    section  .rela.plt            off=1040     size=48       relocation=48
    section  .init                off=1088     size=16       code=13 code_unclaimed=3
    section  .plt                 off=1104     size=48       code_unclaimed=37 import_stub=11
-   section  .text                off=1152     size=320      code=262 code_unclaimed=42 pad_run=16
+   section  .text                off=1152     size=320      code=265 code_unclaimed=39 pad_run=16
    section  .fini                off=1472     size=16       code=13 code_unclaimed=3
    section  .rodata              off=1488     size=99       ascii_string=65 utf16_string=12 data=22
    section  .eh_frame            off=1592     size=28       data=28
@@ -143,7 +143,7 @@
    section  .bss                 off=2120     size=0        -
 
 ## elf/elf64-x86_64-codegen.elf size=4560 runs=48
-   classes  header=2416 code=288 code_unclaimed=85 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=590
+   classes  header=2416 code=291 code_unclaimed=82 import_stub=11 relocation=144 symbol_table=822 ascii_string=99 utf16_string=12 zero_run=77 pad_run=16 data=590
    strings  count=42 bytes=486 sample=42 longest="deterministic corpus, docs/DESIGN.md 11.1"
    section                       off=0        size=0        -
    section  .comment             off=2120     size=26       ascii_string=25 zero_run=1
@@ -160,7 +160,7 @@
    section  .rela.plt            off=1040     size=48       relocation=48
    section  .init                off=1088     size=16       code=13 code_unclaimed=3
    section  .plt                 off=1104     size=48       code_unclaimed=37 import_stub=11
-   section  .text                off=1152     size=320      code=262 code_unclaimed=42 pad_run=16
+   section  .text                off=1152     size=320      code=265 code_unclaimed=39 pad_run=16
    section  .fini                off=1472     size=16       code=13 code_unclaimed=3
    section  .rodata              off=1488     size=99       ascii_string=65 utf16_string=12 data=22
    section  .eh_frame            off=1592     size=28       data=28

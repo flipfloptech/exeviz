@@ -392,11 +392,25 @@ impl Context {
     /// dogfooding sweep and every committed fixture, this rule fired **zero**
     /// times in 1,579,963 tokens. A rule frozen with no production evidence is
     /// worth nothing, so the corpus now carries the shape deliberately —
-    /// `mixed_ops` in the code-bearing fixtures holds a `mov eax, [abs32]`
-    /// with an `R_X86_64_32` over its displacement, the `-Wl,-z,notext` form —
-    /// and it is load-bearing there: the *rebased* variant names a different
-    /// absolute address, so without this rule its token would move from
-    /// `d17_32` to `d33_64` and §11.6's rebase invariance would fail.
+    /// `mixed_ops` in the code-bearing fixtures holds a `movabs rax, [abs64]`
+    /// with an `R_X86_64_64` over its displacement, the `-Wl,-z,notext` form.
+    /// Three tests fail if the rule stops firing, each checked by disabling it
+    /// and watching them go red:
+    ///
+    /// * `identity::tests::relocated_displacements_are_replaced` — the field
+    ///   boundaries, on a hand-built image;
+    /// * `golden_analysis` — the per-fixture sidecar hashes and the
+    ///   byte-for-byte codegen sidecar, which carry the `norm_hash` the token
+    ///   feeds. (`golden_classification` does **not**: it records byte
+    ///   classes, string totals and warning codes, none of which a token
+    ///   touches. It was checked, and it stays green.)
+    /// * §11.6's `rebasing_does_not_move_identity` — and *only* because the
+    ///   displacement is **64 bits wide**, so `.rodata` at `0x4005d0` and
+    ///   `0x1400005d0` fall in different §5.2 buckets (`d17_32` / `d33_64`).
+    ///   At 32 bits the rebased address truncates into the same bucket and the
+    ///   property holds whether the rule fires or not, which is exactly what
+    ///   it did until PR 8's reviewer measured it.
+    ///
     /// `corpus_coverage.rs` asserts the relocation is still in `.text`.
     ///
     /// Scope, since the freeze fixes it: §5.2 states the rule for

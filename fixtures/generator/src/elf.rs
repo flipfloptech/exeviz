@@ -1555,9 +1555,9 @@ fn write_reloc(w: &mut Writer, spec: &ElfSpec, offset: u64, sym: u32, ty: u32, a
     }
 }
 
-/// `R_X86_64_32`: a four-byte absolute address the loader patches — the type a
-/// text relocation over an instruction displacement carries.
-const R_X86_64_32: u32 = 10;
+/// `R_X86_64_64`: an eight-byte absolute address the loader patches — the type
+/// a text relocation over a `movabs` displacement carries.
+const R_X86_64_64: u32 = 1;
 
 fn write_dyn_relocs(w: &mut Writer, spec: &ElfSpec, layout: &Layout, syms: &[DynSym]) {
     // Relative, GLOB_DAT and a data-relative entry — three in every variant.
@@ -1584,11 +1584,14 @@ fn write_dyn_relocs(w: &mut Writer, spec: &ElfSpec, layout: &Layout, syms: &[Dyn
     );
     write_reloc(w, spec, data, 0, relative, layout.addr(".rodata"));
 
-    // The **text relocation**: four bytes inside `mixed_ops`'s
-    // `mov eax, [abs32]`, which is what a `-Wl,-z,notext` link leaves behind
-    // and the only shape in the corpus that reaches §5.2's `rel` rule. The
-    // offset comes from the assembler's own record rather than from a counted
-    // constant, so moving the instruction moves the relocation with it.
+    // The **text relocation**: eight bytes inside `mixed_ops`'s
+    // `movabs rax, [abs64]`, which is what a `-Wl,-z,notext` link leaves
+    // behind and the only shape in the corpus that reaches §5.2's `rel` rule.
+    // The offset comes from the assembler's own record rather than from a
+    // counted constant, so moving the instruction moves the relocation with
+    // it. The width matters: at 8 bytes the base and rebased images differ by
+    // a §5.2 bucket, which is what makes `rebasing_does_not_move_identity`
+    // depend on the rule (see `Asm::mov_abs64`).
     if let Some(order) = spec.kind.routines() {
         let blob = code::text_blob(order, None);
         let at = blob
@@ -1599,7 +1602,7 @@ fn write_dyn_relocs(w: &mut Writer, spec: &ElfSpec, layout: &Layout, syms: &[Dyn
             spec,
             layout.addr(".text") + at,
             0,
-            R_X86_64_32,
+            R_X86_64_64,
             layout.addr(".rodata"),
         );
     }

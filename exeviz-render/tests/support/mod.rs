@@ -34,7 +34,7 @@ use exeviz_render::canvas::{
 };
 use exeviz_render::font;
 use exeviz_render::palette::{Palette, SECTION_KINDS};
-use exeviz_render::plate::{Plate, RenderError, RenderOpts};
+use exeviz_render::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
 use exeviz_render::png::{self, PngMetadata};
 use exeviz_render::seed::{PlateSeeds, SketchParams, LAYER_JITTER, LAYER_LAYOUT};
 use rand_chacha::rand_core::Rng;
@@ -413,6 +413,22 @@ impl Plate for ProbePlate {
 
     fn description(&self) -> &'static str {
         "render-foundation probe surface (PR 9 test fixture, not a v1 plate)"
+    }
+
+    /// `Tier::Bytes`: the probe draws palette swatches and text, and needs no
+    /// code tier to do it.
+    fn requires(&self) -> Tier {
+        Tier::Bytes
+    }
+
+    /// `Band`, so the probe exercises the same content geometry the one
+    /// shipping plate does.
+    fn furniture_mode(&self) -> FurnitureMode {
+        FurnitureMode::Band
+    }
+
+    fn cost(&self) -> CostClass {
+        CostClass::Fast
     }
 
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {

@@ -14,7 +14,7 @@ mod support;
 
 use exeviz_core::features::ByteClass;
 use exeviz_render::palette::{Family, Palette};
-use exeviz_render::plate::{ArcWeighting, Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
+use exeviz_render::plate::{Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
 use exeviz_render::png::{self, PngMetadata, TEXT_KEYS};
 use exeviz_render::seed::{PlateSeeds, SketchParams, LAYER_PALETTE};
 
@@ -24,7 +24,7 @@ use support::{
 };
 
 fn opts() -> RenderOpts {
-    RenderOpts::new(512, true, ArcWeighting::Sqrt)
+    RenderOpts::new(512, true)
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn every_size_and_furniture_setting_renders() {
     let features = sample_features();
     for size in [MIN_SIZE, 640, 1024] {
         for furniture in [true, false] {
-            let opts = RenderOpts::new(size, furniture, ArcWeighting::Sqrt);
+            let opts = RenderOpts::new(size, furniture);
             let pixmap = probe_pixmap(&features, opts);
             assert_eq!(pixmap.width(), size);
             assert_eq!(pixmap.height(), size);
@@ -215,17 +215,20 @@ fn the_encoded_surface_carries_ordered_provenance_and_no_timestamp() {
 
     let written = png::text_chunks_of(&bytes).unwrap();
     let keys: Vec<&str> = written.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, &TEXT_KEYS[..8]);
+    // Ten unconditional keys; `exeviz:caps` (11) appears only when a cap bound
+    // and the probe has none (§7.4.4).
+    assert_eq!(keys, &TEXT_KEYS[..png::TEXT_KEY_CAPS]);
 
     let expected = PngMetadata::new(&features, &ProbePlate);
     assert_eq!(written[0].1, expected.tool_version);
-    assert_eq!(written[3].1, "probe");
-    assert_eq!(written[5].1, features.identity.fingerprint);
-    assert_eq!(written[6].1, "semantic");
+    assert_eq!(written[4].1, exeviz_render::FOUNDATION_VERSION.to_string());
+    assert_eq!(written[5].1, "probe");
+    assert_eq!(written[7].1, features.identity.fingerprint);
+    assert_eq!(written[8].1, "semantic");
     // The Greek in the fixture's filename is Latin-1-unrepresentable and must
     // have been transliterated on the way out (§7.4.4).
-    assert_eq!(written[7].1, "specimen-????????.elf");
-    assert!(written[7].1.is_ascii());
+    assert_eq!(written[9].1, "specimen-????????.elf");
+    assert!(written[9].1.is_ascii());
 }
 
 #[test]

@@ -19,6 +19,7 @@ elf/elf64-x86_64-dyn.elf                   379944  af93dbacedfa6119ef4207939c2ed
 elf/elf64-x86_64-pie-unstripped.elf        446207  c3bd927e5519ce43d8464a9dc19802af24bbcbcf74f193e8721cce58287c7680
 elf/elf64-x86_64-so-noentry.elf            379674  e8027255473b3b049eaf1d470162fe4b5b0b00041c3c6b99354d5a3635ad7fdd
 elf/elf64-x86_64-so.elf                    379684  88881990ecfbd15881318718e4d91bba87329e1295c41979e03854dc7e40231d
+elf/elf64-x86_64-sparse.elf                647207  c857b88e0678a7e5f8016972ea3ccbdb4bb2e2148f988197a4c1abbeccadecd7
 elf/elf64-x86_64-static-stripped.elf       364508  0c23870a1b30b065a79d7c18643d4d448d2cec0f3cb06ba93b1367228365a52f
 elf/elf64be-ppc64-exec.elf                 376574  6df0be7577b8a376c9a7730f5ebafa58ea996a8185893557c11b8d4c34160a93
 malformed/elf32-absurd-shnum.elf          1692773  1240ea5310783495b0a269c6d75fb5ffd5f5a627cddc268a8ae04cf29831d0e3

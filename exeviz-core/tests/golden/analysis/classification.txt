@@ -303,6 +303,38 @@
    section  .data                off=1896     size=32       zero_run=22 data=10
    section  .bss                 off=1928     size=0        -
 
+## elf/elf64-x86_64-sparse.elf size=26184 runs=647
+   classes  header=2416 code=7041 code_unclaimed=2326 import_stub=649 relocation=1512 symbol_table=10861 ascii_string=99 zero_run=72 data=1208
+   strings  count=316 bytes=2951 sample=316 longest="deterministic corpus, docs/DESIGN.md 11.1"
+   section                       off=0        size=0        -
+   section  .comment             off=15512    size=26       ascii_string=25 zero_run=1
+   section  .symtab              off=15544    size=6048     symbol_table=6048
+   section  .strtab              off=21592    size=2561     symbol_table=2561
+   section  .shstrtab            off=24153    size=239      symbol_table=239
+   section  .interp              off=624      size=28       symbol_table=28
+   section  .note.gnu.build-id   off=652      size=36       ascii_string=9 data=27
+   section  .dynsym              off=688      size=1464     symbol_table=1464
+   section  .dynstr              off=2152     size=521      symbol_table=521
+   section  .gnu.version         off=2674     size=122      data=122
+   section  .gnu.version_r       off=2800     size=96       data=96
+   section  .rela.dyn            off=2896     size=72       relocation=72
+   section  .rela.plt            off=2968     size=1440     relocation=1440
+   section  .init                off=4408     size=16       code=13 code_unclaimed=3
+   section  .plt                 off=4432     size=976      code=11 code_unclaimed=316 import_stub=649
+   section  .text                off=5408     size=9008     code=7004 code_unclaimed=2004
+   section  .fini                off=14416    size=16       code=13 code_unclaimed=3
+   section  .rodata              off=14432    size=67       ascii_string=65 data=2
+   section  .eh_frame            off=14504    size=28       data=28
+   section  .tdata               off=14536    size=8        data=8
+   section  .init_array          off=14544    size=8        data=8
+   section  .tbss                off=14544    size=0        -
+   section  .fini_array          off=14552    size=8        data=8
+   section  .dynamic             off=14560    size=400      zero_run=23 data=377
+   section  .got                 off=14960    size=16       data=16
+   section  .got.plt             off=14976    size=504      zero_run=21 data=483
+   section  .data                off=15480    size=32       zero_run=21 data=11
+   section  .bss                 off=15512    size=0        -
+
 ## elf/elf64-x86_64-static-stripped.elf size=1824 runs=23
    classes  header=1360 code=44 code_unclaimed=60 symbol_table=123 ascii_string=99 zero_run=24 data=114
    strings  count=12 bytes=178 sample=12 longest="deterministic corpus, docs/DESIGN.md 11.1"

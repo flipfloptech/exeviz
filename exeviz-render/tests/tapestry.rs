@@ -20,7 +20,7 @@ use exeviz_core::features::{
     DigramField, DiscoveryProvenance, EntropyCurve, Features, FingerprintKind, Identity, InputInfo,
     TrigramCloud, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION,
 };
-use exeviz_render::plate::{ArcWeighting, Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
+use exeviz_render::plate::{Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
 use exeviz_render::plates::{self, Tapestry};
 use exeviz_render::png::{self, PngMetadata};
 use tiny_skia::Pixmap;
@@ -28,7 +28,7 @@ use tiny_skia::Pixmap;
 use support::{degenerate_features, sample_features};
 
 fn opts(size: u32, furniture: bool) -> RenderOpts {
-    RenderOpts::new(size, furniture, ArcWeighting::Sqrt)
+    RenderOpts::new(size, furniture)
 }
 
 fn render(features: &Features, opts: RenderOpts) -> Pixmap {

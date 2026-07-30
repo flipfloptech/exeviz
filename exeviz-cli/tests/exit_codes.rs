@@ -86,31 +86,11 @@ fn row_0_success() {
     // §8.1's `plates`: the registry, one line per plate, on stdout.
     let output = assert_exit(&["plates"], 0);
     let listing = String::from_utf8_lossy(&output.stdout);
-    assert!(listing.contains("tapestry\t1\t"), "{listing}");
+    assert!(
+        listing.contains("tapestry\t1\tbytes\tband\tfast\t"),
+        "{listing}"
+    );
     assert!(output.stderr.is_empty());
-
-    // §8.2's `--arc-weighting`: accepted with any plate selection, including
-    // one that ignores it, and valid from a sidecar. Both spellings, because
-    // refusing the *default* spelled explicitly is what this used to do.
-    let directory = scratch("row0-arc-weighting");
-    for mode in ["sqrt", "proportional"] {
-        assert_exit(
-            &[
-                "render",
-                elf_path,
-                "--size",
-                "512",
-                "--arc-weighting",
-                mode,
-                "--out",
-                directory
-                    .join(format!("{mode}.png"))
-                    .to_str()
-                    .expect("utf-8 path"),
-            ],
-            0,
-        );
-    }
 
     // §8.1's `render`, both input modes — a binary, and a sidecar with no
     // binary read at all (§8.2, invariant B1).
@@ -194,11 +174,12 @@ fn row_2_usage() {
         vec!["render", path, "--size"],               // a flag missing its value
         vec!["render", path, "--size", "large"],      // not a number
         vec!["render", path, "--plate", "nonesuch"],  // unknown plate
-        vec!["render", path, "--plate", "mandala"],   // registered in PR 11
-        vec!["render", path, "--raw-salvage"],        // PR 17
-        vec!["render", path, "--arc-weighting"],      // flag missing its value
-        vec!["render", path, "--arc-weighting", "cubic"], // not a documented mode
-        vec!["plates", "extra"],                      // takes no arguments
+        vec!["render", path, "--plate", "mandala"],   // dropped (§7.1)
+        vec!["render", path, "--raw-salvage"],        // PR 31
+        // Removed with the mandala, default spelling included (§7.1).
+        vec!["render", path, "--arc-weighting", "sqrt"],
+        vec!["render", path, "--arc-weighting"],
+        vec!["plates", "extra"], // takes no arguments
     ] {
         let output = assert_exit(&args, 2);
         assert!(

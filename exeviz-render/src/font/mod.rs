@@ -51,7 +51,19 @@
 //! tracking, because a label's width must be computable by a plate before it
 //! decides whether the label fits (§7.2.7's greedy collision rule).
 
+//! # Two pens over one repertoire
+//!
+//! [`nib`] adds the **broad-nib sweep** of §7.4.1: the same skeletons swept by
+//! a flat pen edge instead of stroked with a round one, which is what a
+//! medieval book hand is. It is a *renderer*, not a second font — one text
+//! repertoire, one transliteration, two ways of putting it down — and
+//! `every_glyph_in_the_repertoire_sweeps` holds the two pens to the same
+//! coverage.
+
 mod glyphs;
+pub mod nib;
+
+pub use nib::Nib;
 
 use tiny_skia::{Path, Rect, Transform};
 

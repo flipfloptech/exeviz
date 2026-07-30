@@ -1,35 +1,74 @@
 //! The plate registry (design §7.1).
 //!
-//! > Plates are registered in a static, ordered list.
+//! > **The registry is a static, ordered list, its order is declared here, and
+//! > its *form* is normative** — because the form is what decides whether
+//! > twelve branches can merge.
 //!
-//! The order is the contract: `exeviz plates` prints it, and §8.2's default
-//! `--plate` is the first entry. §8.1 lists the mandala first and names it the
-//! default, and [`default`] returns the head of this list rather than a
-//! separate constant precisely so that PR 11 registering the mandala at
-//! position 0 restores that default without touching the CLI — and so that
-//! today's default is an honest statement about what this build can draw
-//! rather than a name that resolves to nothing.
+//! # The form, and why it has four blocks
 //!
-//! v1 ships two plates; the tapestry is here and the mandala is PR 11.
+//! PR 10's registry was `static REGISTERED: [PlateRef; 1]`, and that array
+//! **length** is a single shared token every plate branch must change, so
+//! every pair of branches conflicted by construction whatever the line order.
+//! The shipped form removes the token and groups the four insertion points:
+//!
+//! ```text
+//! pub mod tapestry;   pub mod specimen;   /* … in declared order, one line each */
+//! pub use tapestry::Tapestry;   pub use specimen::Specimen;   /* … same order */
+//! static TAPESTRY: Tapestry = Tapestry;   static SPECIMEN: Specimen = Specimen;
+//! static REGISTERED: &[PlateRef] = &[&TAPESTRY, &SPECIMEN, /* … */];
+//! ```
+//!
+//! A plate PR touches exactly four lines, each at the same relative position in
+//! its own block, and `&[…]` carries no length to collide over. Twelve plates
+//! were prototyped in twelve worktrees branched from one commit, every one of
+//! them touching this file, so this is where they all collide.
+//!
+//! # The declared order
+//!
+//! Fixed in §7.1 rather than by arrival, so every branch knows which line it
+//! owns and two branches conflict only when their lines are adjacent — and the
+//! resolution is always "both lines, in the declared order" rather than a
+//! judgment call:
+//!
+//! ```text
+//! tapestry, specimen, interference, sediment, orrery, loom,
+//! cartography, manuscript, marbling, score, girih, murmuration
+//! ```
+//!
+//! Merge order (PR plan) is deliberately *different*, because it is optimised
+//! for shared machinery landing early rather than for reading. A plate PR
+//! inserts its line at its declared position, not at the end.
+//!
+//! # The default is the head, and the head is `tapestry`
+//!
+//! Not seniority — totality. The tapestry's file-offset addressing is defined
+//! for every input, including raw-salvage bags of bytes and ISAs with no Tier 2
+//! support, and a default that can fail on a legitimate input is not a default.
+//!
+//! Nothing else in the crate holds a plate list: `exeviz plates`, `--plate all`,
+//! the golden sweep and the default plate all read this one slice.
 
 pub mod tapestry;
 
 pub use tapestry::Tapestry;
 
-use crate::plate::Plate;
+use crate::plate::{Plate, Tier};
 
 /// A registered plate. `Sync` because the registry is a `static`.
 pub type PlateRef = &'static (dyn Plate + Sync);
 
 static TAPESTRY: Tapestry = Tapestry;
 
-/// Every registered plate, in order (§7.1).
-static REGISTERED: [PlateRef; 1] = [&TAPESTRY];
+/// Every registered plate, in §7.1's declared order.
+///
+/// A slice rather than an array: `&[…]` carries no length token for two plate
+/// branches to conflict over (module docs).
+static REGISTERED: &[PlateRef] = &[&TAPESTRY];
 
 /// The static, ordered plate list (§7.1) — what `exeviz plates` prints.
 #[must_use]
 pub fn all() -> &'static [PlateRef] {
-    &REGISTERED
+    REGISTERED
 }
 
 /// The plate `--plate` names, or `None` for an unknown id (§8.3 row 2).
@@ -39,9 +78,15 @@ pub fn find(id: &str) -> Option<PlateRef> {
 }
 
 /// §8.2's default plate: the head of the registry.
+///
+/// # Panics
+/// Never in a shipping build: the registry is a compile-time constant with at
+/// least one entry, and `registry_is_never_empty` holds that.
 #[must_use]
 pub fn default() -> PlateRef {
-    REGISTERED[0]
+    *REGISTERED
+        .first()
+        .expect("the registry is never empty (§7.1)")
 }
 
 /// Every registered plate's id, for a usage message that lists what is
@@ -49,6 +94,20 @@ pub fn default() -> PlateRef {
 #[must_use]
 pub fn ids() -> Vec<&'static str> {
     REGISTERED.iter().map(|plate| plate.id()).collect()
+}
+
+/// Every registered plate whose [`Tier`] this input satisfies, in registry
+/// order — what `--plate all` renders (§8.2).
+///
+/// `has_code` is "the code tier is non-empty", which is the only question
+/// [`Tier`] asks.
+#[must_use]
+pub fn renderable(has_code: bool) -> Vec<PlateRef> {
+    REGISTERED
+        .iter()
+        .copied()
+        .filter(|plate| has_code || plate.requires() == Tier::Bytes)
+        .collect()
 }
 
 #[cfg(test)]
@@ -76,17 +135,57 @@ mod tests {
         assert!(ids.iter().all(|id| !id.is_empty()));
     }
 
+    /// The registry order is §7.1's declared order, truncated to what is
+    /// registered today.
+    ///
+    /// This is the test a plate PR updates when it inserts its line, and it is
+    /// deliberately written as a prefix check against the full twelve: an
+    /// author who appends instead of inserting fails here rather than in a
+    /// reviewer's memory.
     #[test]
-    fn the_default_is_the_head_of_the_list() {
-        assert_eq!(default().id(), all()[0].id());
-        // Today that is the tapestry, because it is the only plate this build
-        // can draw. §8.2 names the mandala, and PR 11 registering it first is
-        // what makes that true — with no CLI change (module docs).
-        assert_eq!(default().id(), "tapestry");
+    fn the_order_is_the_declared_one() {
+        const DECLARED: [&str; 12] = [
+            "tapestry",
+            "specimen",
+            "interference",
+            "sediment",
+            "orrery",
+            "loom",
+            "cartography",
+            "manuscript",
+            "marbling",
+            "score",
+            "girih",
+            "murmuration",
+        ];
+        let registered = ids();
+        let mut expected = DECLARED
+            .iter()
+            .filter(|id| registered.contains(id))
+            .copied();
+        for id in &registered {
+            assert_eq!(
+                Some(*id),
+                expected.next(),
+                "registry order is not §7.1's declared order: {registered:?}"
+            );
+        }
+        for id in &registered {
+            assert!(DECLARED.contains(id), "{id} is not a declared plate id");
+        }
     }
 
     #[test]
-    fn every_registered_plate_carries_a_version_and_a_description() {
+    fn registry_is_never_empty_and_the_default_is_its_head() {
+        assert!(!all().is_empty(), "`default()` would panic");
+        assert_eq!(default().id(), all()[0].id());
+        // §7.1: the head is the tapestry, because its addressing is total.
+        assert_eq!(default().id(), "tapestry");
+        assert_eq!(default().requires(), Tier::Bytes, "a default may not fail");
+    }
+
+    #[test]
+    fn every_registered_plate_describes_itself() {
         for plate in all() {
             assert!(
                 plate.version() >= 1,
@@ -99,6 +198,51 @@ mod tests {
                 "{}: `exeviz plates` is tab-separated (§8.2)",
                 plate.id()
             );
+            // The three §7.1 self-descriptions are total functions, and the
+            // CLI prints all three, so exercising them here means a plate
+            // cannot land with one that panics or is unspellable.
+            assert!(!plate.requires().name().is_empty(), "{}", plate.id());
+            assert!(!plate.furniture_mode().name().is_empty(), "{}", plate.id());
+            assert!(!plate.cost().name().is_empty(), "{}", plate.id());
+        }
+    }
+
+    #[test]
+    fn tier_gating_selects_what_plate_all_would_render() {
+        // With a code tier, everything; without one, the byte-tier plates —
+        // which is also exactly §4.10's raw-salvage set.
+        let with_code = renderable(true);
+        let without = renderable(false);
+        assert_eq!(with_code.len(), all().len());
+        assert!(without.len() <= with_code.len());
+        assert!(without.iter().all(|plate| plate.requires() == Tier::Bytes));
+        // Order is preserved: §8.2 renders in registry order.
+        let order: Vec<&str> = without.iter().map(|plate| plate.id()).collect();
+        let expected: Vec<&str> = all()
+            .iter()
+            .filter(|plate| plate.requires() == Tier::Bytes)
+            .map(|plate| plate.id())
+            .collect();
+        assert_eq!(order, expected);
+    }
+
+    /// Every `FurnitureMode` and `CostClass` a registered plate claims must be
+    /// one this crate can spell — a compile-time truth, asserted so that the
+    /// unused-variant warning cannot be silenced by deleting a variant the
+    /// design requires.
+    #[test]
+    fn the_enums_the_registry_uses_are_the_designs() {
+        use crate::plate::{CostClass, FurnitureMode};
+
+        let modes = [
+            FurnitureMode::Band,
+            FurnitureMode::Integral,
+            FurnitureMode::None,
+        ];
+        let costs = [CostClass::Fast, CostClass::Medium, CostClass::Slow];
+        for plate in all() {
+            assert!(modes.contains(&plate.furniture_mode()));
+            assert!(costs.contains(&plate.cost()));
         }
     }
 }

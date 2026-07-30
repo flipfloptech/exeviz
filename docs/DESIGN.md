@@ -1299,9 +1299,8 @@ The two-scale cosine ripple on file offset (64 and 4096 bytes) that supplied v2'
 #### 7.3.7 Overlays: three off, one kept
 
 - **Function outlines: off.** 512 white 1 px accent hairlines over the code region read as scratches. What they carried is drawn *in* the field instead, as a one-cell darkening at every function boundary (weight 0.22) — the leading in a stained-glass window rather than a pen line over a painting. It reads as cellular structure and it is what makes the code region legible as "where things are".
-- **Import constellation glyphs: off.** 
-- **Import labels: off.** Twenty-four stroked labels scattered over the field were the second-loudest piece of noise on the plate.
-- **Entry marker: kept.** One small ring-and-crosshair at the entry point's cell — the only mark on the plate that points at a single byte. Drawn only when `format != Raw` **and** `entry_va != 0`; a shared object has `e_entry = 0`, and without the second condition the marker landed 144 MB into `libLLVM.so`, in `.comment`.
+- **Import constellation glyphs: off**, and **import labels: off** — one finding, not two. Twenty-four stroked labels and their glyphs scattered over the field were the second-loudest piece of noise on the plate, after the outlines. (`PROTO-12.md` reports the pair together; an earlier draft of this section split them into two bullets and left the glyphs' half of the sentence empty.)
+- **Entry marker: kept.** One small ring-and-crosshair at the entry point's cell — the only mark on the plate that points at a single byte. Drawn only when `format != Raw` **and** `entry_va != 0`; a shared object has `e_entry = 0`, and without the second condition the marker landed 144 MB into `libLLVM.so`, in `.comment`. **Both conditions are normative**: PR 10 shipped the gate that way and recorded the second one as a deviation, because the pre-rewrite §7.3.7 required only the first; this section adopted the code's gate, so the deviation is discharged rather than outstanding, and §4.10 states the same rule for raw salvage.
 
 #### 7.3.8 Edge cases
 

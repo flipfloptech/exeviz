@@ -83,7 +83,8 @@ fn render_under(cwd: &Path, locale: &str, threads: &str, args: &[&str]) -> Vec<u
     output.stdout
 }
 
-/// §8.2: one line per registered plate, `id \t version \t description`.
+/// §8.2: one line per registered plate,
+/// `id \t version \t tier \t furniture \t cost \t description`.
 #[test]
 fn plates_lists_the_registry() {
     let output = assert_exit(&["plates"], 0);
@@ -91,15 +92,29 @@ fn plates_lists_the_registry() {
     assert!(!text.is_empty(), "the registry cannot be empty");
     for line in text.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
-        assert_eq!(fields.len(), 3, "not three tab-separated fields: {line:?}");
+        assert_eq!(fields.len(), 6, "not six tab-separated fields: {line:?}");
         assert!(!fields[0].is_empty(), "empty plate id");
         assert!(
             fields[1].parse::<u32>().is_ok(),
             "version is not a number: {line:?}"
         );
-        assert!(!fields[2].is_empty(), "empty description");
+        // The three self-descriptions are a closed vocabulary, and a user
+        // scripting against this output is entitled to rely on it.
+        assert!(
+            ["bytes", "code"].contains(&fields[2]),
+            "unknown tier: {line:?}"
+        );
+        assert!(
+            ["band", "integral", "none"].contains(&fields[3]),
+            "unknown furniture mode: {line:?}"
+        );
+        assert!(
+            ["fast", "medium", "slow"].contains(&fields[4]),
+            "unknown cost class: {line:?}"
+        );
+        assert!(!fields[5].is_empty(), "empty description");
     }
-    assert!(text.contains("tapestry\t1\t"), "{text}");
+    assert!(text.contains("tapestry\t1\tbytes\tband\tfast\t"), "{text}");
     assert!(output.stderr.is_empty(), "plates wrote to stderr");
 }
 

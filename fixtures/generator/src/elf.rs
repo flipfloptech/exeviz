@@ -12,6 +12,7 @@
 //! runs its input (§1.5).
 
 use crate::code::{self, Routine};
+use crate::sparse;
 use crate::writer::{Endian, StrTab, Writer};
 
 // --- ELF constants (spec values; the generator deliberately shares no header
@@ -139,6 +140,23 @@ pub enum ElfKind {
     /// branches are relative and the jump table holds offsets), so a
     /// fingerprint that moves between the two moved because of an address.
     CodeRichRebased,
+    /// The **sparse** fixture (§11.1): 250 small `codegen`-style function
+    /// bodies and a synthetic `.dynsym`/PLT of 60 imported symbols across
+    /// three libraries.
+    ///
+    /// It exists because §7.2.3's whole sparse-subject policy is calibrated on
+    /// `/usr/bin/ls` — 327 canonical functions, 116 imports — while the
+    /// corpus's largest code-bearing fixture has **34 functions across the
+    /// whole corpus**. A gate frozen on a hello-world measures a regime no
+    /// prototype ever rendered. §11.3's fast golden set names this fixture and
+    /// §11.11's flatness gate takes it as its primary input, so it has to be
+    /// in the corpus before either of them can mean anything.
+    ///
+    /// The envelope — ≥ 200 and ≤ 400 canonical functions, ≥ 50 imports,
+    /// ≤ 300 KB — is asserted by `tests/sparse_envelope.rs` rather than
+    /// promised here, because a fixture that drifts out of its regime is worse
+    /// than no fixture: it looks like coverage.
+    SparseCode,
     /// [`ElfKind::SharedObject`] with **`e_entry = 0`** — a shared object built
     /// with no entry point, which is the ordinary case for one.
     ///
@@ -163,9 +181,17 @@ impl ElfKind {
     /// Offset of the entry point inside `.text` — nonzero only where the
     /// routine order moved `_start` off the front (§11.6's relinked variant).
     fn entry_offset(self) -> u64 {
+        // The sparse kind puts `_start` first by construction, so its entry is
+        // `.text + 0` like every non-code kind's.
         self.routines()
             .map(|order| code::text_blob(order, None).offset_of("_start"))
             .unwrap_or(0)
+    }
+
+    /// Is this the sparse kind? A predicate rather than a repeated `==`, for
+    /// the same reason [`ElfKind::shared_object`] is one.
+    fn sparse(self) -> bool {
+        matches!(self, ElfKind::SparseCode)
     }
 
     /// Is this one of the shared-object shapes? Both emit the same tables; they
@@ -360,7 +386,31 @@ impl Layout {
 }
 
 fn dynsyms(spec: &ElfSpec) -> Vec<DynSym> {
+    // The sparse kind's sixty undefined symbols, versioned against whichever
+    // of the three verneed stanzas their library owns. Built rather than
+    // written out because the pairing is `sparse::IMPORTS`' business and a
+    // second copy here would be a second answer.
+    if spec.kind.sparse() {
+        return sparse::IMPORTS
+            .iter()
+            .map(|(library, symbol)| DynSym {
+                name: symbol,
+                define: None,
+                size: 0,
+                stt: STT_FUNC,
+                // Index 0 is local and 1 is VER_NDX_GLOBAL, so the stanzas
+                // start at 2 — the same numbering every other kind uses.
+                version: 2 + sparse::LIBRARIES
+                    .iter()
+                    .position(|candidate| candidate == library)
+                    .expect("every import's library is declared")
+                    as u16,
+            })
+            .collect();
+    }
     match spec.kind {
+        // Handled above.
+        ElfKind::SparseCode => Vec::new(),
         // The code-bearing kinds import the same two libraries as `DynExec`
         // (so the PLT, the versioned imports and the thunk scan are all still
         // exercised) and define no `.text` symbols dynamically: their function
@@ -502,6 +552,25 @@ fn needed_only(spec: &ElfSpec) -> &'static [&'static str] {
 }
 
 fn verneeds(spec: &ElfSpec) -> Vec<Verneed> {
+    if spec.kind.sparse() {
+        return vec![
+            Verneed {
+                file: "libc.so.6",
+                version: "GLIBC_2.2.5",
+                index: 2,
+            },
+            Verneed {
+                file: "libm.so.6",
+                version: "GLIBC_2.35",
+                index: 3,
+            },
+            Verneed {
+                file: "libz.so.1",
+                version: "ZLIB_1.2.9",
+                index: 4,
+            },
+        ];
+    }
     if spec.dynamic() {
         vec![
             Verneed {
@@ -527,6 +596,36 @@ fn verneeds(spec: &ElfSpec) -> Vec<Verneed> {
 /// point at the wrong bytes would seed discovery with addresses that are not
 /// function starts, which is a worse lie than having no symbols at all.
 fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
+    if spec.kind.sparse() {
+        // Locals first, then globals: `sh_info` is the index of the first
+        // global, and a table that interleaves them makes `readelf` warn.
+        // `_start` and every eighth body are global, which is the mix a real
+        // image has after the linker has hidden most of a translation unit.
+        let blob = sparse::text_blob(None);
+        let mut rows: Vec<SymRow> = vec![("sparse.S", None, 0, 0, 0, STT_FILE)];
+        let mut globals: Vec<SymRow> = Vec::new();
+        for (index, (name, offset, length)) in blob.functions.iter().enumerate() {
+            let row: SymRow = (
+                name,
+                Some(".text"),
+                *offset,
+                *length,
+                if index == 0 || index % 8 == 0 {
+                    STB_GLOBAL
+                } else {
+                    0
+                },
+                STT_FUNC,
+            );
+            if row.4 == STB_GLOBAL {
+                globals.push(row);
+            } else {
+                rows.push(row);
+            }
+        }
+        rows.extend(globals);
+        return rows;
+    }
     if let Some(order) = spec.kind.routines() {
         let blob = code::text_blob(order, None);
         // ELF requires every local symbol before every global one (`sh_info`
@@ -568,7 +667,10 @@ fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
     }
     match spec.kind {
         // Handled above.
-        ElfKind::CodeRich | ElfKind::CodeRichRelinked | ElfKind::CodeRichRebased => Vec::new(),
+        ElfKind::CodeRich
+        | ElfKind::CodeRichRelinked
+        | ElfKind::CodeRichRebased
+        | ElfKind::SparseCode => Vec::new(),
         ElfKind::DynExec | ElfKind::PieUnstripped => vec![
             ("fixture.c", None, 0, 0, 0, STT_FILE),
             ("helper", Some(".text"), 0x38, 0x10, 0, STT_FUNC),
@@ -617,7 +719,14 @@ fn symtab_entries(spec: &ElfSpec) -> Vec<SymRow> {
 
 /// PLT-relocated imports, in `.rela.plt` order.
 fn plt_imports(spec: &ElfSpec) -> Vec<&'static str> {
+    if spec.kind.sparse() {
+        // Every import gets a stub, in `.dynsym` order, so the thunk scan and
+        // §5.2's `call>lib!symbol` token see sixty real targets.
+        return sparse::IMPORTS.iter().map(|(_, symbol)| *symbol).collect();
+    }
     match spec.kind {
+        // Handled above.
+        ElfKind::SparseCode => Vec::new(),
         ElfKind::CodeRich | ElfKind::CodeRichRelinked | ElfKind::CodeRichRebased => {
             vec!["puts", "cos"]
         }
@@ -689,6 +798,13 @@ struct CodeAddrs {
 /// — real, decodable x86-64 — and for every other kind it is the placeholder
 /// blob the corpus has always had.
 fn code_blob(spec: &ElfSpec, section: &str, addrs: Option<CodeAddrs>) -> Vec<u8> {
+    if section == ".text" && spec.kind.sparse() {
+        return sparse::text_blob(addrs.map(|a| sparse::Addrs {
+            text_va: a.text_va,
+            plt_va: a.plt_va,
+        }))
+        .bytes;
+    }
     if section == ".text" {
         if let Some(order) = spec.kind.routines() {
             let addrs = addrs.map(|a| code::Addrs {
@@ -820,6 +936,7 @@ pub fn build(spec: &ElfSpec) -> Vec<u8> {
             | ElfKind::CodeRich
             | ElfKind::CodeRichRelinked
             | ElfKind::CodeRichRebased
+            | ElfKind::SparseCode
     ) {
         push(
             ".interp",
@@ -1286,7 +1403,8 @@ fn program_header_count(spec: &ElfSpec) -> usize {
         | ElfKind::PieUnstripped
         | ElfKind::CodeRich
         | ElfKind::CodeRichRelinked
-        | ElfKind::CodeRichRebased => 10,
+        | ElfKind::CodeRichRebased
+        | ElfKind::SparseCode => 10,
         ElfKind::SharedObject | ElfKind::SharedObjectNoEntry => 9,
         // PHDR, LOAD×2, NOTE, GNU_EH_FRAME, GNU_STACK
         ElfKind::StaticStripped => 6,

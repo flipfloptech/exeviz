@@ -13,33 +13,54 @@
 #
 # §11.9's rules, transcribed:
 #
+# A golden is two artifacts since PR 11 (§11.3), and the split is what makes
+# these rules expressible at all: a **pixel** golden hashes the decoded RGBA8
+# buffer and answers "did the picture change"; a **provenance** golden records
+# the ordered tEXt chunks and answers "did the stamping change". Before the
+# split, `exeviz:features_format_version` — a tEXt key — made every schema-shape
+# bump change every encoded PNG while the rule forbade image goldens from moving
+# without an ANALYSIS_VERSION bump, so §12.4's own sanctioned mitigation was
+# unmergeable.
+#
 #   FORWARD
 #     1. Feature goldens may change only alongside an ANALYSIS_VERSION or
 #        FEATURES_FORMAT_VERSION bump.
-#     2. Image goldens may change only alongside the owning plate's
-#        PLATE_VERSION bump, **or** an upstream ANALYSIS_VERSION /
-#        NORMALIZATION_VERSION bump. FEATURES_FORMAT_VERSION is deliberately
-#        not an escape here: it appears in no tEXt chunk, so a pure schema-shape
-#        bump moves sidecar bytes and no pixels.
+#     2. Pixel goldens may change only alongside the owning plate's
+#        PLATE_VERSION bump, a FOUNDATION_VERSION bump, **or** an upstream
+#        ANALYSIS_VERSION / NORMALIZATION_VERSION bump. FEATURES_FORMAT_VERSION
+#        is deliberately not an escape here: a pure schema-shape bump moves
+#        sidecar bytes and provenance chunks, and no pixels.
+#     2b. Provenance goldens may change alongside **any** stamped constant,
+#        FEATURES_FORMAT_VERSION included. That is the whole point of the split.
+#     2c. The flatness freeze (§11.11) may change alongside a PLATE_VERSION or
+#        FOUNDATION_VERSION bump — "re-freezing is a version event" — or an
+#        upstream bump, which moves every pixel and therefore every pair.
 #
 #   INVERSE (staleness)
-#     3. A PLATE_VERSION bump with that plate's image goldens untouched is
+#     3. A PLATE_VERSION bump with that plate's pixel goldens untouched is
 #        stale.
+#     3b. A FOUNDATION_VERSION bump with *any* pixel golden untouched is stale:
+#        shared render code that moved no pixel anywhere is not a foundation
+#        version event (PR plan, Phase A item 3 — "and 'provably' means the
+#        golden set says so").
 #     4. An ANALYSIS_VERSION or NORMALIZATION_VERSION bump with feature goldens
-#        or *any* image golden untouched is stale. For images that is
-#        guaranteed rather than likely: every PNG carries
-#        `exeviz:analysis_version` and `exeviz:normalization_version` in its
-#        tEXt chunks (§7.4.4), and any fingerprint movement reseeds every layer
-#        (§6.1), so such a bump necessarily regenerates every image golden.
-#     5. A FEATURES_FORMAT_VERSION-only bump requires touched *feature*
-#        goldens and says nothing about image goldens — §12.4's sanctioned
-#        short-field-name migration is exactly that, and must pass with every
-#        image golden untouched.
+#        or *any* pixel golden untouched is stale. For pixels that is
+#        guaranteed rather than likely: any fingerprint movement reseeds every
+#        layer (§6.1), so such a bump necessarily regenerates every one.
+#     5. A FEATURES_FORMAT_VERSION-only bump requires touched *feature* and
+#        *provenance* goldens and must leave every pixel golden untouched —
+#        the strongest form of the rule, since it asserts that a shape change
+#        moved no pixel. §12.4's sanctioned short-field-name migration is
+#        exactly that.
 #
 # Three exemptions, all structural rather than convenient:
 #
 #   * A **new plate** (one whose PLATE_VERSION did not exist at the base) may
-#     add its goldens freely: there is nothing for it to have bumped.
+#     add its goldens freely: there is nothing for it to have bumped. The same
+#     applies to a version constant that did not exist at the base at all —
+#     introducing FOUNDATION_VERSION at 1 is not a bump from 0, because there
+#     was no 0; it licenses golden movement and imposes no staleness duty,
+#     since there is nothing for the goldens to be stale against.
 #   * An image-golden row recording `error` carries no PNG — the fixture is one
 #     §9.1 refuses to identify — so rule 4 cannot require it to change.
 #   * A **new fixture** may add its goldens freely. Every rule here is about
@@ -68,8 +89,11 @@
 set -euo pipefail
 
 FEATURE_GOLDEN_DIR="exeviz-core/tests/golden"
-IMAGE_GOLDEN="exeviz-cli/tests/golden/images.txt"
+PIXEL_GOLDEN="exeviz-cli/tests/golden/pixels.txt"
+PROVENANCE_GOLDEN="exeviz-cli/tests/golden/provenance.txt"
+FLATNESS_GOLDEN="exeviz-cli/tests/golden/flatness.txt"
 VERSION_FILE="exeviz-core/src/features/version.rs"
+FOUNDATION_FILE="exeviz-render/src/version.rs"
 PLATE_GLOB="exeviz-render/src/plates/*/mod.rs"
 
 failures=0
@@ -104,21 +128,26 @@ plates_on_disk() {
     done
 }
 
-# The (plate, size, fixture) key of a golden row — everything but the hash.
+# The key of a pixel-golden row — everything but the hash.
 row_key() {
-    awk '{ print $1, $2, $3 }'
+    awk '{ print $1, $2, $3, $4 }'
 }
 
-# Non-comment, non-blank lines of the image-golden table, at a ref or on disk.
-image_rows() {
-    local ref="$1" text
+# Non-comment, non-blank lines of a golden table, at a ref or on disk.
+table_rows() {
+    local ref="$1" path="$2" text
     if [ "$ref" = "WORKTREE" ]; then
-        [ -f "$IMAGE_GOLDEN" ] || return 0
-        text=$(cat -- "$IMAGE_GOLDEN")
+        [ -f "$path" ] || return 0
+        text=$(cat -- "$path")
     else
-        text=$(git show "$ref:$IMAGE_GOLDEN" 2>/dev/null) || return 0
+        text=$(git show "$ref:$path" 2>/dev/null) || return 0
     fi
     grep -vE '^\s*(#|$)' <<<"$text" || true
+}
+
+# The pixel-golden rows, whose key is (plate, set, size, fixture).
+image_rows() {
+    table_rows "$1" "$PIXEL_GOLDEN"
 }
 
 # The subset of `rows` whose (plate, size, fixture) key is in `keys`, sorted so
@@ -168,12 +197,15 @@ check() {
     local base="$1"
 
     local fmt_before fmt_after analysis_before analysis_after norm_before norm_after
+    local foundation_before foundation_after
     fmt_before=$(const_at "$base" "$VERSION_FILE" FEATURES_FORMAT_VERSION)
     fmt_after=$(const_at WORKTREE "$VERSION_FILE" FEATURES_FORMAT_VERSION)
     analysis_before=$(const_at "$base" "$VERSION_FILE" ANALYSIS_VERSION)
     analysis_after=$(const_at WORKTREE "$VERSION_FILE" ANALYSIS_VERSION)
     norm_before=$(const_at "$base" "$VERSION_FILE" NORMALIZATION_VERSION)
     norm_after=$(const_at WORKTREE "$VERSION_FILE" NORMALIZATION_VERSION)
+    foundation_before=$(const_at "$base" "$FOUNDATION_FILE" FOUNDATION_VERSION)
+    foundation_after=$(const_at WORKTREE "$FOUNDATION_FILE" FOUNDATION_VERSION)
 
     # `cond && var=1` would abort the whole script under `set -e` whenever the
     # condition is false, so every one of these is an explicit `if`.
@@ -182,6 +214,16 @@ check() {
     if [ "$analysis_before" != "$analysis_after" ]; then analysis_bumped=1; fi
     if [ "$norm_before" != "$norm_after" ]; then norm_bumped=1; fi
     local upstream_bumped=$((analysis_bumped | norm_bumped))
+
+    # A constant absent at the base was *introduced*, not bumped: it licenses
+    # golden movement and carries no staleness duty (see the exemptions).
+    local foundation_bumped=0 foundation_new=0
+    if [ -z "$foundation_before" ] && [ -n "$foundation_after" ]; then
+        foundation_new=1
+    elif [ "$foundation_before" != "$foundation_after" ]; then
+        foundation_bumped=1
+    fi
+    local foundation_licenses=$((foundation_bumped | foundation_new))
 
     # "Moved", not merely "changed": rows appended for a new fixture are a new
     # input, and neither licence nor obligation attaches to them.
@@ -204,6 +246,7 @@ check() {
     rows_after=$(image_rows WORKTREE)
 
     local id path before after plate_bumped plate_rows_before plate_rows_after
+    local plate_pixels_moved=0
     while IFS=$'\t' read -r id path; do
         [ -n "$id" ] || continue
         before=$(const_at "$base" "$path" PLATE_VERSION)
@@ -229,13 +272,14 @@ check() {
 
         if [ "$shared_before" != "$shared_after" ]; then
             # --- rule 2 ---
-            if [ "$plate_bumped" = 0 ] && [ "$upstream_bumped" = 0 ]; then
-                fail "image goldens for plate \`$id\` changed with no PLATE_VERSION bump and no upstream ANALYSIS_VERSION/NORMALIZATION_VERSION bump (§11.9 rule 2)"
+            if [ "$plate_bumped" = 0 ] && [ "$upstream_bumped" = 0 ] && [ "$foundation_licenses" = 0 ]; then
+                fail "pixel goldens for plate \`$id\` changed with no PLATE_VERSION bump, no FOUNDATION_VERSION bump and no upstream ANALYSIS_VERSION/NORMALIZATION_VERSION bump (§11.9 rule 2)"
             fi
+            plate_pixels_moved=1
         else
             # --- rule 3 ---
             if [ "$plate_bumped" = 1 ]; then
-                fail "plate \`$id\` bumped PLATE_VERSION $before → $after with its image goldens untouched — stale (§11.9 rule 3)"
+                fail "plate \`$id\` bumped PLATE_VERSION $before → $after with its pixel goldens untouched — stale (§11.9 rule 3)"
             fi
         fi
     done < <(plates_on_disk)
@@ -254,9 +298,59 @@ check() {
             <(join_rows "$(grep -v ' error$' <<<"$rows_before")" "$common") \
             <(join_rows "$(grep -v ' error$' <<<"$rows_after")" "$common") || true)
         if [ -n "$unchanged" ]; then
-            fail "ANALYSIS_VERSION/NORMALIZATION_VERSION bumped, but $(wc -l <<<"$unchanged") image golden row(s) are unchanged — every PNG embeds those constants, so all of them must move (§11.9 rule 4):"$'\n'"$(head -3 <<<"$unchanged")"
+            fail "ANALYSIS_VERSION/NORMALIZATION_VERSION bumped, but $(wc -l <<<"$unchanged") pixel golden row(s) are unchanged — every render reseeds from the fingerprint, so all of them must move (§11.9 rule 4):"$'\n'"$(head -3 <<<"$unchanged")"
         fi
     fi
+
+    # --- rule 3b: a FOUNDATION_VERSION bump that moved no pixel --------------
+    # Shared render code that provably cannot move a pixel is not a foundation
+    # version event, and the golden set is what "provably" means.
+    if [ "$foundation_bumped" = 1 ] && [ "$plate_pixels_moved" = 0 ] && [ -n "$rows_before" ]; then
+        fail "FOUNDATION_VERSION bumped $foundation_before → $foundation_after with every pixel golden untouched — stale (§11.9 rule 3b). A shared change that moves no pixel is not a FOUNDATION_VERSION event."
+    fi
+
+    # --- rule 5: a schema-shape bump must move provenance and no pixel -------
+    local provenance_moved=0 flatness_moved=0
+    if moved "$base" "$PROVENANCE_GOLDEN"; then provenance_moved=1; fi
+    if moved "$base" "$FLATNESS_GOLDEN"; then flatness_moved=1; fi
+
+    local any_stamp_bumped=$((fmt_bumped | upstream_bumped | foundation_licenses))
+    if [ "$provenance_moved" = 1 ] && [ "$any_stamp_bumped" = 0 ]; then
+        # A plate's own bump is a stamped constant too (`exeviz:plate_version`).
+        if ! any_plate_bumped "$base"; then
+            fail "provenance goldens changed with no stamped constant bumped (§11.9 rule 2b)"
+        fi
+    fi
+    if [ "$fmt_bumped" = 1 ] && [ "$upstream_bumped" = 0 ] && [ "$foundation_licenses" = 0 ]; then
+        if [ "$provenance_moved" = 0 ]; then
+            fail "a FEATURES_FORMAT_VERSION-only bump must move the provenance goldens — `exeviz:features_format_version` is a tEXt key (§11.9 rule 5)"
+        fi
+        if [ "$plate_pixels_moved" = 1 ]; then
+            fail "a FEATURES_FORMAT_VERSION-only bump moved a pixel golden — a shape change moves no pixel (§11.9 rule 5)"
+        fi
+    fi
+
+    # --- rule 2c: re-freezing the flatness gate is a version event -----------
+    if [ "$flatness_moved" = 1 ] && [ "$any_stamp_bumped" = 0 ]; then
+        if ! any_plate_bumped "$base"; then
+            fail "the flatness freeze changed with no PLATE_VERSION or FOUNDATION_VERSION bump — re-freezing is a version event (§11.11.4)"
+        fi
+    fi
+}
+
+# Did any plate on disk bump its PLATE_VERSION against the base?
+any_plate_bumped() {
+    local base="$1" id path before after
+    while IFS=$'\t' read -r id path; do
+        [ -n "$id" ] || continue
+        before=$(const_at "$base" "$path" PLATE_VERSION)
+        after=$(const_at WORKTREE "$path" PLATE_VERSION)
+        [ -z "$before" ] && continue
+        if [ "$before" != "$after" ]; then
+            return 0
+        fi
+    done < <(plates_on_disk)
+    return 1
 }
 
 # --- self-test ---------------------------------------------------------------
@@ -278,7 +372,8 @@ selftest() {
     git config user.email selftest@exeviz
     git config user.name selftest
     mkdir -p "$(dirname "$VERSION_FILE")" "$FEATURE_GOLDEN_DIR" \
-        "$(dirname "$IMAGE_GOLDEN")" exeviz-render/src/plates/tapestry
+        "$(dirname "$PIXEL_GOLDEN")" "$(dirname "$FOUNDATION_FILE")" \
+        exeviz-render/src/plates/tapestry
     cat >"$VERSION_FILE" <<'EOF'
 pub const FEATURES_FORMAT_VERSION: u32 = 1;
 pub const ANALYSIS_VERSION: u32 = 5;
@@ -288,12 +383,23 @@ EOF
 pub const PLATE_VERSION: u32 = 1;
 pub const ID: &str = "tapestry";
 EOF
+    cat >"$FOUNDATION_FILE" <<'EOF'
+pub const FOUNDATION_VERSION: u32 = 1;
+EOF
     echo '{"golden":1}' >"$FEATURE_GOLDEN_DIR/features.json"
-    cat >"$IMAGE_GOLDEN" <<'EOF'
+    cat >"$PIXEL_GOLDEN" <<'EOF'
 # header
-tapestry   512   a.elf   aaaa
-tapestry   512   b.elf   bbbb
-tapestry   512   c.bin   error
+tapestry   fast   512   a.elf   aaaa
+tapestry   fast   512   b.elf   bbbb
+tapestry   fast   512   c.bin   error
+EOF
+    cat >"$PROVENANCE_GOLDEN" <<'EOF'
+# header
+tapestry   512   a.elf   exeviz:tool_version=0.0.0-golden;exeviz:foundation_version=1
+EOF
+    cat >"$FLATNESS_GOLDEN" <<'EOF'
+# header
+tapestry   a.elf   10.000   5.00   13225
 EOF
     mkdir -p scripts
     git add -A
@@ -316,17 +422,17 @@ EOF
 
     expect pass "an untouched tree"
 
-    sed -i 's/aaaa/cccc/' "$IMAGE_GOLDEN"
-    expect fail "an image golden changed with no version bump (rule 2)"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
+    expect fail "a pixel golden changed with no version bump (rule 2)"
     reset
 
-    sed -i 's/aaaa/cccc/' "$IMAGE_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
     sed -i 's/PLATE_VERSION: u32 = 1/PLATE_VERSION: u32 = 2/' exeviz-render/src/plates/tapestry/mod.rs
-    expect pass "an image golden changed alongside a PLATE_VERSION bump"
+    expect pass "a pixel golden changed alongside a PLATE_VERSION bump"
     reset
 
     sed -i 's/PLATE_VERSION: u32 = 1/PLATE_VERSION: u32 = 2/' exeviz-render/src/plates/tapestry/mod.rs
-    expect fail "a PLATE_VERSION bump with untouched image goldens (rule 3)"
+    expect fail "a PLATE_VERSION bump with untouched pixel goldens (rule 3)"
     reset
 
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
@@ -335,45 +441,82 @@ EOF
 
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
-    expect fail "an ANALYSIS_VERSION bump that left image goldens behind (rule 4)"
+    expect fail "an ANALYSIS_VERSION bump that left pixel goldens behind (rule 4)"
 
-    sed -i 's/aaaa/cccc/;s/bbbb/dddd/' "$IMAGE_GOLDEN"
+    sed -i 's/aaaa/cccc/;s/bbbb/dddd/' "$PIXEL_GOLDEN"
     expect pass "an ANALYSIS_VERSION bump that moved every golden — the error row is exempt"
     reset
 
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/FEATURES_FORMAT_VERSION: u32 = 1/FEATURES_FORMAT_VERSION: u32 = 2/' "$VERSION_FILE"
-    expect pass "a FEATURES_FORMAT_VERSION-only bump leaves image goldens alone (rule 5)"
+    sed -i 's/foundation_version=1/foundation_version=1;exeviz:features_format_version=2/' "$PROVENANCE_GOLDEN"
+    expect pass "a FEATURES_FORMAT_VERSION-only bump moves provenance and no pixel (rule 5)"
+    reset
+
+    # --- the PR 11 rules ---
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/FEATURES_FORMAT_VERSION: u32 = 1/FEATURES_FORMAT_VERSION: u32 = 2/' "$VERSION_FILE"
+    expect fail "a FEATURES_FORMAT_VERSION-only bump that left provenance behind (rule 5)"
+    reset
+
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/FEATURES_FORMAT_VERSION: u32 = 1/FEATURES_FORMAT_VERSION: u32 = 2/' "$VERSION_FILE"
+    sed -i 's/foundation_version=1/foundation_version=1;x=2/' "$PROVENANCE_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
+    expect fail "a FEATURES_FORMAT_VERSION-only bump that moved a pixel (rule 5)"
+    reset
+
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
+    sed -i 's/FOUNDATION_VERSION: u32 = 1/FOUNDATION_VERSION: u32 = 2/' "$FOUNDATION_FILE"
+    expect pass "a pixel golden changed alongside a FOUNDATION_VERSION bump (rule 2)"
+    reset
+
+    sed -i 's/FOUNDATION_VERSION: u32 = 1/FOUNDATION_VERSION: u32 = 2/' "$FOUNDATION_FILE"
+    expect fail "a FOUNDATION_VERSION bump that moved no pixel (rule 3b)"
+    reset
+
+    sed -i 's/10.000/2.000/' "$FLATNESS_GOLDEN"
+    expect fail "a flatness re-freeze with no version bump (rule 2c)"
+    reset
+
+    sed -i 's/10.000/2.000/' "$FLATNESS_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
+    sed -i 's/PLATE_VERSION: u32 = 1/PLATE_VERSION: u32 = 2/' exeviz-render/src/plates/tapestry/mod.rs
+    expect pass "a flatness re-freeze alongside a PLATE_VERSION bump (rule 2c)"
+    reset
+
+    sed -i 's/exeviz:foundation_version=1/exeviz:foundation_version=9/' "$PROVENANCE_GOLDEN"
+    expect fail "a provenance golden changed with no stamped constant bumped (rule 2b)"
     reset
 
     # --- the new-fixture exemption ---
     printf '{"golden":1,"extra":true}\n' >"$FEATURE_GOLDEN_DIR/added.json"
-    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    printf 'tapestry   fast   512   d.elf   dddd\n' >>"$PIXEL_GOLDEN"
     expect pass "a new fixture adds a feature golden and an image row, no bump"
     rm -f "$FEATURE_GOLDEN_DIR/added.json"
     reset
 
-    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
+    printf 'tapestry   fast   512   d.elf   dddd\n' >>"$PIXEL_GOLDEN"
     expect pass "a new fixture adds a row without any version bump"
     reset
 
-    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
-    sed -i 's/aaaa/cccc/' "$IMAGE_GOLDEN"
+    printf 'tapestry   fast   512   d.elf   dddd\n' >>"$PIXEL_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
     expect fail "a new row does not license moving an existing one (rule 2)"
     reset
 
     # …and a new fixture does not excuse an upstream bump from moving the rest.
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
-    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
-    sed -i 's/aaaa/cccc/' "$IMAGE_GOLDEN"
+    printf 'tapestry   fast   512   d.elf   dddd\n' >>"$PIXEL_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
     expect fail "an ANALYSIS_VERSION bump still requires every pre-existing row to move"
     reset
 
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
-    printf 'tapestry   512   d.elf   dddd\n' >>"$IMAGE_GOLDEN"
-    sed -i 's/aaaa/cccc/;s/bbbb/eeee/' "$IMAGE_GOLDEN"
+    printf 'tapestry   fast   512   d.elf   dddd\n' >>"$PIXEL_GOLDEN"
+    sed -i 's/aaaa/cccc/;s/bbbb/eeee/' "$PIXEL_GOLDEN"
     expect pass "…and passes once they all have, new row included"
     reset
 

@@ -5,7 +5,7 @@
 //! reason — because two properties of the output file are part of the
 //! determinism promise and neither is reachable from a higher-level encoder:
 //!
-//! * **Ordered `tEXt` provenance chunks.** Ten keys, in the fixed order of
+//! * **Ordered `tEXt` provenance chunks.** Eleven keys, in the fixed order of
 //!   §7.4.4, written before `IDAT`. The `png` crate emits
 //!   `Info::uncompressed_latin1_text` in insertion order, so "ordered" here
 //!   means "in the order [`PngMetadata::text_chunks`] returns them", which is
@@ -37,20 +37,40 @@ use crate::plate::Plate;
 
 /// The `tEXt` keys of §7.4.4, in their normative order.
 ///
-/// The last two are conditional — they appear only when the mandala sets them
-/// — but their *position* is fixed, which is what this constant pins.
-pub const TEXT_KEYS: [&str; 10] = [
+/// The last is conditional — `exeviz:caps` appears only when a render cap
+/// actually bound — but its *position* is fixed, which is what this constant
+/// pins. The score plate appends four more at 12–15 when it lands (PR 24).
+///
+/// # What changed at `FOUNDATION_VERSION` 1
+///
+/// Two keys went and two arrived. `exeviz:chords_capped` and
+/// `exeviz:sections_merged` were the **mandala's**, and the mandala is
+/// dropped; a key per cap per plate would be unmanageable at twelve plates,
+/// so §7.4.4 replaces them with one ordered [`TEXT_KEY_CAPS`] list, "both
+/// smaller and easier to assert in a golden". `exeviz:foundation_version`
+/// arrives at slot 5 so that an artifact records which foundation drew it
+/// (§2.5) — and it is inserted in the middle rather than appended because the
+/// order groups the version stamps together, and slot order is the
+/// specification.
+pub const TEXT_KEYS: [&str; 11] = [
     "exeviz:tool_version",
     "exeviz:analysis_version",
     "exeviz:normalization_version",
+    "exeviz:features_format_version",
+    "exeviz:foundation_version",
     "exeviz:plate",
     "exeviz:plate_version",
     "exeviz:fingerprint",
     "exeviz:fingerprint_kind",
     "exeviz:input",
-    "exeviz:chords_capped",
-    "exeviz:sections_merged",
+    "exeviz:caps",
 ];
+
+/// Index of `exeviz:caps` in [`TEXT_KEYS`] — the one conditional key.
+pub const TEXT_KEY_CAPS: usize = 10;
+
+/// Separator between cap names in `exeviz:caps` (§7.4.4).
+pub const CAPS_SEPARATOR: &str = ",";
 
 /// The character every scalar outside the printable repertoire becomes
 /// (§7.4.4, §2.4.4).
@@ -134,6 +154,14 @@ pub struct PngMetadata {
     pub analysis_version: u32,
     /// `Identity::normalization_version` (§2.5).
     pub normalization_version: u32,
+    /// `Features::format_version` (§2.5) — stamped since
+    /// `FOUNDATION_VERSION` 1, and the key whose presence made the golden
+    /// split necessary: a schema-shape bump changes every encoded PNG and no
+    /// pixel (§11.3, §11.9).
+    pub features_format_version: u32,
+    /// [`FOUNDATION_VERSION`](crate::FOUNDATION_VERSION), the shared render
+    /// code that drew this image (§2.5).
+    pub foundation_version: u32,
     /// The plate's `id()`.
     pub plate: String,
     /// The plate's `version()` — its `PLATE_VERSION` (§2.5).
@@ -144,10 +172,14 @@ pub struct PngMetadata {
     pub fingerprint_kind: FingerprintKind,
     /// `InputInfo::filename`, transliterated on the way out (§7.4.4).
     pub input: String,
-    /// Mandala only: the §7.2.5 chord cap bound this render.
-    pub chords_capped: bool,
-    /// Mandala only: §7.2.1 merged sections into the residue arc.
-    pub sections_merged: bool,
+    /// The §12.3 render caps that **bound** this render, as their names, in
+    /// that table's order for this plate.
+    ///
+    /// Empty for a render no cap bound, which is the common case and which
+    /// omits the key entirely. The plate supplies the names — it is the only
+    /// thing that knows whether a cap bound — and it supplies them already
+    /// ordered, because §12.3 fixes the order per plate.
+    pub caps: Vec<String>,
 }
 
 impl PngMetadata {
@@ -165,28 +197,49 @@ impl PngMetadata {
             tool_version: features.tool_version.clone(),
             analysis_version: features.analysis_version,
             normalization_version: features.identity.normalization_version,
+            features_format_version: features.format_version,
+            foundation_version: crate::FOUNDATION_VERSION,
             plate: plate_id.to_owned(),
             plate_version,
             fingerprint: features.identity.fingerprint.clone(),
             fingerprint_kind: features.identity.kind,
             input: features.input.filename.clone(),
-            chords_capped: false,
-            sections_merged: false,
+            caps: Vec::new(),
         }
     }
 
-    /// Record that the §7.2.5 chord cap bound this render.
+    /// Record the §12.3 caps that bound this render, in the plate's own
+    /// order.
+    ///
+    /// Names are transliterated and de-duplicated but **not sorted**: §7.4.4
+    /// says "in that table's order", and §12.3's order is per plate, so
+    /// sorting here would replace the specification with alphabetical
+    /// coincidence.
     #[must_use]
-    pub fn with_chords_capped(mut self, capped: bool) -> Self {
-        self.chords_capped = capped;
+    pub fn with_caps<I, S>(mut self, caps: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.caps = Vec::new();
+        for cap in caps {
+            let name = transliterate_latin1(cap.as_ref());
+            if name.is_empty() || self.caps.contains(&name) {
+                continue;
+            }
+            self.caps.push(name);
+        }
         self
     }
 
-    /// Record that §7.2.1 merged sections into the residue arc.
+    /// The `exeviz:caps` value, or `None` when no cap bound.
     #[must_use]
-    pub fn with_sections_merged(mut self, merged: bool) -> Self {
-        self.sections_merged = merged;
-        self
+    pub fn caps_value(&self) -> Option<String> {
+        if self.caps.is_empty() {
+            None
+        } else {
+            Some(self.caps.join(CAPS_SEPARATOR))
+        }
     }
 
     /// How `FingerprintKind` is spelled in `exeviz:fingerprint_kind`.
@@ -203,25 +256,24 @@ impl PngMetadata {
     /// The `tEXt` chunks, in §7.4.4's order, with every value already
     /// transliterated to Latin-1.
     ///
-    /// The two conditional keys are present only when true, exactly as §7.4.4
-    /// specifies ("present only when `\"true\"`").
+    /// `exeviz:caps` is present only when a cap bound, exactly as §7.4.4
+    /// specifies.
     #[must_use]
     pub fn text_chunks(&self) -> Vec<(&'static str, String)> {
         let mut chunks = vec![
             (TEXT_KEYS[0], transliterate_latin1(&self.tool_version)),
             (TEXT_KEYS[1], self.analysis_version.to_string()),
             (TEXT_KEYS[2], self.normalization_version.to_string()),
-            (TEXT_KEYS[3], transliterate_latin1(&self.plate)),
-            (TEXT_KEYS[4], self.plate_version.to_string()),
-            (TEXT_KEYS[5], transliterate_latin1(&self.fingerprint)),
-            (TEXT_KEYS[6], self.fingerprint_kind_text().to_owned()),
-            (TEXT_KEYS[7], transliterate_latin1(&self.input)),
+            (TEXT_KEYS[3], self.features_format_version.to_string()),
+            (TEXT_KEYS[4], self.foundation_version.to_string()),
+            (TEXT_KEYS[5], transliterate_latin1(&self.plate)),
+            (TEXT_KEYS[6], self.plate_version.to_string()),
+            (TEXT_KEYS[7], transliterate_latin1(&self.fingerprint)),
+            (TEXT_KEYS[8], self.fingerprint_kind_text().to_owned()),
+            (TEXT_KEYS[9], transliterate_latin1(&self.input)),
         ];
-        if self.chords_capped {
-            chunks.push((TEXT_KEYS[8], "true".to_owned()));
-        }
-        if self.sections_merged {
-            chunks.push((TEXT_KEYS[9], "true".to_owned()));
+        if let Some(caps) = self.caps_value() {
+            chunks.push((TEXT_KEYS[TEXT_KEY_CAPS], caps));
         }
         chunks
     }
@@ -390,6 +442,28 @@ pub fn encode_owned(pixmap: Pixmap, metadata: &PngMetadata) -> Result<Vec<u8>, P
     let mut bytes = Vec::new();
     encode_owned_to(&mut bytes, pixmap, metadata)?;
     Ok(bytes)
+}
+
+/// The **decoded** RGBA8 buffer of a PNG this crate wrote, row-major.
+///
+/// §11.3 defines a pixel golden as "BLAKE3 of the *decoded* RGBA8 buffer", and
+/// this is that buffer. It lives beside the encoder for the reason every
+/// reader in this module does: a golden that hashed a decode from somewhere
+/// else would be asserting that two crates agree, which is a different
+/// property from the one it is for.
+///
+/// Returns `None` for anything this crate could not have written — a stream
+/// that is not a PNG, or one that is not 8-bit RGBA.
+#[must_use]
+pub fn decode_rgba8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut reader = png::Decoder::new(bytes).read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    buffer.truncate(info.buffer_size());
+    Some((info.width, info.height, buffer))
 }
 
 /// The chunk types of a PNG stream, in file order — a small reader used by
@@ -648,35 +722,71 @@ mod tests {
     fn text_chunks_are_in_the_normative_order() {
         let chunks = metadata().text_chunks();
         let keys: Vec<&str> = chunks.iter().map(|(key, _)| *key).collect();
-        assert_eq!(keys, &TEXT_KEYS[..8]);
+        assert_eq!(keys, &TEXT_KEYS[..TEXT_KEY_CAPS]);
+        // The two version stamps this key set exists for (§2.5): the schema's
+        // shape and the foundation that drew the pixels.
+        let value = |key: &str| {
+            chunks
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            value("exeviz:foundation_version").as_deref(),
+            Some(crate::FOUNDATION_VERSION.to_string().as_str())
+        );
+        assert_eq!(
+            value("exeviz:features_format_version").as_deref(),
+            Some(
+                exeviz_core::features::FEATURES_FORMAT_VERSION
+                    .to_string()
+                    .as_str()
+            )
+        );
+        // The mandala's two keys are gone with the mandala (§7.4.4).
+        assert!(!TEXT_KEYS.contains(&"exeviz:chords_capped"));
+        assert!(!TEXT_KEYS.contains(&"exeviz:sections_merged"));
     }
 
     #[test]
-    fn conditional_keys_appear_only_when_true_and_keep_their_positions() {
+    fn caps_appear_only_when_one_bound_and_keep_the_plates_own_order() {
         let plain = metadata();
-        assert_eq!(plain.text_chunks().len(), 8);
+        assert_eq!(plain.text_chunks().len(), TEXT_KEY_CAPS);
+        assert_eq!(plain.caps_value(), None);
 
-        let capped = metadata().with_chords_capped(true);
+        // §7.4.4: "a comma-separated list of the cap names from §12.3, in that
+        // table's order" — the plate's order, not alphabetical.
+        let capped = metadata().with_caps(["murmuration_birds", "murmuration_springs"]);
+        assert_eq!(
+            capped.caps_value().as_deref(),
+            Some("murmuration_birds,murmuration_springs")
+        );
         let keys: Vec<&str> = capped.text_chunks().iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys.last(), Some(&"exeviz:chords_capped"));
-
-        let both = metadata()
-            .with_chords_capped(true)
-            .with_sections_merged(true);
-        let keys: Vec<&str> = both.text_chunks().iter().map(|(k, _)| *k).collect();
         assert_eq!(keys, TEXT_KEYS);
+        assert_eq!(keys.last(), Some(&"exeviz:caps"));
 
-        // sections_merged alone still lands in position 10, not position 9.
-        let merged = metadata().with_sections_merged(true);
-        let keys: Vec<&str> = merged.text_chunks().iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys.last(), Some(&"exeviz:sections_merged"));
-        assert!(!keys.contains(&"exeviz:chords_capped"));
+        let reversed = metadata().with_caps(["specimen_symbionts", "specimen_segments"]);
+        assert_eq!(
+            reversed.caps_value().as_deref(),
+            Some("specimen_symbionts,specimen_segments"),
+            "the list is the plate's order, never sorted"
+        );
+
+        // Duplicates, empties and non-Latin-1 names are handled on the way in,
+        // because a `tEXt` value has one encoding rule and a duplicate cap
+        // name is a plate bug that must not produce a malformed golden.
+        let awkward = metadata().with_caps(["a", "a", "", "b\u{1F980}"]);
+        assert_eq!(awkward.caps_value().as_deref(), Some("a,b?"));
+        assert_eq!(
+            metadata().with_caps(Vec::<String>::new()).caps_value(),
+            None
+        );
     }
 
     #[test]
     fn metadata_comes_from_the_sidecar() {
         let features = sample_features();
-        let meta = PngMetadata::for_plate(&features, "mandala", 3);
+        let meta = PngMetadata::for_plate(&features, "specimen", 3);
         assert_eq!(meta.tool_version, features.tool_version);
         assert_eq!(meta.analysis_version, features.analysis_version);
         assert_eq!(
@@ -684,7 +794,9 @@ mod tests {
             features.identity.normalization_version
         );
         assert_eq!(meta.fingerprint, features.identity.fingerprint);
-        assert_eq!(meta.plate, "mandala");
+        assert_eq!(meta.features_format_version, features.format_version);
+        assert_eq!(meta.foundation_version, crate::FOUNDATION_VERSION);
+        assert_eq!(meta.plate, "specimen");
         assert_eq!(meta.plate_version, 3);
     }
 
@@ -723,10 +835,10 @@ mod tests {
 
     #[test]
     fn text_chunks_land_in_the_file_in_order_and_before_the_pixels() {
-        let bytes = encode(&pixmap(), &metadata().with_chords_capped(true)).unwrap();
+        let bytes = encode(&pixmap(), &metadata().with_caps(["tapestry_cells"])).unwrap();
         let written = text_chunks_of(&bytes).unwrap();
         let expected: Vec<(String, String)> = metadata()
-            .with_chords_capped(true)
+            .with_caps(["tapestry_cells"])
             .text_chunks()
             .into_iter()
             .map(|(key, value)| ((*key).to_owned(), value))
@@ -826,6 +938,26 @@ mod tests {
     fn chunk_readers_reject_what_they_did_not_write() {
         assert!(chunk_types(b"not a png").is_none());
         assert!(text_chunks_of(&[]).is_none());
+        assert!(decode_rgba8(b"not a png").is_none());
+        assert!(decode_rgba8(&[]).is_none());
+    }
+
+    /// §11.3's pixel golden is the *decoded* buffer, so the decoder has to
+    /// give back exactly what the pixmap held.
+    #[test]
+    fn decoding_returns_the_pixmap_the_encoder_was_given() {
+        let pixmap = varied_pixmap();
+        let expected = pixmap.clone().take_demultiplied();
+        let bytes = encode(&pixmap, &metadata()).unwrap();
+        let (width, height, decoded) = decode_rgba8(&bytes).expect("our own PNG decodes");
+        assert_eq!((width, height), (pixmap.width(), pixmap.height()));
+        assert_eq!(decoded, expected);
+        // …and the provenance is not in it: two renders that differ only in a
+        // `tEXt` value decode to the same pixels, which is the whole licence
+        // for splitting the golden (§11.3).
+        let other = encode(&pixmap, &metadata().with_caps(["tapestry_cells"])).unwrap();
+        assert_ne!(bytes, other);
+        assert_eq!(decode_rgba8(&other).map(|d| d.2), Some(decoded));
     }
 
     #[test]

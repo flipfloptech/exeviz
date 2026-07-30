@@ -22,10 +22,11 @@
 //! structural, and review defeated it in two lines.)
 //!
 //! [`Layout`] owns the furniture-band arithmetic. The `0.90 · size` split of
-//! §7.4.5 is normative and *both* plates derive their content geometry from
-//! it — the tapestry's square (§7.3.1) and the mandala's center and radius
-//! (§7.2.2) — so it lives in one place rather than in two plates that must
-//! agree.
+//! §7.4.5 is normative and the tapestry's content square (§7.3.1) is derived
+//! from it, so it lives in one place rather than in every plate that must
+//! agree with it. [`Layout::content_rect`] is the same arithmetic answered for
+//! any [`FurnitureMode`], and it is what §11.11.1's flatness metric measures
+//! over — "the harness reads it from there rather than re-deriving it".
 //!
 //! Every angle in this module is in radians, measured counter-clockwise from
 //! the positive x axis, and every `y` grows *downward* (canvas convention).
@@ -37,7 +38,7 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
-use crate::plate::{RenderError, RenderOpts};
+use crate::plate::{FurnitureMode, RenderError, RenderOpts};
 
 /// τ = 2π, to `f64` precision. A literal rather than a computation: it is a
 /// constant, and constants do not need a rounding argument.
@@ -51,8 +52,14 @@ pub const FURNITURE_CONTENT_FRACTION: f64 = 0.90;
 /// **off** (§7.3.1).
 pub const FULL_BLEED_CONTENT_FRACTION: f64 = 0.97;
 
-/// Mandala outer radius as a fraction of half the content region (§7.2.2).
-pub const MANDALA_RADIUS_FRACTION: f64 = 0.94;
+/// Inset applied to each edge of a full-bleed plate's canvas before the
+/// flatness metric measures it (§11.11.1).
+///
+/// `FurnitureMode::Band` plates measure over their content rectangle above the
+/// band; `Integral` and `None` plates have no band, so the metric takes the
+/// whole canvas less 1.5% on every edge — enough to exclude a border or a
+/// bleed without excluding composition.
+pub const FLATNESS_INSET_FRACTION: f64 = 0.015;
 
 /// Largest number of segments an arc is ever flattened into.
 ///
@@ -347,16 +354,89 @@ impl Layout {
         (Point::new(x, y), side)
     }
 
-    /// The mandala's center (§7.2.2).
+    /// The rectangle §11.11.1's flatness metric measures over, for a plate
+    /// with this [`FurnitureMode`].
+    ///
+    /// * `Band` — the plate's content rectangle above the band. That is the
+    ///   content square of [`Layout::content_square`], which is what the one
+    ///   `Band` plate actually fills; measuring the full width would count the
+    ///   two background gutters §7.3.1 leaves beside it.
+    /// * `Integral` and `None` — the whole canvas inset by
+    ///   [`FLATNESS_INSET_FRACTION`] on each edge.
+    ///
+    /// The metric lives in one place because an unstated convention flips the
+    /// verdict: measured on one tapestry render, the same plate gives 10.16
+    /// under the 1.5% inset and 10.24 under its own `Band` square (§11.11.2).
     #[must_use]
-    pub fn mandala_center(self) -> Point {
-        Point::new(self.size / 2.0, self.content_height() / 2.0)
+    pub fn content_rect(self, mode: FurnitureMode) -> ContentRect {
+        match mode {
+            FurnitureMode::Band => {
+                let (origin, side) = self.content_square();
+                ContentRect {
+                    x: origin.x,
+                    y: origin.y,
+                    width: side,
+                    height: side,
+                }
+            }
+            FurnitureMode::Integral | FurnitureMode::None => {
+                let inset = self.size * FLATNESS_INSET_FRACTION;
+                ContentRect {
+                    x: inset,
+                    y: inset,
+                    width: (self.size - 2.0 * inset).max(0.0),
+                    height: (self.size - 2.0 * inset).max(0.0),
+                }
+            }
+        }
     }
+}
 
-    /// The mandala's outer radius `R` (§7.2.2).
+/// An axis-aligned region of the canvas in pixels, `y` growing downward.
+///
+/// Returned by [`Layout::content_rect`]; the flatness harness (§11.11) walks
+/// its whole-pixel interior.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContentRect {
+    /// Left edge in canvas pixels.
+    pub x: f64,
+    /// Top edge in canvas pixels.
+    pub y: f64,
+    /// Width in canvas pixels.
+    pub width: f64,
+    /// Height in canvas pixels.
+    pub height: f64,
+}
+
+impl ContentRect {
+    /// The whole pixels this rectangle covers, as `(x0, y0, width, height)`
+    /// clamped into a `size × size` canvas.
+    ///
+    /// Truncating rather than rounding on both edges, so the region can never
+    /// include a pixel the rectangle only partly covers — a partly-covered
+    /// pixel on the band's edge is the band's, and §11.11.1's metric may not
+    /// measure furniture.
     #[must_use]
-    pub fn mandala_radius(self) -> f64 {
-        MANDALA_RADIUS_FRACTION * (self.content_height() / 2.0)
+    pub fn pixels(self, size: u32) -> (u32, u32, u32, u32) {
+        let clamp = |value: f64| -> f64 {
+            if value.is_finite() {
+                value.clamp(0.0, f64::from(size))
+            } else {
+                0.0
+            }
+        };
+        let left = clamp(self.x).ceil();
+        let top = clamp(self.y).ceil();
+        let right = clamp(self.x + self.width).floor();
+        let bottom = clamp(self.y + self.height).floor();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            let x0 = left as u32;
+            let y0 = top as u32;
+            let width = (right - left).max(0.0) as u32;
+            let height = (bottom - top).max(0.0) as u32;
+            (x0, y0, width, height)
+        }
     }
 }
 
@@ -569,10 +649,10 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plate::{ArcWeighting, RenderOpts};
+    use crate::plate::RenderOpts;
 
     fn opts(size: u32, furniture: bool) -> RenderOpts {
-        RenderOpts::new(size, furniture, ArcWeighting::Sqrt)
+        RenderOpts::new(size, furniture)
     }
 
     #[test]
@@ -633,12 +713,6 @@ mod tests {
             (2048.0_f64 * 0.9).to_bits()
         );
         assert_eq!(with.band_top(), Some(2048.0 * 0.9));
-        // §7.2.2: center at (0.5·size, 0.45·size), R = 0.94 × (0.90·size)/2.
-        assert_eq!(with.mandala_center(), Point::new(1024.0, 2048.0 * 0.45));
-        assert_eq!(
-            with.mandala_radius().to_bits(),
-            (0.94_f64 * (2048.0 * 0.9 / 2.0)).to_bits()
-        );
         // §7.3.1: square of side 0.90·size, horizontally centered, flush top.
         let (origin, side) = with.content_square();
         assert_eq!(side.to_bits(), (2048.0_f64 * 0.9).to_bits());
@@ -655,14 +729,57 @@ mod tests {
         assert_eq!(without.band_top(), None);
         assert!(without.band_rect().is_none());
         assert_eq!(without.content_height().to_bits(), 2048.0_f64.to_bits());
-        assert_eq!(without.mandala_center(), Point::new(1024.0, 1024.0));
-        assert_eq!(
-            without.mandala_radius().to_bits(),
-            (0.94 * 1024.0_f64).to_bits()
-        );
         let (origin, side) = without.content_square();
         assert_eq!(side.to_bits(), (2048.0_f64 * 0.97).to_bits());
         assert_eq!(origin.x.to_bits(), origin.y.to_bits());
+    }
+
+    #[test]
+    fn the_flatness_regions_are_the_two_the_metric_defines() {
+        // §11.11.1. `Band` measures the content square above the band;
+        // `Integral`/`None` measure the canvas less 1.5% on each edge. Both
+        // are exact fractions of the canvas, so these are bit comparisons.
+        let banded = Layout::new(opts(2048, true)).content_rect(FurnitureMode::Band);
+        let (origin, side) = Layout::new(opts(2048, true)).content_square();
+        assert_eq!(banded.x.to_bits(), origin.x.to_bits());
+        assert_eq!(banded.y.to_bits(), origin.y.to_bits());
+        assert_eq!(banded.width.to_bits(), side.to_bits());
+        assert_eq!(banded.height.to_bits(), side.to_bits());
+        assert!(
+            banded.y + banded.height <= Layout::new(opts(2048, true)).band_top().unwrap(),
+            "the metric may not measure furniture"
+        );
+
+        for mode in [FurnitureMode::Integral, FurnitureMode::None] {
+            let full = Layout::new(opts(2048, false)).content_rect(mode);
+            assert_eq!(full.x.to_bits(), (2048.0_f64 * 0.015).to_bits());
+            assert_eq!(full.width.to_bits(), (2048.0_f64 * 0.97).to_bits());
+            assert_eq!(full.x.to_bits(), full.y.to_bits());
+        }
+        assert_eq!(FLATNESS_INSET_FRACTION.to_bits(), 0.015_f64.to_bits());
+    }
+
+    #[test]
+    fn the_pixel_region_never_leaves_the_canvas() {
+        let rect = Layout::new(opts(512, true)).content_rect(FurnitureMode::Band);
+        let (x0, y0, w, h) = rect.pixels(512);
+        assert!(x0 + w <= 512 && y0 + h <= 512);
+        // 0.90 × 512 = 460.8, so the square is 460 whole pixels starting at
+        // ceil(25.6) = 26 — and it stops short of the band at y = 460.8.
+        assert_eq!((x0, y0), (26, 0));
+        assert_eq!((w, h), (460, 460));
+
+        // Degenerate rectangles answer with an empty region rather than
+        // panicking or wrapping: hostile `Features` reach the layout.
+        let empty = ContentRect {
+            x: f64::NAN,
+            y: -10.0,
+            width: f64::INFINITY,
+            height: -1.0,
+        };
+        let (_, _, w, h) = empty.pixels(512);
+        assert_eq!(h, 0);
+        assert!(w <= 512);
     }
 
     #[test]

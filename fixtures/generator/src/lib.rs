@@ -41,6 +41,7 @@ pub mod elf;
 pub mod malformed;
 pub mod packed;
 pub mod pe;
+pub mod sparse;
 pub mod stress;
 pub mod writer;
 
@@ -149,6 +150,19 @@ pub fn corpus() -> Vec<Fixture> {
             endian: Endian::Little,
             machine: elf::EM_X86_64,
             kind: ElfKind::CodeRichRebased,
+        }),
+    );
+    // §11.1's sparse fixture: the regime §7.2.3 is about — 250 small
+    // functions and 60 imports, one to two orders of magnitude denser than
+    // anything else in the corpus and inside the stated envelope. §11.3's fast
+    // golden set and §11.11's flatness gate both key off it.
+    add(
+        "elf/elf64-x86_64-sparse.elf",
+        elf::build(&ElfSpec {
+            class64: true,
+            endian: Endian::Little,
+            machine: elf::EM_X86_64,
+            kind: ElfKind::SparseCode,
         }),
     );
     add(

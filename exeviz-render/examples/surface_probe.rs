@@ -20,7 +20,7 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use exeviz_render::plate::{ArcWeighting, RenderOpts};
+use exeviz_render::plate::RenderOpts;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,7 +40,7 @@ fn main() {
     } else {
         support::sample_features()
     };
-    let opts = RenderOpts::new(size, furniture, ArcWeighting::Sqrt);
+    let opts = RenderOpts::new(size, furniture);
     let bytes = support::probe_png(&features, opts);
 
     if let Err(error) = std::fs::write(&path, &bytes) {

@@ -1,0 +1,12 @@
+# exeviz provenance goldens (§11.3, §11.9)
+#
+# The ordered `tEXt` keys and values of §7.4.4, one row per plate per size, with
+# `tool_version` normalized to 0.0.0-golden.
+#
+# This is the half that answers "did the stamping change". It may move alongside
+# **any** stamped constant, FEATURES_FORMAT_VERSION included — which is the row
+# that deadlocked the coupling rule before the golden was split (§11.9).
+#
+# plate        size  fixture                                      chunks
+tapestry     512   elf/elf64-x86_64-dyn.elf                     exeviz:tool_version=0.0.0-golden;exeviz:analysis_version=5;exeviz:normalization_version=1;exeviz:features_format_version=1;exeviz:foundation_version=1;exeviz:plate=tapestry;exeviz:plate_version=1;exeviz:fingerprint=fd6a5149c675dbcc3007c37a6f2407d364a343070f09fcaf209cad3da9066adc;exeviz:fingerprint_kind=semantic;exeviz:input=elf64-x86_64-dyn.elf
+tapestry     2048  elf/elf64-x86_64-pie-unstripped.elf          exeviz:tool_version=0.0.0-golden;exeviz:analysis_version=5;exeviz:normalization_version=1;exeviz:features_format_version=1;exeviz:foundation_version=1;exeviz:plate=tapestry;exeviz:plate_version=1;exeviz:fingerprint=fd6a5149c675dbcc3007c37a6f2407d364a343070f09fcaf209cad3da9066adc;exeviz:fingerprint_kind=semantic;exeviz:input=elf64-x86_64-pie-unstripped.elf

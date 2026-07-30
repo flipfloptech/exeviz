@@ -1,0 +1,29 @@
+# exeviz flatness freeze (§11.11)
+#
+# `M` = median over blocks of the block's population σ of luminance;
+# `F` = percentage of blocks with σ < 4. Luminance is Rec.709 on 0–255 sRGB codes
+# with no linearisation, the region is the plate's own content rectangle for its
+# FurnitureMode, and the block edge is max(4, round(16 × size/2048)) — 4 px here,
+# since these are the fast set's 512² renders (§11.11.1).
+#
+# **This is a per-plate regression test, not a quality bar.** CI fails when M drops
+# by more than 25% relative or F rises by more than 10 absolute points against the
+# frozen pair; the other direction is reported and never failed. There is no
+# cross-plate floor and no plate is exempt: six statistics were measured over twelve
+# plates and a control, and under every one of them the minimum across the shipping
+# plates sits below the minimum across the plate that was rejected (§11.11.3).
+#
+# Re-freezing is a version event (§11.11.4): a PLATE_VERSION bump re-freezes that
+# plate's pairs, a FOUNDATION_VERSION bump may re-freeze all of them, and the
+# re-freeze diff is part of the review.
+#
+# §11.11.2's 2048² prototype measurements are the reference these should be
+# recognisably close to — for the tapestry, M 10.16 / F 6.7 on `ls`. These rows are
+# 512² renders of the fixture corpus, which is a different and much smaller subject,
+# so they are not the same numbers and are not meant to be.
+#
+# plate        fixture                                             M       F%  blocks
+tapestry     elf/elf64-x86_64-dyn.elf                        0.000   96.48  13225
+tapestry     elf/elf64-x86_64-codegen.elf                    0.000   95.58  13225
+tapestry     elf/elf64-x86_64-sparse.elf                     0.000   84.74  13225
+tapestry     pe/pe64-x86_64.exe                              0.433   93.57  13225

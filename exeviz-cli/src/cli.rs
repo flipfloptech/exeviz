@@ -15,14 +15,16 @@
 //! salvage pipeline, which is PR 17. Accepting a flag that selects a pipeline
 //! that does not exist would be a quieter lie than rejecting it.
 //!
-//! `--arc-weighting` is **not** in that category, and an earlier revision of
-//! this file had it wrong. §8.2 does not merely permit it alongside a plate
-//! that ignores it — it specifies exactly that: "Accepted with any plate
-//! selection; plates without VA-arc geometry (the tapestry) ignore it", and
-//! "Valid when rendering from a sidecar". Refusing it made the *documented
-//! default value*, spelled explicitly, a usage error, and would have broken any
-//! script that wrote it until PR 11 landed. It is accepted here and passed
-//! through to `RenderOpts`; the tapestry ignores it and says so (§7.3).
+//! `--arc-weighting` was wired here through PR 10 and is **removed**: it
+//! existed for the mandala's section arcs, nothing else ever read it, and the
+//! mandala is dropped (§7.1, Resolved Question 4 is void). A script that
+//! passed it now gets a usage error, which is the honest answer — the flag
+//! selected geometry that no longer exists, and silently accepting it would
+//! promise a knob that turns nothing.
+//!
+//! `--treatment` and `--orchestration` (§8.1) are likewise absent, for the
+//! same reason `--raw-salvage` is: they are the score's, and the score is
+//! PR 24.
 //!
 //! `--no-prologue-scan` *is* wired on `features` and `render`, because
 //! discovery phase 2 exists — and is deliberately **not** on `fingerprint`,
@@ -34,7 +36,6 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use exeviz_render::plate::ArcWeighting;
 
 use crate::error::CliError;
 
@@ -109,17 +110,6 @@ pub(crate) struct RenderArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) emit_features: Option<PathBuf>,
 
-    /// Mandala section-arc weighting (§7.2.1): `sqrt` (the default) or
-    /// `proportional`.
-    ///
-    /// Render-side geometry only, like `--size`: it never reaches analysis and
-    /// cannot move the fingerprint or the sketch. §8.2 accepts it with any
-    /// plate selection; plates with no VA-arc geometry — the tapestry — ignore
-    /// it.
-    #[arg(long = "arc-weighting", default_value = "sqrt", value_name = "MODE",
-          value_parser = parse_arc_weighting)]
-    pub(crate) arc_weighting: ArcWeighting,
-
     /// Full-bleed plate: no poster furniture band (§7.4.5).
     #[arg(long = "no-furniture")]
     pub(crate) no_furniture: bool,
@@ -174,24 +164,6 @@ pub(crate) struct FingerprintArgs {
     /// Machine-readable JSON on one line, instead of the human table.
     #[arg(long)]
     pub(crate) json: bool,
-}
-
-/// `--arc-weighting`'s two documented spellings (§8.2).
-///
-/// Parsed here rather than through `clap::ValueEnum` so the accepted set is
-/// `ArcWeighting`'s own — the enum lives in `exeviz-render`, and a derive on
-/// this side would be a second list to keep in step with it.
-fn parse_arc_weighting(value: &str) -> Result<ArcWeighting, String> {
-    for candidate in [ArcWeighting::Sqrt, ArcWeighting::Proportional] {
-        if candidate.name() == value {
-            return Ok(candidate);
-        }
-    }
-    Err(format!(
-        "expected `{}` or `{}`",
-        ArcWeighting::Sqrt.name(),
-        ArcWeighting::Proportional.name()
-    ))
 }
 
 /// What an invocation turned out to be.
@@ -348,41 +320,10 @@ mod tests {
         assert_eq!(args.plate, None, "the default is the registry's first");
         assert_eq!(args.out, None);
         assert_eq!(args.size, 2_048, "§8.2's default --size");
-        assert_eq!(
-            args.arc_weighting,
-            ArcWeighting::Sqrt,
-            "§8.2's default --arc-weighting"
-        );
         assert_eq!(args.features, None);
         assert_eq!(args.emit_features, None);
         assert!(!args.no_furniture, "furniture is on by default (RQ 6)");
         assert!(!args.no_prologue_scan);
-    }
-
-    /// §8.2: accepted with any plate selection, and valid from a sidecar. The
-    /// tapestry ignores it — which is the documented behaviour, not a lie.
-    #[test]
-    fn arc_weighting_is_accepted_with_both_spellings_and_from_a_sidecar() {
-        for (spelling, expected) in [
-            ("sqrt", ArcWeighting::Sqrt),
-            ("proportional", ArcWeighting::Proportional),
-        ] {
-            let Invocation::Run(cli) = parse([
-                "exeviz",
-                "render",
-                "--features",
-                "s.json",
-                "--arc-weighting",
-                spelling,
-            ])
-            .expect("parses") else {
-                panic!("expected a command");
-            };
-            let Command::Render(args) = cli.command else {
-                panic!("expected `render`");
-            };
-            assert_eq!(args.arc_weighting, expected);
-        }
     }
 
     #[test]
@@ -472,23 +413,26 @@ mod tests {
     #[test]
     fn everything_clap_rejects_is_a_usage_error() {
         for args in [
-            vec!["exeviz"],                                            // no subcommand
-            vec!["exeviz", "features"],                                // no INPUT
-            vec!["exeviz", "features", "a", "--nope"],                 // unknown flag
-            vec!["exeviz", "features", "a", "b"],                      // too many positionals
-            vec!["exeviz", "features", "a", "--raw-salvage"],          // not wired yet (PR 17)
-            vec!["exeviz", "render", "a", "b"],                        // too many positionals
-            vec!["exeviz", "render", "a", "--nope"],                   // unknown flag
-            vec!["exeviz", "render", "a", "--size"],                   // flag missing its value
-            vec!["exeviz", "render", "a", "--size", "big"],            // not a number
-            vec!["exeviz", "render", "a", "--raw-salvage"],            // not wired yet (PR 17)
-            vec!["exeviz", "render", "a", "--arc-weighting"],          // missing its value
-            vec!["exeviz", "render", "a", "--arc-weighting", "cubic"], // not a mode
-            vec!["exeviz", "plates", "extra"],                         // takes no arguments
-            vec!["exeviz", "features", "a", "--out"],                  // flag without its value
-            vec!["exeviz", "fingerprint"],                             // no INPUT
-            vec!["exeviz", "fingerprint", "a", "b"],                   // too many positionals
-            vec!["exeviz", "fingerprint", "a", "--raw-salvage"],       // not wired yet (PR 17)
+            vec!["exeviz"],                                   // no subcommand
+            vec!["exeviz", "features"],                       // no INPUT
+            vec!["exeviz", "features", "a", "--nope"],        // unknown flag
+            vec!["exeviz", "features", "a", "b"],             // too many positionals
+            vec!["exeviz", "features", "a", "--raw-salvage"], // not wired yet (PR 17)
+            vec!["exeviz", "render", "a", "b"],               // too many positionals
+            vec!["exeviz", "render", "a", "--nope"],          // unknown flag
+            vec!["exeviz", "render", "a", "--size"],          // flag missing its value
+            vec!["exeviz", "render", "a", "--size", "big"],   // not a number
+            vec!["exeviz", "render", "a", "--raw-salvage"],   // not wired yet (PR 17)
+            // Removed with the mandala (§7.1, Resolved Question 4): both the
+            // flag and its documented default value are now usage errors, and
+            // that is deliberate — see the module docs.
+            vec!["exeviz", "render", "a", "--arc-weighting", "sqrt"],
+            vec!["exeviz", "render", "a", "--arc-weighting"],
+            vec!["exeviz", "plates", "extra"], // takes no arguments
+            vec!["exeviz", "features", "a", "--out"], // flag without its value
+            vec!["exeviz", "fingerprint"],     // no INPUT
+            vec!["exeviz", "fingerprint", "a", "b"], // too many positionals
+            vec!["exeviz", "fingerprint", "a", "--raw-salvage"], // not wired yet (PR 17)
             // Identity is flag-independent (§4.4.2, §5.6), so §8.1 gives
             // `fingerprint` no discovery flag and neither does this parser.
             vec!["exeviz", "fingerprint", "a", "--no-prologue-scan"],

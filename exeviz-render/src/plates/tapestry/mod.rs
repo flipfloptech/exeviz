@@ -34,12 +34,6 @@
 //! [`EntropyCurve::mean_q`](exeviz_core::features::EntropyCurve::mean_q) by a
 //! property test.
 //!
-//! # `RenderOpts::arc_weighting` is ignored here
-//!
-//! §8.2 says so outright: it is mandala section-arc geometry, and the tapestry
-//! has no VA arcs. It is accepted with any plate selection and ignored by this
-//! one.
-//!
 //! # Output-defining decisions this plate froze, and where they live
 //!
 //! Four things decide pixels that §7.3 does not fix, and all four are now in
@@ -50,17 +44,19 @@
 //!
 //! | Decision | Design text | Where it is specified |
 //! |---|---|---|
-//! | entry marker also requires `entry_va != 0` | §7.3.7 says only `format != Raw` | `draw_entry_marker`, below |
 //! | grain is a nine-rung ladder | §7.3.5 says continuous `±(0.006 × level)` | `color::GRAIN_LADDER_HALF` |
 //! | entropy keys the colour at `e_q >> 4` | §7.3.5 does not quantize | `color::ENTROPY_SHIFT` |
 //! | cell → pixel is an exact integer box filter | §7.3.1 says only "nearest-edge alignment" | `GridRegion`, `Coverage`, below |
 //!
-//! Only the first contradicts the design's text rather than filling a gap in
-//! it, so only the first needs a doc edit: **§7.3.7's normative sentence should
-//! read `format != Raw` *and* `entry_va != 0`**, with the reasoning
-//! `draw_entry_marker` records. That edit is not made here because this PR's
-//! copy of the design predates a rewrite it cannot see; it is the one design
-//! change this plate is asking for.
+//! A fourth row stood here until PR 11 and is now **resolved rather than
+//! deviating**: the entry marker is drawn only when `format != Raw` *and*
+//! `entry_va != 0`, and PR 10 recorded that as a contradiction because §7.3.7
+//! then required only the first condition. The design rewrite adopted the
+//! code's gate verbatim — "Drawn only when `format != Raw` **and**
+//! `entry_va != 0`; a shared object has `e_entry = 0`" — so `draw_entry_marker`
+//! now implements the specification instead of arguing with it, and §4.10
+//! states the same rule for raw salvage. Nothing in the code changed; the row
+//! is gone because the disagreement is.
 
 mod cells;
 mod color;
@@ -75,7 +71,7 @@ use crate::address::AddressMap;
 use crate::canvas::{polyline_path, Canvas, Layout, Point};
 use crate::font;
 use crate::palette::Palette;
-use crate::plate::{Plate, RenderError, RenderOpts};
+use crate::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
 use crate::seed::{PlateSeeds, SketchParams};
 
 use cells::{CellGeometry, ClassCursor, EntropyCursor, OwnerSweep};
@@ -162,6 +158,26 @@ impl Plate for Tapestry {
 
     fn description(&self) -> &'static str {
         DESCRIPTION
+    }
+
+    /// `Tier::Bytes` (§7.1): the plate is defined for every input, including a
+    /// raw-salvage bag of bytes, which is why it is the registry head and the
+    /// default.
+    fn requires(&self) -> Tier {
+        Tier::Bytes
+    }
+
+    /// `FurnitureMode::Band` (§7.4.5) — the shared band, and the only plate
+    /// that uses it. §7.3.1's content geometry is derived from the 0.90 split
+    /// the band defines, so the two are one decision.
+    fn furniture_mode(&self) -> FurnitureMode {
+        FurnitureMode::Band
+    }
+
+    /// `CostClass::Fast` (§7.3): 2.7–7.5 s at 2048², measured and
+    /// unoptimised.
+    fn cost(&self) -> CostClass {
+        CostClass::Fast
     }
 
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {
@@ -854,10 +870,10 @@ mod tests {
     use exeviz_core::features::quant::round_half_up_div;
 
     use super::*;
-    use crate::plate::{ArcWeighting, MIN_SIZE};
+    use crate::plate::MIN_SIZE;
 
     fn opts(size: u32, furniture: bool) -> RenderOpts {
-        RenderOpts::new(size, furniture, ArcWeighting::Sqrt)
+        RenderOpts::new(size, furniture)
     }
 
     #[test]

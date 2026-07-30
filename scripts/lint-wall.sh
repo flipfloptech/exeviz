@@ -11,7 +11,10 @@
 #      present (the wall is not silently empty);
 #   3. the root Cargo.toml still denies the three `disallowed_*` lints for
 #      every workspace crate (lists without levels lint nothing);
-#   4. no crate source names the two blend modes §2.3 puts off-limits.
+#   4. no crate source names the two blend modes §2.3 puts off-limits;
+#   5. one bounded name reader in the container parser (§4.1);
+#   6. no plate reaches into another plate's module, and no foundation module
+#      reaches into a plate at all (§7.2.6).
 #
 # Check 4 is a source scan rather than a clippy.toml entry because clippy
 # cannot express it: `disallowed_types`/`disallowed_methods` reject enum
@@ -177,6 +180,54 @@ if [ -n "$name_hits" ]; then
     fail "name resolution outside container::name_at (§4.1 — a call whose name says it resolves a name):"$'\n'"$name_hits"
 else
     echo "lint-wall: ok: container names are read only through name_at"
+fi
+
+# --- 6. the §7.2.6 boundary, in both directions -----------------------------
+# "A plate may not reach into another plate's module; shared code moves to the
+# foundation with a FOUNDATION_VERSION bump or it does not move." Twelve plates
+# were prototyped in twelve worktrees from one commit, and the cheap failure
+# mode is a plate PR that quietly imports the previous plate's helper instead of
+# proposing it as foundation — which turns a `PLATE_VERSION` bump into a change
+# that moves two plates' goldens, and leaves the shared numeric with two owners.
+#
+# Neither direction is expressible in clippy.toml: `disallowed_types` names
+# types, and this is a rule about *which module* a path starts in.
+#
+# The scan is textual and deliberately blunt. `super::` inside a plate resolves
+# within that plate, so only absolute `crate::plates::<other>` and
+# `exeviz_render::plates::<other>` paths are refused — which is exactly how a
+# cross-plate reach has to be spelled.
+plate_dirs=$(find exeviz-render/src/plates -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort)
+cross_hits=""
+for plate in $plate_dirs; do
+    for other in $plate_dirs; do
+        [ "$plate" = "$other" ] && continue
+        hits=$(grep -rnE "(crate|exeviz_render)::plates::${other}\b" \
+            --include='*.rs' "exeviz-render/src/plates/${plate}" 2>/dev/null \
+            | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' || true)
+        [ -n "$hits" ] && cross_hits="${cross_hits}${hits}"$'\n'
+    done
+done
+if [ -n "$cross_hits" ]; then
+    fail "a plate reached into another plate's module (§7.2.6 — shared code moves to the foundation with a FOUNDATION_VERSION bump, or it does not move):"$'\n'"$cross_hits"
+else
+    echo "lint-wall: ok: no plate reaches into another plate"
+fi
+
+# The other direction: the foundation may not depend on a plate. A `field/` or
+# `tone/` function that imported a plate's constant would make the plate's
+# tuning part of the shared numerics, which is the §11.9 blast radius the
+# boundary exists to bound (132 goldens instead of 11).
+foundation_hits=$(grep -rnE '(crate|exeviz_render)::plates::' --include='*.rs' \
+    exeviz-render/src/field exeviz-render/src/tone exeviz-render/src/font \
+    exeviz-render/src/palette exeviz-render/src/canvas.rs exeviz-render/src/png.rs \
+    exeviz-render/src/seed.rs exeviz-render/src/address.rs exeviz-render/src/plate.rs \
+    exeviz-render/src/flatness.rs 2>/dev/null \
+    | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' || true)
+if [ -n "$foundation_hits" ]; then
+    fail "a foundation module reached into a plate (§7.2.6):"$'\n'"$foundation_hits"
+else
+    echo "lint-wall: ok: the foundation does not reach into any plate"
 fi
 
 if [ "$failures" -ne 0 ]; then

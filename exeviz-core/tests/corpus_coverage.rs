@@ -497,3 +497,88 @@ fn the_corpus_reaches_the_token_rules_that_have_no_other_evidence() {
         "no relocation lands in .text, so §5.2's `rel` rule has no corpus coverage"
     );
 }
+
+/// §11.1's **sparse-fixture envelope**, asserted so the fixture cannot drift
+/// out of the regime it exists to represent.
+///
+/// > `elf64-x86_64-sparse.elf` is therefore a new generator output with a
+/// > stated envelope: **≥ 200 and ≤ 400 canonical functions, ≥ 50 imports,
+/// > ≤ 300 KB**.
+///
+/// The bounds are two-sided on purpose, and the upper one is the interesting
+/// half. Every other coverage assertion in this file is a floor, because more
+/// coverage is never worse; this one is a *window*, because the fixture's
+/// whole job is to sit in the population regime §7.2.3 is about — `ls`'s 327
+/// canonical functions and 116 imports — and a fixture that grew to four
+/// thousand functions would be measuring a different problem while still
+/// looking like coverage.
+///
+/// §11.3's fast golden set and §11.11's flatness gate both key off this
+/// fixture, so a drift here silently re-bases both.
+#[test]
+fn the_sparse_fixture_is_inside_its_stated_envelope() {
+    let (name, data) = common::all_fixtures()
+        .into_iter()
+        .find(|(name, _)| name == "elf/elf64-x86_64-sparse.elf")
+        .expect("§11.1's sparse fixture is committed");
+    let features = analysis::analyze(&data, &name).expect("the sparse fixture analyzes");
+
+    let canonical = features
+        .code
+        .functions
+        .iter()
+        .filter(|function| function.fingerprint_member)
+        .count();
+    assert!(
+        (200..=400).contains(&canonical),
+        "sparse fixture has {canonical} canonical functions, outside §11.1's [200, 400]"
+    );
+    assert!(
+        features.container.imports.len() >= 50,
+        "sparse fixture has {} imports, under §11.1's 50",
+        features.container.imports.len()
+    );
+    assert!(
+        features.input.file_size <= 300 * 1024,
+        "sparse fixture is {} bytes, over §11.1's 300 KB",
+        features.input.file_size
+    );
+
+    // The regime is about *populations*, but a population of stubs would be a
+    // cheat: the bodies have to carry the control flow the sparse prototypes
+    // were drawing. Three libraries, a live call graph, and loops.
+    let libraries: std::collections::BTreeSet<&str> = features
+        .container
+        .imports
+        .iter()
+        .map(|import| import.library.as_str())
+        .collect();
+    assert_eq!(
+        libraries.len(),
+        3,
+        "§11.1 asks for three libraries, got {libraries:?}"
+    );
+    assert!(
+        features.code.call_edges.len() >= 100,
+        "only {} call edges — the components are not wired",
+        features.code.call_edges.len()
+    );
+    assert!(
+        features
+            .code
+            .functions
+            .iter()
+            .any(|function| function.loop_depth_max >= 1),
+        "no function in the sparse fixture has a loop"
+    );
+    assert!(
+        features
+            .code
+            .functions
+            .iter()
+            .filter(|function| function.branch_count > 0)
+            .count()
+            >= 100,
+        "too few branching bodies for the regime to be realistic"
+    );
+}

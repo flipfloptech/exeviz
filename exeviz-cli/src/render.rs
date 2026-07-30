@@ -16,17 +16,14 @@
 //!
 //! # The flags this subcommand takes today
 //!
-//! §8.1 lists seven; this PR wires six of them —
-//! `--plate/--out/--size/--arc-weighting/--features/--emit-features/--no-furniture`
-//! and `--no-prologue-scan`. One is deliberately absent: `--raw-salvage`
-//! selects an analysis pipeline that does not exist yet (PR 17), and accepting
-//! a flag that selects nothing would be a quieter lie than rejecting it.
-//!
-//! `--arc-weighting` is accepted and passed straight into `RenderOpts`. §8.2
-//! specifies it that way — "Accepted with any plate selection; plates without
-//! VA-arc geometry (the tapestry) ignore it" — so a plate ignoring it is the
-//! documented behaviour rather than a no-op flag. PR 11's mandala reads the
-//! same field with no CLI change.
+//! §8.1 lists eight; this crate wires six of them —
+//! `--plate/--out/--size/--features/--emit-features/--no-furniture`
+//! and `--no-prologue-scan`. Three are deliberately absent: `--raw-salvage`
+//! selects an analysis pipeline that does not exist yet, and
+//! `--treatment`/`--orchestration` select a musical model that lands with the
+//! score plate (PR 24). Accepting a flag that selects nothing would be a
+//! quieter lie than rejecting it — which is also why `--arc-weighting` is gone
+//! rather than ignored (§7.1).
 //!
 //! # Output paths
 //!
@@ -72,11 +69,7 @@ pub(crate) fn run(args: &RenderArgs) -> Result<(), CliError> {
     let selection = select_plates(args.plate.as_deref())?;
     let source = source(args)?;
     let features = source.features()?;
-    let opts = RenderOpts::new(
-        args.size,
-        !args.no_furniture,
-        exeviz_render::ArcWeighting::Sqrt,
-    );
+    let opts = RenderOpts::new(args.size, !args.no_furniture);
 
     if let Some(path) = &args.emit_features {
         let mut text = features.to_canonical_json();
@@ -347,7 +340,6 @@ mod tests {
             plate: None,
             out: None,
             size: 2_048,
-            arc_weighting: exeviz_render::ArcWeighting::Sqrt,
             features: None,
             emit_features: None,
             no_furniture: false,

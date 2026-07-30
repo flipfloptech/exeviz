@@ -46,8 +46,9 @@
 //!
 //! # What is here (PR 9, the render foundation)
 //!
-//! * [`plate`] — the [`Plate`] trait, [`RenderOpts`], and the `[512, 8192]`
-//!   size clamp every plate's geometry is written against (§7.1).
+//! * [`plate`] — the [`Plate`] trait, [`RenderOpts`], the three §7.1
+//!   self-descriptions ([`Tier`], [`FurnitureMode`], [`CostClass`]) and the
+//!   `[512, 8192]` size clamp every plate's geometry is written against.
 //! * [`seed`] — §6 in full: `derive_key` layer seeds with version-free
 //!   contexts, `ChaCha8Rng`, order-independent indexed noise, and §6.4's
 //!   normative sketch-lane → parameter table.
@@ -69,29 +70,62 @@
 //! * [`plates`] — §7.1's static, ordered plate registry, and
 //!   [`plates::tapestry`], Plate B (§7.3).
 //!
+//! # What PR 11 added — the plate foundation (`FOUNDATION_VERSION` 1)
+//!
+//! * [`version`] — [`FOUNDATION_VERSION`] itself (§2.5), stamped into every
+//!   PNG, and the constant §11.9's coupling rule keys the "every pixel golden
+//!   may move" escape off.
+//! * [`field`] — the shared 2-D numerics six prototypes each wrote privately
+//!   (§7.2.6): seeded value noise with its fractal and ridged sums, domain
+//!   warp, marching squares, bilinear splatting, a distance-estimated polyline
+//!   renderer, and linear-light shading with the sRGB encode LUT.
+//! * [`tone`] — the shared tone mapping three prototypes each solved (§7.2.6):
+//!   percentile pivots from a log-magnitude histogram, `asinh` compression,
+//!   shadow/highlight curves, Beer–Lambert accumulation and σ-standardisation.
+//! * [`font`] gains the **broad-nib sweep** (§7.4.1): a second way of putting
+//!   the same skeletons down, which the manuscript plate needs and any plate
+//!   may use.
+//! * [`flatness`] — §11.11.1's metric as a shared helper, so the gate has one
+//!   implementation and not one per harness. It reads finished pixels and
+//!   cannot move any.
+//!
+//! These are numerics, not art. §11.9's table is the reason the line is drawn
+//! there: a one-line change to shared render code regenerates **all 132 pixel
+//! goldens**, so foundation code should be things that are *right* rather than
+//! things that are *tuned*.
+//!
 //! # What is not here
 //!
-//! The mandala (PR 11), the furniture band's contents (PR 12), and raw salvage
-//! (PR 17). Nothing in this crate reads a file or writes one; encoding produces
-//! bytes and the caller decides where they go.
+//! The mandala — **dropped** with `ArcWeighting` and `--arc-weighting`
+//! (Resolved Question 4 is void) — the eleven plates of Phase B, the furniture
+//! band's contents, the score's `Treatment`/`Orchestration` on [`RenderOpts`]
+//! (PR 24, deliberately: PR plan Phase A item 3), and raw salvage. Nothing in
+//! this crate reads a file or writes one; encoding produces bytes and the
+//! caller decides where they go.
 
 pub mod address;
 pub mod canvas;
+pub mod field;
+pub mod flatness;
 pub mod font;
 pub mod palette;
 pub mod plate;
 pub mod plates;
 pub mod png;
 pub mod seed;
+pub mod tone;
+pub mod version;
 
 #[cfg(test)]
 mod test_support;
 
 pub use address::AddressMap;
-pub use canvas::{Canvas, Layout, Point};
+pub use canvas::{Canvas, ContentRect, Layout, Point};
+pub use flatness::Flatness;
 pub use palette::{Family, Oklch, Palette};
-pub use plate::{ArcWeighting, Plate, RenderError, RenderOpts};
+pub use plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
 pub use plates::{PlateRef, Tapestry};
 pub use png::{PngError, PngMetadata};
 pub use seed::{layer_seed, LayerNoise, PlateSeeds, SketchParams};
 pub use tiny_skia::Pixmap;
+pub use version::FOUNDATION_VERSION;

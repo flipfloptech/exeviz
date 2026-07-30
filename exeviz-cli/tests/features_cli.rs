@@ -260,6 +260,161 @@ fn irregular_and_symlinked_destinations_keep_working() {
         "wrote through"
     );
     assert_eq!(std::fs::read(&link).expect("via the link"), through);
+
+    // A **dangling** link is followed too, and the file it names is created —
+    // the `ln -s /mnt/big/x.json ./x.json` case, where replacing the link
+    // would silently drop 1.4 MB in the wrong directory and destroy the
+    // arrangement the user made.
+    let missing = dir.join("not-yet.json");
+    let dangling = dir.join("dangling.json");
+    std::os::unix::fs::symlink(&missing, &dangling).expect("creating the dangling symlink");
+    assert!(!missing.exists());
+    assert_exit(
+        &[
+            "features",
+            &input,
+            "--out",
+            dangling.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    assert!(
+        std::fs::symlink_metadata(&dangling)
+            .expect("the link")
+            .file_type()
+            .is_symlink(),
+        "the dangling link must survive, not be replaced by the sidecar"
+    );
+    assert!(missing.exists(), "the link's target must be created");
+    assert_eq!(
+        std::fs::read(&missing).expect("the target"),
+        std::fs::read(&dangling).expect("via the link")
+    );
+
+    // A relative dangling target resolves against the link's own directory,
+    // as the kernel does — not against the working directory.
+    let relative_link = dir.join("relative.json");
+    std::os::unix::fs::symlink("beside-the-link.json", &relative_link).expect("relative symlink");
+    assert_exit(
+        &[
+            "features",
+            &input,
+            "--out",
+            relative_link.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    assert!(
+        dir.join("beside-the-link.json").exists(),
+        "a relative link must resolve beside the link"
+    );
+}
+
+/// Replacing a file is not the same operation as writing one, and `write_file`
+/// documents three consequences of that. All three are pinned here.
+#[cfg(unix)]
+#[test]
+fn out_keeps_the_destinations_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let input = elf.to_str().expect("utf-8 path").to_owned();
+    let dir = scratch("out-permissions");
+
+    // 1. A tightened destination stays tightened. Without this the rename
+    //    installs a fresh `0666 & ~umask` file over a 600 one, which is exeviz
+    //    silently widening permissions on the user's file.
+    let private = dir.join("private.json");
+    std::fs::write(&private, b"placeholder").expect("seeding");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    assert_exit(
+        &[
+            "features",
+            &input,
+            "--out",
+            private.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    let mode = std::fs::metadata(&private)
+        .expect("the sidecar")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "the destination's mode must survive a rewrite");
+    assert!(std::fs::read(&private).expect("the sidecar").len() > 300_000);
+
+    // 2. A write-protected destination is refused, as it was before the
+    //    rename — `rename` itself would not have consulted its mode.
+    let locked = dir.join("locked.json");
+    std::fs::write(&locked, b"do not overwrite").expect("seeding");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).expect("chmod 444");
+    let output = assert_exit(
+        &[
+            "features",
+            &input,
+            "--out",
+            locked.to_str().expect("utf-8 path"),
+        ],
+        5,
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("write-protected"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&locked).expect("the destination"),
+        b"do not overwrite",
+        "a refused write must not touch the destination"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the scratch directory")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".exeviz-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a refusal left a temporary: {leftovers:?}"
+    );
+
+    // 3. The destination's *directory* must be writable, which is the
+    //    documented cost of the rename: a writable file inside an unwritable
+    //    directory used to work and now fails.
+    let vault = dir.join("vault");
+    std::fs::create_dir(&vault).expect("creating the directory");
+    let inside = vault.join("sidecar.json");
+    std::fs::write(&inside, b"placeholder").expect("seeding");
+    std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    // Root ignores directory permissions, so probe rather than assume.
+    let writable_anyway = std::fs::File::create(vault.join("probe")).is_ok();
+    if writable_anyway {
+        let _ = std::fs::remove_file(vault.join("probe"));
+        eprintln!("running as root: directory permissions are advisory here");
+    } else {
+        assert_exit(
+            &[
+                "features",
+                &input,
+                "--out",
+                inside.to_str().expect("utf-8 path"),
+            ],
+            5,
+        );
+        assert_eq!(
+            std::fs::read(&inside).expect("the destination"),
+            b"placeholder",
+            "the destination must be untouched"
+        );
+    }
+    // Leave the tree removable for the next run's `scratch()`.
+    std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
 }
 
 /// A temporary that a killed run left behind is not silently written through:

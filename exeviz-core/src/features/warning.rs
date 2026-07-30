@@ -116,6 +116,13 @@ pub enum WarningCode {
 
 impl WarningCode {
     /// Every code, in declaration order — which is §3.9's `code rank`.
+    ///
+    /// Hand-written, and **checked against the enum rather than trusted**:
+    /// `all_is_exactly_the_enums_variants` compares this list to the variant
+    /// list serde's own derive reports, so a variant added to the enum and not
+    /// to this array fails a test rather than passing silently. The array
+    /// length is *not* the guard it looks like — adding a 23rd variant leaves
+    /// a 22-element array compiling untouched.
     pub const ALL: [WarningCode; 22] = [
         WarningCode::TruncatedFile,
         WarningCode::MalformedSectionTable,
@@ -149,8 +156,16 @@ impl WarningCode {
     /// sidecar) agree to the byte. They did not: `{:?}` gives `SectionClamped`
     /// where the JSON gives `section_clamped`, so the obvious pipeline — read
     /// a code out of a sidecar, grep stderr for it — silently matched nothing.
-    /// A unit test asserts this equals serde's spelling for every variant, so
-    /// the two cannot drift.
+    ///
+    /// Drift is closed from both ends, because each end alone leaves a hole:
+    /// the `match` below is exhaustive, so a new variant cannot compile
+    /// without a spelling — but nothing makes that spelling *right*, and
+    /// nothing makes it appear in [`WarningCode::ALL`]. So the tests take
+    /// serde's derive as the oracle: `all_is_exactly_the_enums_variants`
+    /// checks `ALL` against the variant list serde itself reports, and
+    /// `as_str_is_the_serde_spelling` checks every entry of `ALL` against what
+    /// serde actually writes. Together they cover every variant, whether or
+    /// not whoever added it remembered this file.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -202,19 +217,65 @@ mod tests {
     /// `ALL` is the whole enum, in declaration order — which §3.9 uses as the
     /// `code rank`, so the order is normative and not merely tidy.
     #[test]
-    fn all_is_complete_and_in_rank_order() {
+    fn all_is_in_rank_order_without_repeats() {
         let mut sorted = WarningCode::ALL;
         sorted.sort_unstable();
         assert_eq!(sorted, WarningCode::ALL, "ALL must be in rank order");
-        // Distinct: `sort` + `dedup` on a copy would shrink if a variant were
-        // listed twice, and a missing one would show as a length mismatch
-        // against the count the array's type fixes.
         let mut seen = sorted.to_vec();
         seen.dedup();
         assert_eq!(seen.len(), WarningCode::ALL.len(), "ALL repeats a variant");
-        // A variant added to the enum without being added here fails to
-        // compile: the array length is part of the type.
-        assert_eq!(WarningCode::ALL.len(), 22);
+    }
+
+    /// The variant list, taken from the only thing that always knows it: the
+    /// serde derive on the enum itself.
+    ///
+    /// An unknown-variant error names every variant serde will accept, in
+    /// declaration order and in the spelling the sidecar carries — so it is an
+    /// enumeration of the enum that no hand-maintained list can drift from.
+    /// (If serde ever changes that message, the parse below finds too few
+    /// names and says so, rather than quietly passing.)
+    fn variant_names_according_to_serde() -> Vec<String> {
+        let error = serde_json::from_str::<WarningCode>("\"\"")
+            .expect_err("the empty string is not a warning code")
+            .to_string();
+        let listed = error
+            .split("expected one of ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("serde's unknown-variant message changed: {error}"));
+        // "`a`, `b`, `c` at line 1 column 2" → the odd-indexed splits are the
+        // names, the even ones are the separators around them.
+        let names: Vec<String> = listed
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            names.len() > 5,
+            "serde's unknown-variant message changed: {error}"
+        );
+        names
+    }
+
+    /// `ALL` is *exactly* the enum's variants, in the enum's own order.
+    ///
+    /// This is the test that makes the array trustworthy: a variant added to
+    /// the enum and forgotten here fails, one listed twice fails, and a
+    /// reordering fails. Without it the array's length is just a number that
+    /// happens to match, and `as_str_is_the_serde_spelling` — which iterates
+    /// `ALL` — would silently stop covering the new variant.
+    #[test]
+    fn all_is_exactly_the_enums_variants() {
+        let expected = variant_names_according_to_serde();
+        let listed: Vec<String> = WarningCode::ALL
+            .iter()
+            .map(|code| code.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            listed, expected,
+            "WarningCode::ALL and the enum disagree: add the missing variant to ALL \
+             (and give it an as_str spelling matching serde's)"
+        );
     }
 
     #[test]

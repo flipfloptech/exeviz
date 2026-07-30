@@ -54,7 +54,9 @@ pub(crate) struct FeaturesArgs {
     pub(crate) input: PathBuf,
 
     /// Write the sidecar to PATH instead of standard output. The parent
-    /// directory must exist; a write failure is exit 5 (§8.2, §8.3).
+    /// directory must exist and be writable — the sidecar is written beside
+    /// PATH and renamed into place, so that a failed write cannot leave a
+    /// truncated document there. A write failure is exit 5 (§8.2, §8.3).
     #[arg(long, value_name = "PATH")]
     pub(crate) out: Option<PathBuf>,
 

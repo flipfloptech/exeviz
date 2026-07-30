@@ -16,10 +16,28 @@
 //!
 //! §7.2.6 draws the line at "numerics that are *right*, not art that is
 //! *tuned*", and §11.9 prices it: **a one-line change here regenerates all 132
-//! pixel goldens**. Everything in this module is a pure function with a
-//! committed test vector, and nothing in it decides what a picture looks
-//! like — a plate chooses the frequencies, the amplitudes, the levels and the
-//! colours, and this module chooses none of them.
+//! pixel goldens** — *once the plates that call it exist*. Everything in this
+//! module is a pure function with a committed test vector, and nothing in it
+//! decides what a picture looks like: a plate chooses the frequencies, the
+//! amplitudes, the levels and the colours, and this module chooses none of
+//! them.
+//!
+//! # Nothing calls this yet, so the vectors are the whole of its coverage
+//!
+//! **No plate consumes `field/` today.** The one registered plate is the
+//! tapestry, whose grain is §6.3 per-element indexed noise and whose tone path
+//! is the §7.4.3 ramp — it has no value-noise field, no blur and no
+//! standardisation to re-point (§7.3's rescue, which does, is PR 13's). The
+//! first consumer is PR 15 (orrery).
+//!
+//! Two consequences a reader should not have to derive:
+//!
+//! * The unit vectors below are **the entire coverage of this module**. No
+//!   pixel golden and no flatness row exercises a line of it, because nothing
+//!   renders through it.
+//! * A `FOUNDATION_VERSION` bump before PR 15 would regenerate 132 goldens
+//!   none of which can see a change in here. The 132-golden price is real from
+//!   PR 15 onward; today it is zero, and that is a gap rather than a saving.
 //!
 //! # What is deliberately *not* here yet
 //!

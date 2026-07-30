@@ -150,6 +150,29 @@ image_rows() {
     table_rows "$1" "$PIXEL_GOLDEN"
 }
 
+# The frozen flatness *values*: `plate fixture M F`, one per row.
+#
+# The values, not the file, because §11.11.4's rule is about a re-freeze — "a
+# PLATE_VERSION bump re-freezes that plate's pairs" — and a table that gained a
+# column or changed its spacing has re-frozen nothing. Keying on the file's diff
+# caught exactly that false positive when PR 11's review added the derived
+# `live` column: no pair moved, and the rule fired.
+flatness_pairs() {
+    table_rows "$1" "$FLATNESS_GOLDEN" | awk '{ print $1, $2, $3, $4 }'
+}
+
+# The subset of flatness pairs whose (plate, fixture) key is in `keys`, sorted.
+join_pairs() {
+    local pairs="$1" keys="$2"
+    [ -n "$pairs" ] || return 0
+    while IFS= read -r pair; do
+        [ -n "$pair" ] || continue
+        if grep -qxF "$(awk '{ print $1, $2 }' <<<"$pair")" <<<"$keys"; then
+            printf '%s\n' "$pair"
+        fi
+    done <<<"$pairs" | sort
+}
+
 # The subset of `rows` whose (plate, size, fixture) key is in `keys`, sorted so
 # the two sides are comparable.
 join_rows() {
@@ -310,9 +333,8 @@ check() {
     fi
 
     # --- rule 5: a schema-shape bump must move provenance and no pixel -------
-    local provenance_moved=0 flatness_moved=0
+    local provenance_moved=0
     if moved "$base" "$PROVENANCE_GOLDEN"; then provenance_moved=1; fi
-    if moved "$base" "$FLATNESS_GOLDEN"; then flatness_moved=1; fi
 
     local any_stamp_bumped=$((fmt_bumped | upstream_bumped | foundation_licenses))
     if [ "$provenance_moved" = 1 ] && [ "$any_stamp_bumped" = 0 ]; then
@@ -331,9 +353,22 @@ check() {
     fi
 
     # --- rule 2c: re-freezing the flatness gate is a version event -----------
-    if [ "$flatness_moved" = 1 ] && [ "$any_stamp_bumped" = 0 ]; then
-        if ! any_plate_bumped "$base"; then
-            fail "the flatness freeze changed with no PLATE_VERSION or FOUNDATION_VERSION bump — re-freezing is a version event (§11.11.4)"
+    # Compared pair by pair, over the rows both sides have: a row *added* is a
+    # new (plate, fixture) freezing for the first time, which §11.11.4 item 1
+    # says happens at merge and which no bump licenses or requires.
+    local pairs_before pairs_after common_pairs
+    pairs_before=$(flatness_pairs "$base")
+    pairs_after=$(flatness_pairs WORKTREE)
+    if [ -n "$pairs_before" ] && [ "$any_stamp_bumped" = 0 ]; then
+        common_pairs=$(comm -12 \
+            <(awk '{ print $1, $2 }' <<<"$pairs_before" | sort -u) \
+            <(awk '{ print $1, $2 }' <<<"$pairs_after" | sort -u))
+        local moved_pairs
+        moved_pairs=$(comm -13 \
+            <(join_pairs "$pairs_before" "$common_pairs") \
+            <(join_pairs "$pairs_after" "$common_pairs") || true)
+        if [ -n "$moved_pairs" ] && ! any_plate_bumped "$base"; then
+            fail "a frozen flatness pair changed with no PLATE_VERSION or FOUNDATION_VERSION bump — re-freezing is a version event (§11.11.4):"$'\n'"$(head -3 <<<"$moved_pairs")"
         fi
     fi
 }
@@ -399,7 +434,7 @@ tapestry   512   a.elf   exeviz:tool_version=0.0.0-golden;exeviz:foundation_vers
 EOF
     cat >"$FLATNESS_GOLDEN" <<'EOF'
 # header
-tapestry   a.elf   10.000   5.00   13225
+tapestry   a.elf   10.000   5.00   13225  MF
 EOF
     mkdir -p scripts
     git add -A
@@ -477,6 +512,14 @@ EOF
 
     sed -i 's/10.000/2.000/' "$FLATNESS_GOLDEN"
     expect fail "a flatness re-freeze with no version bump (rule 2c)"
+    reset
+
+    sed -i 's/13225  MF/13225  MF  extra/' "$FLATNESS_GOLDEN"
+    expect pass "a derived column added to the freeze is not a re-freeze (rule 2c)"
+    reset
+
+    printf 'tapestry   b.elf   4.000   9.00   13225  MF\n' >>"$FLATNESS_GOLDEN"
+    expect pass "a new (plate, fixture) freezing for the first time (rule 2c)"
     reset
 
     sed -i 's/10.000/2.000/' "$FLATNESS_GOLDEN"

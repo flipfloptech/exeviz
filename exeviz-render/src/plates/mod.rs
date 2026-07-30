@@ -57,6 +57,38 @@ use crate::plate::{Plate, Tier};
 /// A registered plate. `Sync` because the registry is a `static`.
 pub type PlateRef = &'static (dyn Plate + Sync);
 
+/// §7.1's **declared order**: the twelve plate ids, in the order this document
+/// fixes and `exeviz plates` prints, whether or not they are registered yet.
+///
+/// Public because two things outside this module need the *planned* twelve
+/// rather than the *registered* few, and a second copy of the list would be a
+/// second place to forget a plate:
+///
+/// * `the_order_is_the_declared_one` checks the registry against it;
+/// * §11.3's fast-set budget is `12 × fixtures ≤ 48`, and a budget computed
+///   from the registered count instead would only bind at the twelfth plate —
+///   after all eleven Phase-B PRs have merged, which is exactly when
+///   "a plate that cannot make its fast-set renders fit is a plate whose
+///   `cost()` is wrong" is most expensive to act on.
+///
+/// The registry is a *subsequence* of this list, not a prefix: merge order
+/// deliberately differs from declared order (PR 14 lands `girih`, declared
+/// eleventh, as the registry's second entry).
+pub const DECLARED_ORDER: [&str; 12] = [
+    "tapestry",
+    "specimen",
+    "interference",
+    "sediment",
+    "orrery",
+    "loom",
+    "cartography",
+    "manuscript",
+    "marbling",
+    "score",
+    "girih",
+    "murmuration",
+];
+
 static TAPESTRY: Tapestry = Tapestry;
 
 /// Every registered plate, in §7.1's declared order.
@@ -135,31 +167,21 @@ mod tests {
         assert!(ids.iter().all(|id| !id.is_empty()));
     }
 
-    /// The registry order is §7.1's declared order, truncated to what is
-    /// registered today.
+    /// The registry is a **subsequence** of [`DECLARED_ORDER`] — every
+    /// registered plate appears, in declared order, whatever order they merged
+    /// in.
     ///
-    /// This is the test a plate PR updates when it inserts its line, and it is
-    /// deliberately written as a prefix check against the full twelve: an
-    /// author who appends instead of inserting fails here rather than in a
-    /// reviewer's memory.
+    /// A subsequence and deliberately **not** a prefix, which an earlier
+    /// description of this test got wrong: merge order differs from declared
+    /// order on purpose (PR 14 lands `girih`, declared eleventh, as the
+    /// registry's second entry), so a prefix check would reject the very first
+    /// Phase-B PR. What it does catch is the mistake a plate author actually
+    /// makes — appending their line instead of inserting it at the position
+    /// §7.1 declares — because that puts the ids out of declared order.
     #[test]
     fn the_order_is_the_declared_one() {
-        const DECLARED: [&str; 12] = [
-            "tapestry",
-            "specimen",
-            "interference",
-            "sediment",
-            "orrery",
-            "loom",
-            "cartography",
-            "manuscript",
-            "marbling",
-            "score",
-            "girih",
-            "murmuration",
-        ];
         let registered = ids();
-        let mut expected = DECLARED
+        let mut expected = DECLARED_ORDER
             .iter()
             .filter(|id| registered.contains(id))
             .copied();
@@ -171,8 +193,21 @@ mod tests {
             );
         }
         for id in &registered {
-            assert!(DECLARED.contains(id), "{id} is not a declared plate id");
+            assert!(
+                DECLARED_ORDER.contains(id),
+                "{id} is not a declared plate id"
+            );
         }
+    }
+
+    /// The declared list is the twelve of §7.1, and it is the *only* copy.
+    #[test]
+    fn the_declared_order_is_the_designs_twelve() {
+        assert_eq!(DECLARED_ORDER.len(), 12);
+        assert_eq!(DECLARED_ORDER[0], "tapestry", "the head is the default");
+        let unique: std::collections::BTreeSet<&str> = DECLARED_ORDER.iter().copied().collect();
+        assert_eq!(unique.len(), 12, "duplicate id in the declared order");
+        assert!(DECLARED_ORDER.iter().all(|id| !id.is_empty()));
     }
 
     #[test]

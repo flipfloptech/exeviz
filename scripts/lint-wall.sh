@@ -218,11 +218,21 @@ fi
 # `tone/` function that imported a plate's constant would make the plate's
 # tuning part of the shared numerics, which is the §11.9 blast radius the
 # boundary exists to bound (132 goldens instead of 11).
+#
+# Scanned by **exclusion**, not by enumeration: everything under
+# `exeviz-render/src` that is not `plates/` is foundation (§7.2.6), so a
+# foundation module is covered on the day it lands. The list this replaces was
+# hand-maintained, and a probe `furniture.rs` — a module §7.2.6 names as
+# foundation and which does not exist yet — passed it silently. This is the
+# direction eleven plate PRs lean on, so it may not have a hole shaped like a
+# file nobody has written.
+#
+# `lib.rs` is scanned too: its `pub mod plates;` and `pub use plates::Tapestry;`
+# do not match a `crate::plates::…` path, so declaring and re-exporting the
+# registry stays legal while reaching into a plate's insides does not.
 foundation_hits=$(grep -rnE '(crate|exeviz_render)::plates::' --include='*.rs' \
-    exeviz-render/src/field exeviz-render/src/tone exeviz-render/src/font \
-    exeviz-render/src/palette exeviz-render/src/canvas.rs exeviz-render/src/png.rs \
-    exeviz-render/src/seed.rs exeviz-render/src/address.rs exeviz-render/src/plate.rs \
-    exeviz-render/src/flatness.rs 2>/dev/null \
+    exeviz-render/src 2>/dev/null \
+    | grep -vE '^exeviz-render/src/plates/' \
     | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' || true)
 if [ -n "$foundation_hits" ]; then
     fail "a foundation module reached into a plate (§7.2.6):"$'\n'"$foundation_hits"

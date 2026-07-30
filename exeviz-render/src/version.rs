@@ -17,6 +17,15 @@
 //! `png.rs`, `canvas.rs`, and the two modules this constant arrived with —
 //! [`field`](crate::field) and [`tone`](crate::tone).
 //!
+//! **Covered is not the same as *watched*.** [`field`](crate::field),
+//! [`tone`](crate::tone) and [`font::nib`](crate::font::nib) have **no
+//! consumer in the tree** until PR 15; their unit vectors are their entire
+//! coverage, and a bump of this constant before then regenerates 132 goldens
+//! that cannot detect a change in any of them. Every other module in the list
+//! is exercised by the tapestry's own goldens on every run. A foundation
+//! author changing one of the three unwatched modules should expect the golden
+//! set to stay green and should not read that as evidence.
+//!
 //! # What is *not* covered, and why that is not a loophole
 //!
 //! A foundation change that provably cannot move a pixel in any plate is not a

@@ -84,6 +84,14 @@ const FAST_SIZE: u32 = 512;
 /// §11.3's default-size golden: one fixture per plate, at what users run.
 const DEFAULT_SIZE: u32 = 2_048;
 
+/// §11.3's stated ceiling on the fast set: **48 renders per triple**, which is
+/// four fixtures × the twelve declared plates.
+///
+/// Asserted against [`plates::DECLARED_ORDER`] rather than against the
+/// registry, so it binds on the branch that adds a fixture instead of on the
+/// branch that registers the twelfth plate.
+const FAST_SET_BUDGET: usize = 48;
+
 /// §11.3's fast set — four fixtures, every plate, every PR, every triple.
 ///
 /// The sparse fixture is here for two reasons at once: it is the flatness
@@ -219,14 +227,31 @@ struct FlatnessRow {
 }
 
 impl FlatnessRow {
+    /// The frozen row, ending in the **`live`** column.
+    ///
+    /// `live` is derived from the two frozen numbers rather than measured, and
+    /// it is committed anyway: it is the difference between a reviewer seeing
+    /// "M 0.000 / F 96.48" and a reviewer seeing "…and therefore this row can
+    /// never fail". The gate re-derives it and does not read the column, so a
+    /// hand-edited value misleads nobody but its author.
     fn line(&self) -> String {
+        // Formatted first, then parsed back, then judged — because the gate
+        // reads the *committed text*, and the two must agree. They did not on
+        // the first attempt: a perfectly flat region leaves a σ of ~5e-14 from
+        // the two-pass variance, which prints as `0.000` (dead, says the gate)
+        // but is `> 0.0` (live, said the writer). The column now says what the
+        // gate will conclude, because it is computed from the same digits.
+        let median = format!("{:.3}", self.measured.median_sigma);
+        let flat = format!("{:.2}", self.measured.flat_percent);
+        let live = Liveness::of(median.parse().unwrap_or(0.0), flat.parse().unwrap_or(100.0));
         format!(
-            "{:<12} {:<44} {:>8.3} {:>7.2} {:>6}",
+            "{:<12} {:<44} {:>8} {:>7} {:>6}  {}",
             self.plate,
             self.fixture,
-            self.measured.median_sigma,
-            self.measured.flat_percent,
-            self.measured.blocks
+            median,
+            flat,
+            self.measured.blocks,
+            live.token()
         )
     }
 }
@@ -237,6 +262,59 @@ const MEDIAN_DROP_TOLERANCE: f64 = 0.25;
 
 /// §11.11.4: `F` may not rise by more than ten absolute points.
 const FLAT_RISE_TOLERANCE: f64 = 10.0;
+
+/// Which half of the gate a frozen pair can **actually fire**.
+///
+/// Both halves of §11.11.4's rule have a saturation point, and both matter:
+///
+/// * `M` is a relative drop, so a row frozen at `M = 0.000` can never move
+///   *down* by 25% — there is nothing below zero to reach.
+/// * `F` is a percentage of blocks and is bounded above by 100, so a row
+///   frozen at `F ≥ 90` can never rise by 10 absolute points **under any
+///   render whatsoever**, a blank canvas included.
+///
+/// A row where neither half can fire is exempt from the regression check in
+/// fact, which §11.11.4 item 4 says no plate may be. The gate cannot fix that
+/// by inventing a floor on `M` — §11.11.3 is four pages of measurement saying
+/// no absolute bar exists, and that finding stands — so it does the two things
+/// it legitimately can: it **reports every dead half by name**, and it refuses
+/// to let a *plate* end up with no live row at all
+/// ([`no_plate_got_flatter`]'s final assertion).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Liveness {
+    /// Can the 25%-relative-drop check on `M` ever fire for this row?
+    median: bool,
+    /// Can the +10-absolute-point check on `F` ever fire for this row?
+    flat: bool,
+}
+
+impl Liveness {
+    /// The liveness of a frozen `(M, F)` pair.
+    fn of(median: f64, flat: f64) -> Self {
+        Liveness {
+            // A drop below zero is unreachable, so a zero freeze is inert.
+            median: median > 0.0,
+            // `flat + 10 == 100` is inert too: the check is `delta > 10`, and
+            // 100 is the most `F` can ever be.
+            flat: flat + FLAT_RISE_TOLERANCE < 100.0,
+        }
+    }
+
+    /// Can this row fail at all?
+    fn live(self) -> bool {
+        self.median || self.flat
+    }
+
+    /// The `live` column of the freeze table: which halves are armed.
+    fn token(self) -> &'static str {
+        match (self.median, self.flat) {
+            (true, true) => "MF",
+            (true, false) => "M",
+            (false, true) => "F",
+            (false, false) => "none",
+        }
+    }
+}
 
 /// One render, kept once and asked three questions.
 struct Render {
@@ -540,6 +618,7 @@ fn no_plate_got_flatter() {
     let frozen = read_golden("flatness.txt");
     let mut failures = String::new();
     let mut notes = String::new();
+    let mut liveness: Vec<(&str, String, Liveness)> = Vec::new();
 
     for row in measured {
         let prefix = format!("{:<12} {:<44} ", row.plate, row.fixture);
@@ -560,19 +639,36 @@ fn no_plate_got_flatter() {
             continue;
         };
 
-        if median == 0.0 {
-            // A plate frozen at M = 0 cannot get *relatively* flatter, so half
-            // the gate is inert for it and the F check is carrying the row
-            // alone. Said out loud rather than hidden, because a silent
-            // half-gate is worse than a loud one: the v1 tapestry at 512² on
-            // the fixture corpus is exactly this case, and PR 13's rescue is
-            // what moves it off zero (§11.11.2's 2048² reference is 10.16).
+        // Both saturation conditions, named, every run. An earlier version of
+        // this gate reported only the first, which understated the problem:
+        // the two are symmetric, and on this plate's own freeze *two of four
+        // rows* are dead on both halves — a blank canvas passes them.
+        let live = Liveness::of(median, flat);
+        liveness.push((row.plate, row.fixture.clone(), live));
+        if !live.median {
             let _ = writeln!(
                 notes,
-                "  {} on {}: frozen M is 0.000, so only the F check applies to this row",
+                "  {} on {}: frozen M is {median:.3}, so the -25% check cannot fire on this row",
                 row.plate, row.fixture
             );
         }
+        if !live.flat {
+            let _ = writeln!(
+                notes,
+                "  {} on {}: frozen F is {flat:.2}%, so the +10-point check cannot fire on this \
+                 row — F is capped at 100",
+                row.plate, row.fixture
+            );
+        }
+        if !live.live() {
+            let _ = writeln!(
+                notes,
+                "  {} on {}: **this row cannot fail under any render** (M {median:.3}, \
+                 F {flat:.2}%)",
+                row.plate, row.fixture
+            );
+        }
+
         let median_delta = if median > 0.0 {
             (row.measured.median_sigma - median) / median
         } else {
@@ -609,8 +705,51 @@ fn no_plate_got_flatter() {
         }
     }
 
+    // The live surface, per plate, at a glance — so a reviewer of a re-freeze
+    // sees how much grip the gate has before deciding whether the new pairs
+    // are acceptable, rather than discovering it from a mutation months later.
+    for plate in plates::all() {
+        let rows: Vec<&(&str, String, Liveness)> = liveness
+            .iter()
+            .filter(|(id, _, _)| *id == plate.id())
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let live = rows.iter().filter(|(_, _, l)| l.live()).count();
+        eprintln!(
+            "flatness: {} — {live} of {} frozen rows can fail ({})",
+            plate.id(),
+            rows.len(),
+            rows.iter()
+                .map(|(_, fixture, l)| format!("{fixture}={}", l.token()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+
+        // §11.11.4 item 4: "no plate is exempt from the regression check". A
+        // plate every one of whose rows is inert **is** exempt, whatever the
+        // table says, so that is the one thing this gate refuses outright.
+        //
+        // This is not a bar and does not constrain any measurement: it says
+        // nothing about how flat a plate may be, only that at least one of its
+        // frozen pairs must be able to notice a change. A plate that trips it
+        // fixes it by re-freezing from a subject with room to move, not by
+        // making a prettier picture.
+        assert!(
+            live > 0,
+            "every frozen row for `{}` is inert — no render, blank canvas included, could \
+             fail this plate's flatness gate, so it is exempt from a check §11.11.4 says no \
+             plate is exempt from. Freeze at least one pair with M > 0 or F < {} (§11.11.1's \
+             metric is fixed; the *subject* is the free variable — §11.11.2's 2048² reference \
+             for the tapestry is M 10.16 / F 6.7, where both halves are live).",
+            plate.id(),
+            100.0 - FLAT_RISE_TOLERANCE
+        );
+    }
+
     if !notes.is_empty() {
-        eprintln!("flatness moved substantially (not a failure):\n{notes}");
+        eprintln!("flatness notes (not failures):\n{notes}");
     }
     assert!(
         failures.is_empty(),
@@ -662,6 +801,26 @@ fn the_tables_cover_every_plate_and_set() {
     // §11.3's own budget: 4 fixtures × 12 plates = 48 fast renders per triple.
     // PR 11 owns enforcing it, and "a plate that cannot make its fast-set
     // renders fit is a plate whose `cost()` is wrong".
+    //
+    // **Measured against the declared twelve, not the registered few**, which
+    // is the whole point and which an earlier version of this assertion got
+    // wrong: `registered × fixtures ≤ 48` is satisfied by *twelve* fixtures per
+    // plate while only one plate exists, so the ceiling would first bind at the
+    // twelfth plate — after all eleven Phase-B PRs had merged, and long after
+    // the cheap moment to act. Computed from `DECLARED_ORDER`, adding a fifth
+    // fast fixture fails here immediately, on the branch that added it.
+    let planned = plates::DECLARED_ORDER.len() * FAST_FIXTURES.len();
+    assert!(
+        planned <= FAST_SET_BUDGET,
+        "{} fast fixtures × {} declared plates is {planned} renders per triple, over \
+         §11.3's budget of {FAST_SET_BUDGET}. A plate that cannot make its fast-set \
+         renders fit is a plate whose `cost()` is wrong — and a fixture that cannot is a \
+         fixture for the full set.",
+        FAST_FIXTURES.len(),
+        plates::DECLARED_ORDER.len()
+    );
+
+    // …and the committed table really is that shape for the plates that exist.
     let fast = pixels
         .iter()
         .filter(|line| line.split_whitespace().nth(1) == Some("fast"))
@@ -669,11 +828,8 @@ fn the_tables_cover_every_plate_and_set() {
     assert_eq!(
         fast,
         plates::all().len() * FAST_FIXTURES.len(),
-        "the fast set is not four fixtures per plate; {REGENERATE}"
-    );
-    assert!(
-        fast <= 48,
-        "{fast} fast renders is over §11.3's budget of 48"
+        "the fast set is not {} fixtures per registered plate; {REGENERATE}",
+        FAST_FIXTURES.len()
     );
 
     // The sweep is the registry head's alone (§11.3).
@@ -906,12 +1062,21 @@ fn flatness_header() -> String {
      # plate's pairs, a FOUNDATION_VERSION bump may re-freeze all of them, and the\n\
      # re-freeze diff is part of the review.\n\
      #\n\
+     # The `live` column says which halves of the check this row can actually fire: `M`\n\
+     # is the 25% relative drop, `F` the 10-point absolute rise. Both saturate — a row\n\
+     # frozen at M = 0 can never drop, and F is capped at 100 so a row frozen at F >= 90\n\
+     # can never rise 10 points. A `none` row cannot fail under any render, blank canvas\n\
+     # included; the gate reports every dead half by name and refuses to let a *plate*\n\
+     # end up with no live row at all. It does not invent a floor on M to fix this,\n\
+     # because §11.11.3 measured six statistics and found no bar that separates the\n\
+     # rejected plate from the shipping ones.\n\
+     #\n\
      # §11.11.2's 2048² prototype measurements are the reference these should be\n\
      # recognisably close to — for the tapestry, M 10.16 / F 6.7 on `ls`. These rows are\n\
      # 512² renders of the fixture corpus, which is a different and much smaller subject,\n\
      # so they are not the same numbers and are not meant to be.\n\
      #\n\
-     # plate        fixture                                             M       F%  blocks\n"
+     # plate        fixture                                             M       F%  blocks  live\n"
         .to_owned()
 }
 

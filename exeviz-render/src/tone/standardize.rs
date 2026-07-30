@@ -229,6 +229,59 @@ mod tests {
         distribution
     }
 
+    /// The four constants, pinned by value — the way `plate.rs` pins
+    /// `MIN_SIZE`/`MAX_SIZE`.
+    ///
+    /// Two of them were not pinned by anything until a reviewer mutated them:
+    /// `span_floor` 0.34 → 0.35 and `minimum_population` 512 → 4 both passed
+    /// the whole suite. The reason is that the behavioural tests compare each
+    /// against *itself* — `the_span_floor_caps_the_amplification` asserts
+    /// `stretch.span == parameters.span_floor`, which is true for any floor —
+    /// and the population tests use 3 and 4,000 samples, which pin the floor
+    /// only to the open band `[4, ~4000]`.
+    ///
+    /// That matters more here than it would elsewhere: these are the values
+    /// PR 13 adopts as the tapestry's tuning, and the whole point of a **named**
+    /// constructor rather than a `Default` is that they are the prototype's
+    /// measured numbers rather than something that can drift. Transcribed from
+    /// the tapestry rescue's pass 2 (`EXEVIZ_SIGMA`, `EXEVIZ_SPANFLOOR`,
+    /// `EXEVIZ_MID_T`, and the `total < 512` guard).
+    #[test]
+    fn the_tapestry_constants_are_the_prototypes() {
+        let parameters = Standardization::tapestry();
+        assert_eq!(parameters.sigma.to_bits(), 1.85_f64.to_bits());
+        assert_eq!(parameters.span_floor.to_bits(), 0.34_f64.to_bits());
+        assert_eq!(parameters.midpoint.to_bits(), 0.39_f64.to_bits());
+        assert_eq!(parameters.minimum_population, 512);
+        // …and the histogram resolution they were measured against, which is
+        // output-defining because the mean and σ come from bin centres.
+        assert_eq!(BINS, 256);
+    }
+
+    /// The population floor is a *threshold*, so pin it as one: 511 samples
+    /// pass through and 512 are stretched.
+    ///
+    /// A value test alone would let the constant stay 512 while the comparison
+    /// drifted to `>`; this pins the behaviour at the boundary, which is the
+    /// half a value test cannot reach.
+    #[test]
+    fn the_population_floor_bites_at_exactly_its_own_value() {
+        let parameters = Standardization::tapestry();
+        let narrow = |count: u32| {
+            distribution_of((0..count).map(|i| 0.30 + 0.25 * f64::from(i % 71) / 71.0))
+        };
+        assert_eq!(
+            narrow(parameters.minimum_population - 1).stretch(parameters),
+            Stretch::identity(),
+            "one sample short of the floor must pass through unchanged"
+        );
+        assert_ne!(
+            narrow(parameters.minimum_population).stretch(parameters),
+            Stretch::identity(),
+            "exactly the floor must be stretched"
+        );
+    }
+
     #[test]
     fn a_narrow_distribution_is_spread_and_a_broad_one_is_left_alone() {
         // §7.4.3's own numbers: `ls` runs p10 1114 → p90 2870 of 4096, i.e.

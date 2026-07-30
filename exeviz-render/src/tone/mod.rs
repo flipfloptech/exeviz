@@ -29,6 +29,15 @@
 //!
 //! Every function here is monotone, pure, and covered by a committed vector.
 //! None of them chooses a colour.
+//!
+//! # Nothing calls this yet
+//!
+//! As with [`field`](crate::field): **no plate consumes `tone/` today**, so
+//! the committed vectors are the whole of its coverage and no pixel golden or
+//! flatness row exercises a line of it. The tapestry has no tone chain to
+//! re-point — §7.3's σ-standardisation arrives with the rescue in PR 13, which
+//! is this module's first consumer; interference (PR 22) is the first for
+//! [`pivot`] and murmuration (PR 18) for [`absorb`].
 
 pub mod absorb;
 pub mod curve;

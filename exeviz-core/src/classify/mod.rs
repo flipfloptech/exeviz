@@ -51,9 +51,17 @@
 //!   `/usr/bin/bash` (+37%) and from 3,281 to 3,582 on `/usr/bin/ls` (+9%),
 //!   for no information a reader of `Section::class_tally` did not already
 //!   have. The cost is that ELF's `.interp` (one path, 28 bytes, kind
-//!   `Strings`) is tallied as metadata rather than as a string; a name-driven
-//!   exception would put file names back into the classifier, which §4.6 is
-//!   written to avoid.
+//!   `Strings`) is tallied as metadata rather than as a string.
+//!
+//!   That cost is **accepted, not overlooked**. The three ways out are all
+//!   worse than 28 bytes: a name-driven exception puts file names back into
+//!   the classifier, which §4.6 is written to avoid; re-roling `.interp` as
+//!   `Rodata` in the parser makes `Section::kind` — what ring 1 colours by
+//!   (§3.3) — say "read-only data" about the loader path, which is a second
+//!   wrong answer; and giving it a `SectionRole` of its own needs a new
+//!   `SectionKind` variant, i.e. a §3.3 schema change and a
+//!   `FEATURES_FORMAT_VERSION` bump. `container.strings` counts the path
+//!   either way, so only the class map is affected.
 //!
 //!   The kinds §4.6 rank 2 deliberately does **not** claim are `ImportTable`,
 //!   `ExportTable` and `Resources`: §3.6 gives them no class of their own, and

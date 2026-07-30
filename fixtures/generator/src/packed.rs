@@ -46,8 +46,43 @@ const FILE_ALIGNMENT: u32 = 0x200;
 const SECTION_ALIGNMENT: u32 = 0x1000;
 const IMAGE_BASE: u64 = 0x1_4000_0000;
 
+/// Sections in the image: `UPX0`, `UPX1`, `UPX2`.
+const SECTION_COUNT: u32 = 3;
+
+/// File offset of the first section — the headers, rounded up to
+/// `FILE_ALIGNMENT`.
+///
+/// A function rather than a literal because the payload has to know it before
+/// layout runs: §3.4's entropy windows are file-aligned, so the permutation
+/// blocks are keyed to the file offset (see [`payload`]).
+fn headers_size() -> u32 {
+    align_up(
+        (NT_HEADERS_OFFSET + 4 + 20 + 240 + 40 * SECTION_COUNT as usize) as u32,
+        FILE_ALIGNMENT,
+    )
+}
+
 /// Compressed-payload bytes in `UPX1`.
 const PAYLOAD_BYTES: usize = 12 * 1024;
+
+/// Offset inside the payload of a 32-byte `0xCC` run, and its length.
+///
+/// §4.6 ranks `PadRun` (6) above `HighEntropy` (7), and **nothing in the
+/// corpus reached that pair**: PR 7's reviewer swapped the two constants and
+/// no fixture moved. The discriminating case — a run of ≥ 16 identical bytes
+/// sitting inside a window that still clears 7.2 bits — occurs in 5 of 120
+/// sampled system binaries, and a compressed stream really does contain short
+/// constant runs, so the payload gets one.
+///
+/// The offset is chosen so the run sits **inside one 256-byte entropy
+/// window** rather than straddling two: `UPX1` starts at file offset 512 and
+/// its stub is 32 bytes, so payload byte `P` is file byte `544 + P`, and
+/// `P = 6208` puts the run at file offsets 6752..6784 — the middle of the
+/// window covering 6656..6912. A 224-random + 32-identical window still
+/// measures ≈ 7.4 bits, so the neighbourhood stays `HighEntropy` and the run
+/// itself is `PadRun`: swap the two ranks and this fixture's sidecar moves.
+const PAYLOAD_RUN_OFFSET: usize = 6_208;
+const PAYLOAD_RUN_BYTES: usize = 32;
 
 /// The image base's own destination section, in bytes: bigger than the file,
 /// because that is what "unpacks into" means.
@@ -81,16 +116,53 @@ fn stub() -> Vec<u8> {
     ]
 }
 
-/// Deterministic high-entropy bytes: xorshift64*, fixed seed, no ambient
-/// entropy of any kind (§10 mechanism 2).
-fn payload(len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len + 8);
+/// Deterministic maximum-entropy bytes: one shuffled permutation of `0..=255`
+/// per **file-aligned** 256-byte block, from a fixed-seed xorshift64* — no
+/// ambient entropy of any kind (§10 mechanism 2).
+///
+/// # Why permutations and not just random bytes
+///
+/// §3.6's `HighEntropy` threshold is 7.2 bits and §3.4's window is 256 bytes
+/// for any file under 1 MiB, and **256 uniformly random bytes measure ≈ 7.15
+/// bits**, not 8: with 256 draws over 256 symbols, collisions are certain and
+/// the *empirical* entropy of a small window is below the source's. That is a
+/// small-sample artifact of the window size, not of the data — a real packed
+/// binary is megabytes, its window is 2,048 bytes or more, and compressed data
+/// there measures ≈ 7.96. A 13 KiB fixture of random bytes therefore lands
+/// just under the threshold it exists to exercise (measured: 3,407–3,676
+/// against 3,686).
+///
+/// A permutation measures exactly 8.0 bits in its own window, which is what
+/// the threshold sees on the real material this fixture stands in for. Byte
+/// frequencies are flat, which is what a packed payload looks like.
+///
+/// Blocks are keyed to the **file** offset (`file_start + i`), because §3.4's
+/// windows are file-aligned and a permutation starting mid-window would be
+/// split across two of them and measure ~7.0 in each — the artifact again.
+fn payload(file_start: usize, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-    while out.len() < len {
+    let mut next = move |bound: usize| -> usize {
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
-        out.extend_from_slice(&state.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes());
+        (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % bound.max(1)
+    };
+    let first_block = file_start / 256;
+    let last_block = (file_start + len).div_ceil(256);
+    for block in first_block..last_block {
+        let mut bytes: Vec<u8> = (0..=255u8).collect();
+        // Fisher–Yates, deterministic.
+        for index in (1..bytes.len()).rev() {
+            bytes.swap(index, next(index + 1));
+        }
+        let block_start = block * 256;
+        for (offset, byte) in bytes.into_iter().enumerate() {
+            let file_off = block_start + offset;
+            if file_off >= file_start && file_off < file_start + len {
+                out.push(byte);
+            }
+        }
     }
     out.truncate(len);
     out
@@ -100,17 +172,19 @@ fn payload(len: usize) -> Vec<u8> {
 pub fn pe64_upx() -> Vec<u8> {
     let stub = stub();
     let mut upx1 = stub.clone();
-    upx1.extend_from_slice(&payload(PAYLOAD_BYTES));
+    let payload_start = headers_size() as usize + stub.len();
+    let mut blob = payload(payload_start, PAYLOAD_BYTES);
+    // Overwrite rather than insert, so the section's size is still a function
+    // of `PAYLOAD_BYTES` alone.
+    blob[PAYLOAD_RUN_OFFSET..PAYLOAD_RUN_OFFSET + PAYLOAD_RUN_BYTES].fill(0xcc);
+    upx1.extend_from_slice(&blob);
 
     // `UPX2` holds what the loader must be able to read before the stub runs:
     // one import descriptor, its thunk arrays, and the two names.
     let imports = ImportBlob::new();
 
-    let section_count = 3u32;
-    let headers_size = align_up(
-        (NT_HEADERS_OFFSET + 4 + 20 + 240 + 40 * section_count as usize) as u32,
-        FILE_ALIGNMENT,
-    );
+    let section_count = SECTION_COUNT;
+    let headers_size = headers_size();
 
     // Layout: UPX0 has no file bytes, so its RVA advances and its file offset
     // does not — the shape that catches a parser assuming the two move
@@ -358,7 +432,7 @@ mod tests {
         // The payload really is high-entropy: 256 distinct bytes in the first
         // kilobyte of it is the cheap version of the entropy test the
         // heuristic performs properly.
-        let payload = payload(1_024);
+        let payload = payload(0, 1_024);
         let mut seen = [false; 256];
         for byte in &payload {
             seen[usize::from(*byte)] = true;
@@ -366,6 +440,23 @@ mod tests {
         assert!(
             seen.iter().filter(|value| **value).count() > 200,
             "the payload is not high-entropy"
+        );
+
+        // The `PadRun`-inside-`HighEntropy` run is present, whole, and inside
+        // one 256-byte window. (That it is *classified* `PadRun` is asserted
+        // on the analysis side, in `corpus_coverage.rs`.)
+        let run_at = headers_size() as usize + stub().len() + PAYLOAD_RUN_OFFSET;
+        assert_eq!(
+            &image[run_at..run_at + PAYLOAD_RUN_BYTES],
+            &[0xcc; PAYLOAD_RUN_BYTES],
+            "the pad run is not where the arithmetic says"
+        );
+        assert_ne!(image[run_at - 1], 0xcc, "the run must be maximal");
+        assert_ne!(image[run_at + PAYLOAD_RUN_BYTES], 0xcc);
+        assert_eq!(
+            run_at / 256,
+            (run_at + PAYLOAD_RUN_BYTES - 1) / 256,
+            "the run straddles two entropy windows"
         );
     }
 }

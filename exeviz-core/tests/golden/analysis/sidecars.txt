@@ -12,9 +12,9 @@
 # features_format_version 1
 elf/elf32-i386-dyn.elf                     374252  15d301faed1b0a17524b7b70b6be697d85d00dab9d1223f7d5c4c8900cc7c60a
 elf/elf64-aarch64-dyn.elf                  376363  bc7f09c631872841c0baef46760becdd184fbb4192bec23f66e7fdbfa8d18074
-elf/elf64-x86_64-codegen-rebased.elf       382519  8554004b08fc110edf85a9aaa4d15bc0f9921dac5c7091e6063e1fcff33feefc
-elf/elf64-x86_64-codegen-relinked.elf      382342  b403474304e23f08e938cf9882a79fd3c0900cb09aea263f41787f9954c6b818
-elf/elf64-x86_64-codegen.elf               382333  2dad477f09f8ebcae350d7aa818d4b76602a3ac14ee6f07021aec0b0f9ba4879
+elf/elf64-x86_64-codegen-rebased.elf       383459  dc4d90fa812b4c5f053b25745b996ec447d93996fd4ae576a0c9ee6860affab2
+elf/elf64-x86_64-codegen-relinked.elf      383282  d77afd5aa595d4f8039d2714290504c92248d715f5893b7e522368f1aed1d1d5
+elf/elf64-x86_64-codegen.elf               383273  d65c0a70352d45489205028489f6e90fc4ebdd031bc677b163e5ed5b9d0afa50
 elf/elf64-x86_64-dyn.elf                   379802  c072907e9ae0251a16a430b4643bb4f46298d1b248308e6ce0c2748dc5307b36
 elf/elf64-x86_64-pie-unstripped.elf        446065  6ad2ec9f9655e15bcafd7c602b993faf1612c3e90423e6c5c867d6684d8e4eef
 elf/elf64-x86_64-so.elf                    379542  d9afc986651ca82d409aeae6c0c545951a96844c9996a50cff123f001a288f3f
@@ -37,5 +37,5 @@ malformed/pe64-overlapping-sections.exe    370915  8b9e69cd044b2ace72e9a0548f5b9
 malformed/pe64-section-past-eof.exe        370066  ef9c906aea02d17a8476b6443a40fb3f08ca7ad5c1cb3c6f6b104a40b727cb9b
 malformed/pe64-truncated.exe               353476  cb6429e234bcc56b899e47e5062138d91a5341b5f393550ee8e367e7b500c336
 pe/pe32-i386.dll                           369721  0dfa7f1d5d363ec0360953290c72d66ba9e70f716e54b4df1934b635dce86e4e
-pe/pe64-x86_64-packed.exe                  410701  c335a041fa17e8deb30c625ccec64d3fea399b698382eb80f8b7e449cabeb517
+pe/pe64-x86_64-packed.exe                  410395  6ab422545f9c1e4341d1a45824f2cc93def3611aded7822298644862b7c4082a
 pe/pe64-x86_64.exe                         370760  6c874ade78b88ae83f5ab7e8fdd772bd70e56e97871c0d29e75048eb6a48ecb0

@@ -22,7 +22,14 @@
 //! | fingerprint | §5 | later; `identity` carries the zero fingerprint |
 //! | `finalize()` | §3.9 | [`Features::finalize`] |
 //!
-//! # One deviation from §4's stage list, and why
+//! # Two deviations, and why
+//!
+//! The string scan is a **second linear pass over the file**, which §12.2
+//! forbids in as many words. It is a documented deviation under the §2.4
+//! mechanism — `DESIGN.md` §2.4.2, with the measurement and the reasons — and
+//! [`crate::strings`]'s module docs carry the same note where the code is.
+//!
+//! ## §4's stage list
 //!
 //! §4 orders the stages "… → CFG metrics → classification → strings → packer
 //! heuristic → …", but §4.6's precedence 5 *is* §4.7's output: the classifier

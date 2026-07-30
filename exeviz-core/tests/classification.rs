@@ -232,16 +232,28 @@ fn thunk_addresses_carry_the_import_stub_class() {
 /// implementation: maximal runs of printable ASCII of at least six bytes, and
 /// maximal runs of at least six `(printable, 0x00)` pairs, greedy left to
 /// right and non-overlapping.
+///
+/// **It advances one byte on every failure and never skips**, which is the
+/// whole point of it. The earlier version of this function reproduced the
+/// producer's two skip expressions — `offset += (units * 2).max(1)` and
+/// `offset += len.saturating_sub(1).max(1)` — character for character, and
+/// those two lines are the entire non-obvious part of the algorithm: they are
+/// why the scan is linear and why a UTF-16LE run hiding behind a short ASCII
+/// run is still found. A reference that copies them cannot disagree with them,
+/// which PR 7's reviewer demonstrated by mutating the back-up branch and
+/// watching this test stay green.
+///
+/// Skipping is not needed for correctness here, only for speed, and it is not
+/// even needed for that: a failed ASCII count examines at most six bytes (a
+/// longer run would have succeeded) and a failed UTF-16 count at most twelve,
+/// so the naive form is linear anyway, with a constant of ~12.
 fn reference_scan(data: &[u8]) -> (u64, u64) {
     let printable = |byte: u8| (0x20..=0x7e).contains(&byte);
     let (mut count, mut bytes) = (0u64, 0u64);
     let mut offset = 0usize;
     while offset < data.len() {
-        if !printable(data[offset]) {
-            offset += 1;
-            continue;
-        }
-        if data.get(offset + 1) == Some(&0) {
+        if printable(data[offset]) {
+            // A UTF-16LE run: at least six `(printable, 0x00)` units.
             let mut units = 0usize;
             while offset + units * 2 + 1 < data.len()
                 && printable(data[offset + units * 2])
@@ -253,22 +265,21 @@ fn reference_scan(data: &[u8]) -> (u64, u64) {
                 count += 1;
                 bytes += (units * 2) as u64;
                 offset += units * 2;
-            } else {
-                offset += (units * 2).max(1);
+                continue;
             }
-            continue;
+            // An ASCII run: at least six printable bytes.
+            let mut len = 0usize;
+            while offset + len < data.len() && printable(data[offset + len]) {
+                len += 1;
+            }
+            if len >= 6 {
+                count += 1;
+                bytes += len as u64;
+                offset += len;
+                continue;
+            }
         }
-        let mut len = 0usize;
-        while offset + len < data.len() && printable(data[offset + len]) {
-            len += 1;
-        }
-        if len >= 6 {
-            count += 1;
-            bytes += len as u64;
-            offset += len;
-        } else {
-            offset += len.saturating_sub(1).max(1);
-        }
+        offset += 1;
     }
     (count, bytes)
 }

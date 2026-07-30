@@ -618,6 +618,19 @@ fn rodata_blob(spec: &ElfSpec, addrs: Option<CodeAddrs>) -> Vec<u8> {
                 table_va: a.table_va,
             }),
         ));
+        // `abc` followed by `d\0e\0f\0g\0h\0i\0`: the ASCII run is
+        // `abcd` (four printables, terminated by the NUL after `d`), too short
+        // to record — and its **last byte begins a six-unit UTF-16LE run**.
+        // §4.7's scanner only finds that run because a too-short ASCII miss
+        // backs up one byte, and PR 7's reviewer showed that deleting the
+        // back-up moved no fixture: the shape lived only in a unit test in the
+        // same module as the code.
+        v.extend_from_slice(b"abc");
+        for character in b"defghi" {
+            v.push(*character);
+            v.push(0);
+        }
+        v.push(0);
     }
     v.extend_from_slice(b"exeviz synthetic fixture\0");
     v.extend_from_slice(b"deterministic corpus, docs/DESIGN.md 11.1\0");

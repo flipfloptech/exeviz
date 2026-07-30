@@ -58,6 +58,32 @@
 //!   `scan_stays_linear_on_adversarial_input` test asserts exactly that — and
 //!   it exists so that a future change which makes the scan super-linear
 //!   degrades into a warning instead of hanging on a hostile file.
+//!
+//! # This module is §2.4.2: a second pass over the file
+//!
+//! §12.2 says "**nothing else in the pipeline is allowed to re-read the whole
+//! file**" — the fused byte pass (§4.2) is the floor. This scan re-reads it,
+//! once. That is a **documented deviation** under the §2.4 mechanism, recorded
+//! there as §2.4.2, and the short version is:
+//!
+//! * §4.10 requires the scanner to be separable from the byte pass: under
+//!   `--raw-salvage` the two run as independent stages, and §4's stage list
+//!   names them separately.
+//! * Fusing it would put UTF-16LE **parity-aware chunk stitching** into
+//!   `bytepass` — a run's alignment depends on its absolute file offset, so a
+//!   chunk boundary can split one in a way `ByteRun` stitching never has to
+//!   handle — and `bytepass` is the one module whose determinism rests on a
+//!   serial/parallel equality proof (§10 mechanism 5).
+//! * It costs **~2.8–3.6 ns per byte**: +0.48 s on a 137 MiB input
+//!   (0.96 s → 1.44 s end to end), measured with this scan stubbed out of the
+//!   same build, and reproduced independently in review. §4.6's classifier and
+//!   §3.3's tally, which work over intervals rather than bytes, cost nothing
+//!   measurable. That is ~7% of §12.1's 20 s budget for a 100 MiB binary.
+//!
+//! Nothing *else* after §4.2 reads file content, so the deviation is exactly
+//! one extra linear pass and no more. If it ever stops being worth it, the fix
+//! is fusion under an `ANALYSIS_VERSION` bump, paying for the chunk-stitching
+//! proof at that point.
 
 use std::collections::BTreeSet;
 

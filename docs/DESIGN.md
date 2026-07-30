@@ -113,12 +113,36 @@ Two `palette` details are load-bearing for determinism mechanism #11 (§10.11). 
 
 `simd` is normative in the same sentence, and it carries one constraint that `libm` cannot lift. The feature swaps in architecture-specific intrinsics, of which `f32x4::recip_fast`/`f32x8::recip_fast` are *deliberately* approximate: `_mm_rcp_ps` (~12-bit) on x86_64, `vrecpeq_f32` plus one Newton–Raphson step on aarch64 NEON, an exact `1.0 / x` in the scalar fallback. The three do not agree bit-for-bit, and `recip_fast` has exactly two call sites in tiny-skia, both in the highp pipeline: the `color_burn` and `color_dodge` blend modes. Measured on one scene (fills, cubics, dashed strokes, linear and radial gradients, a pattern, a clip mask) rendered by identical source under `simd` and scalar builds: the `SourceOver` raster is byte-identical, the `ColorDodge` raster is not. Therefore: **`BlendMode::ColorDodge` and `BlendMode::ColorBurn` are off-limits to plates** — using either forfeits the §10.9 bit-identity promise between the aarch64 and x86_64 runners, and a golden mismatch would send someone hunting a transcendental that is not there. Every other blend mode, and everything the plates do today (fills, strokes, cubics, gradients, patterns, masks, all `SourceOver`), is bit-identical across the backends, so `simd` stays on. If a plate ever genuinely needs dodge or burn, the price is dropping `simd` workspace-wide and re-cutting goldens — never a per-triple golden overlay (§10.9). The ban is enforced mechanically by `scripts/lint-wall.sh`, as a source scan rather than a clippy entry: clippy's `disallowed_types`/`disallowed_methods` reject enum variants outright ("expected a type, found a variant").
 
-### 2.4 Documented deviation: PNG encoding
+### 2.4 Documented deviations
 
-We encode PNGs with the `png` crate directly rather than the higher-level `image` crate. Two reasons:
+Two places where the implementation knowingly departs from a rule stated elsewhere in this document
+or from the obvious dependency choice. Each is recorded here — rather than in a commit message or a
+comment — so that a future reader meets the deviation where the rule lives.
+
+**2.4.1 PNG encoding.** We encode PNGs with the `png` crate directly rather than the higher-level
+`image` crate. Two reasons:
 
 1. We need **ordered `tEXt` chunks** carrying provenance metadata (plate name, plate version, fingerprint, tool version — full list in §7.4.4) in a fixed, documented order. `image` does not give chunk-level control.
 2. We must **suppress the `tIME` chunk**. An encoder that stamps modification time is a wall-clock determinism hole; `png` writes `tIME` only if asked, and we never ask.
+
+**2.4.2 The string scan is a second pass over the file** (§4.7 vs §12.2). §12.2 says "nothing else in
+the pipeline is allowed to re-read the whole file"; `strings::scan` does, once, after the fused byte
+pass. The reasons it is not fused into §4.2:
+
+1. §4.10 requires the scanner to be **separable**: raw-salvage runs the byte pass *and* the string
+   scan, and the two are described as independent stages there and in §4's stage list.
+2. Fusing would put **UTF-16LE parity-aware chunk stitching** into `bytepass`, the one module whose
+   determinism rests on a serial/parallel equality proof (§4.2, §10 mechanism 5). A UTF-16 run's
+   alignment depends on its absolute file offset, so a chunk boundary can split a run in a way the
+   existing `ByteRun` stitching does not have to handle.
+3. The measured cost is small and bounded: **~2.8–3.6 ns per byte**, i.e. +0.48 s on a 137 MiB input
+   (0.96 s → 1.44 s), with the classifier and the per-section tally costing nothing measurable. That
+   is ~7% of §12.1's 20 s budget for a 100 MiB binary. Both figures were reproduced independently in
+   review with the scan stubbed out of the same build.
+
+The deviation is bounded to one extra linear pass: no stage after §4.2 reads file *content* other
+than this one, and §4.6's classifier works over intervals, never bytes. If the cost ever matters, the
+fix is fusion under a `ANALYSIS_VERSION` bump, paying for the chunk-stitching proof at that point.
 
 ### 2.5 Versioning constants
 

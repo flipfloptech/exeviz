@@ -29,6 +29,7 @@
 //! | [`Routine::NestedLoops`] | two nested counted loops ⇒ `loop_depth_max` 2 |
 //! | [`Routine::SyscallExit`] | `syscall`, then `hlt` followed by 16 bytes of `nop` padding |
 //! | [`Routine::TailCall`] | a `jmp` tail call and an indirect `call [rip+…]` |
+//! | [`Routine::IfElse`] | an **intra-function** `jmp` (§4.5.1's `Flow::Jump` edge) and an empty `if` body (a conditional whose target *is* its fall-through, which is the only shape that reaches `edges.dedup()`) |
 //! | [`Routine::Mixed`] | the opcode lanes nothing else reaches: shifts, `imul`/`div`, SIMD int, SIMD float, AES, `cpuid`, a multi-byte `nop` |
 //!
 //! # Determinism
@@ -66,6 +67,8 @@ pub enum Routine {
     SyscallExit,
     /// A `jmp` tail call and an indirect call.
     TailCall,
+    /// An `if`/`else` over an intra-function `jmp`, and an empty `if` body.
+    IfElse,
     /// The opcode classes the rest of the corpus never reaches.
     Mixed,
 }
@@ -80,31 +83,34 @@ impl Routine {
             Routine::NestedLoops => "nested_loops",
             Routine::SyscallExit => "syscall_exit",
             Routine::TailCall => "tail_call",
+            Routine::IfElse => "if_else",
             Routine::Mixed => "mixed_ops",
         }
     }
 }
 
 /// Link order: the order the routines appear in `.text`.
-pub const LINKED: [Routine; 7] = [
+pub const LINKED: [Routine; 8] = [
     Routine::Start,
     Routine::SumLoop,
     Routine::Dispatch,
     Routine::NestedLoops,
     Routine::SyscallExit,
     Routine::TailCall,
+    Routine::IfElse,
     Routine::Mixed,
 ];
 
 /// The relinked variant's order — the same object files handed to the linker
 /// in a different sequence, which is what §11.6's link-order invariance test
 /// needs and what no fixture provided before.
-pub const RELINKED: [Routine; 7] = [
+pub const RELINKED: [Routine; 8] = [
     Routine::SyscallExit,
     Routine::Dispatch,
     Routine::Mixed,
     Routine::TailCall,
     Routine::Start,
+    Routine::IfElse,
     Routine::SumLoop,
     Routine::NestedLoops,
 ];
@@ -173,6 +179,7 @@ fn emit(asm: &mut Asm, routine: Routine) {
         Routine::NestedLoops => emit_nested_loops(asm),
         Routine::SyscallExit => emit_syscall_exit(asm),
         Routine::TailCall => emit_tail_call(asm),
+        Routine::IfElse => emit_if_else(asm),
         Routine::Mixed => emit_mixed(asm),
     }
 }
@@ -257,9 +264,8 @@ fn emit_sum_loop(asm: &mut Asm) {
 ///   add    rax, r12
 ///   jmp    rax
 /// .case0:  mov eax, 10        ; falls through
-/// .case1:  add eax, 20        ; falls through
-/// .case2:  add eax, 30        ; falls through
-/// .case3:  add eax, 40
+/// .case1:  add eax, 20        ; falls through   ← table entries 1 *and* 2
+/// .case3:  add eax, 30
 ///          ret
 /// .default: xor eax, eax ; ret
 /// ```
@@ -275,6 +281,13 @@ fn emit_sum_loop(asm: &mut Asm) {
 /// what happened when this fixture was first written and the mutation test
 /// caught it. A C `switch` without `break`s is ordinary code, and it is the
 /// shape in which a case label is a leader *only* because the table says so.
+///
+/// **Two of the four entries share a body**, which is §4.5.1's own example of
+/// why `cfg_edges` counts *distinct* `(block, successor)` pairs: four table
+/// entries, three destinations, three edges. `Descent` deduplicates
+/// `table_targets` before the CFG stage ever sees them, so this shape pins the
+/// property one stage earlier than `edges.dedup()` does — `if_else` pins that
+/// one.
 fn emit_dispatch(asm: &mut Asm) {
     asm.db(&[0xf3, 0x0f, 0x1e, 0xfa]); // endbr64
     asm.lea_rip_table(&[0x4c, 0x8d, 0x25]); // lea r12, [rip + table]
@@ -285,12 +298,11 @@ fn emit_dispatch(asm: &mut Asm) {
     asm.db(&[0xff, 0xe0]); // jmp rax
     asm.case(); // .case0
     asm.db(&[0xb8, 0x0a, 0x00, 0x00, 0x00]); // mov eax, 10
-    asm.case(); // .case1
+    asm.case(); // .case1 …
+    asm.case(); // … and .case2, the same body: two entries, one destination
     asm.db(&[0x83, 0xc0, 0x14]); // add eax, 20
-    asm.case(); // .case2
-    asm.db(&[0x83, 0xc0, 0x1e]); // add eax, 30
     asm.case(); // .case3
-    asm.db(&[0x83, 0xc0, 0x28]); // add eax, 40
+    asm.db(&[0x83, 0xc0, 0x1e]); // add eax, 30
     asm.db(&[0xc3]); // ret
     asm.label("dispatch.default");
     asm.db(&[0x31, 0xc0]); // xor eax, eax
@@ -369,6 +381,55 @@ fn emit_tail_call(asm: &mut Asm) {
     asm.jmp32("sum_loop"); // jmp sum_loop
     asm.label("tail.indirect");
     asm.db(&[0xff, 0x15, 0x00, 0x00, 0x00, 0x00]); // call [rip + 0]
+    asm.db(&[0xc3]); // ret
+}
+
+/// ```text
+/// if_else:
+///   endbr64
+///   test edi, edi
+///   je   .else
+///   mov  eax, 1
+///   jmp  .end            ; an *intra-function* unconditional jump
+/// .else:
+///   mov  eax, 2
+/// .end:
+///   test esi, esi
+///   jne  .done           ; …whose target is the next instruction
+/// .done:
+///   ret
+/// ```
+///
+/// Two §4.5.1 properties that nothing else in the corpus reaches, and that
+/// PR 7's reviewer showed could be deleted from the analyzer without moving a
+/// single fixture:
+///
+/// * **`Flow::Jump` inside a function.** `tail_call`'s `jmp` targets *another*
+///   function, so it correctly produces no intra-function edge, and
+///   `dispatch`'s `jmp rax` is `Flow::IndirectJump` — a different arm. An
+///   `if`/`else` where one arm jumps over the other is the commonest CFG shape
+///   in compiled code, and the corpus had none.
+/// * **Duplicate `(block, successor)` pairs.** §4.5.1 spends a paragraph on
+///   `cfg_edges` counting *distinct* pairs, and `blocks.rs` calls
+///   `edges.dedup()` to make it so. The only way to produce the same pair
+///   twice is a conditional branch whose target is its own fall-through —
+///   `if (x) { }` at `-O0`, encoded here as `75 00` — because a jump table's
+///   duplicate targets are already deduplicated one stage earlier
+///   (`DiscoveredFunction::table_targets`). Without this, removing
+///   `edges.dedup()` (making the CFG a multigraph, which §4.5.1 forbids)
+///   changes nothing anywhere.
+fn emit_if_else(asm: &mut Asm) {
+    asm.db(&[0xf3, 0x0f, 0x1e, 0xfa]); // endbr64
+    asm.db(&[0x85, 0xff]); // test edi, edi
+    asm.jcc8(0x74, "ifelse.else"); // je .else
+    asm.db(&[0xb8, 0x01, 0x00, 0x00, 0x00]); // mov eax, 1
+    asm.jmp8("ifelse.end"); // jmp .end
+    asm.label("ifelse.else");
+    asm.db(&[0xb8, 0x02, 0x00, 0x00, 0x00]); // mov eax, 2
+    asm.label("ifelse.end");
+    asm.db(&[0x85, 0xf6]); // test esi, esi
+    asm.jcc8(0x75, "ifelse.done"); // jne .done — the fall-through
+    asm.label("ifelse.done");
     asm.db(&[0xc3]); // ret
 }
 
@@ -494,6 +555,17 @@ impl Asm {
     fn call32(&mut self, target: &'static str) {
         self.db(&[0xe8]);
         self.rel32(target);
+    }
+
+    /// `jmp rel8` to a label inside the current routine.
+    fn jmp8(&mut self, target: &'static str) {
+        self.db(&[0xeb]);
+        self.patches.push(Patch {
+            at: self.bytes.len(),
+            fix: Fix::Rel8,
+            target,
+        });
+        self.db(&[0x00]);
     }
 
     /// `jmp rel32` to a routine's symbol.

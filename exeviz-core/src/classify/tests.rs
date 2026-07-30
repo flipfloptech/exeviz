@@ -12,9 +12,10 @@ use super::*;
 use crate::bytepass;
 use crate::container::{
     ContainerArch, ContainerFormat, FileRange, ParsedImport, ParsedSection, ParsedSegment,
-    SegmentRole, PERM_R, PERM_W,
+    SegmentRole, PERM_R, PERM_W, PERM_X,
 };
 use crate::discovery;
+use crate::features::limits::ENTROPY_WINDOW_MIN;
 use crate::features::WarningCode;
 use crate::strings;
 
@@ -96,6 +97,16 @@ impl Image {
     /// Append raw bytes no table maps — a PE-style overlay.
     fn with_overlay(mut self, bytes: &[u8]) -> Self {
         self.data.extend_from_slice(bytes);
+        self
+    }
+
+    /// Pad the file to the next §3.4 entropy-window boundary, so that a
+    /// section added afterwards starts at a window edge.
+    fn aligned_to_a_window(mut self) -> Self {
+        let window = usize::try_from(ENTROPY_WINDOW_MIN).expect("fits");
+        while self.data.len() % window != 0 {
+            self.data.push(0x5a);
+        }
         self
     }
 
@@ -248,6 +259,51 @@ fn a_pad_run_outranks_code_unclaimed_and_loses_to_code() {
         class_at(&classified.class_map, FILE_BASE + 8),
         ByteClass::PadRun
     );
+}
+
+/// §4.6 ranks `ZeroRun`/`PadRun` (6) above `HighEntropy` (7), and this is the
+/// only shape that tells them apart: a run of ≥ 16 identical bytes *inside* a
+/// window that still clears §3.6's 7.2-bit threshold.
+///
+/// It needs a window that really is high-entropy, which at the 256-byte window
+/// floor means a permutation of `0..=255` — 256 uniformly random bytes measure
+/// ≈ 7.15 bits, below the threshold (the same small-sample artifact
+/// `fixtures/generator/src/packed.rs` documents). The 32-byte run costs the
+/// window ≈ 0.6 bits and it still clears 7.2.
+///
+/// The permutation interleaves `i` with `i + 128` so that no two printable
+/// bytes are adjacent: the *sorted* permutation contains `0x20..=0x7e`
+/// consecutively, which §4.7 detects as a 95-byte ASCII run and §4.6 rank 5
+/// then takes before rank 7 is ever consulted — a real precedence, but not
+/// the one under test.
+#[test]
+fn a_pad_run_inside_a_high_entropy_window_stays_a_pad_run() {
+    let block: Vec<u8> = (0..128u8).flat_map(|value| [value, value + 128]).collect();
+    let mut payload: Vec<u8> = block.iter().chain(block.iter()).copied().collect();
+    payload[96..128].fill(0xcc);
+    let image = Image::new(&leaf()).aligned_to_a_window().with_section(
+        ".packed",
+        SectionRole::Data,
+        PERM_R,
+        &payload,
+    );
+    let classified = image.classify();
+    assert_gap_free(&image, &classified);
+
+    let start = (image.data.len() - payload.len()) as u64;
+    assert_eq!(
+        class_at(&classified.class_map, start + 32),
+        ByteClass::HighEntropy,
+        "the payload's window must clear 7.2 bits for this test to mean anything"
+    );
+    for offset in start + 96..start + 128 {
+        assert_eq!(
+            class_at(&classified.class_map, offset),
+            ByteClass::PadRun,
+            "offset {offset}: rank 6 must beat rank 7"
+        );
+    }
+    assert_eq!(classified.totals[ByteClass::PadRun.index()], 32);
 }
 
 /// Rank 2 is section-kind driven, and rank 5's strings lose to it: a
@@ -521,10 +577,70 @@ fn one_signal_does_not_flag_a_packer() {
     assert_eq!(flagged, None, "one signal must not flag: {flagged:?}");
 }
 
-/// Two signals flag, and the detail names both — in a fixed order, because it
-/// is a sort key (§3.9).
+/// §4.9's normative boundary is "at least **two** of" four signals, and this
+/// is the case that pins it: exactly two fire.
+///
+/// Signals (b) "fewer than 5 imports" and (c) "any writable+executable
+/// section", with an ordinary section name and low entropy so (a) and (d) stay
+/// silent. PR 7's reviewer showed that changing `PACKER_SIGNALS_REQUIRED` from
+/// 2 to 3 moved no fixture and failed no test, because the suite bracketed the
+/// threshold at {0,1} → no and {3,4} → yes and never touched 2.
 #[test]
-fn two_signals_flag_with_a_deterministic_detail() {
+fn exactly_two_signals_flag() {
+    let mut image = Image::new(&leaf()).with_section(
+        ".text2",
+        SectionRole::Code,
+        PERM_R | PERM_W | PERM_X,
+        &[0u8; 64],
+    );
+    for symbol in ["puts", "memcpy", "malloc", "free"] {
+        image.parse.imports.push(ParsedImport {
+            library: "libc.so.6".into(),
+            symbol: symbol.to_owned(),
+            slot_va: None,
+        });
+    }
+    let bytes = bytepass::run(&image.data);
+    let warning = check(&image.parse, &bytes.entropy, image.data.len() as u64)
+        .expect("four imports and a W+X section are two of §4.9's four signals");
+    assert!(warning.detail.starts_with("2 of 4"), "{}", warning.detail);
+    assert!(warning.detail.contains("4 import(s)"), "{}", warning.detail);
+    assert!(
+        warning
+            .detail
+            .contains("writable+executable section \".text2\""),
+        "{}",
+        warning.detail
+    );
+    assert!(
+        !warning.detail.contains("packer section name"),
+        "signal (d) must not fire on an ordinary name: {}",
+        warning.detail
+    );
+    assert!(
+        !warning.detail.contains("mapped bytes"),
+        "signal (a) must not fire on low-entropy content: {}",
+        warning.detail
+    );
+
+    // …and one signal short of the boundary is silent: give the image a fifth
+    // import and only (c) remains.
+    image.parse.imports.push(ParsedImport {
+        library: "libc.so.6".into(),
+        symbol: "abort".to_owned(),
+        slot_va: None,
+    });
+    assert_eq!(
+        check(&image.parse, &bytes.entropy, image.data.len() as u64),
+        None,
+        "one signal must not flag"
+    );
+}
+
+/// Three signals flag, and the detail names all three — in a fixed order,
+/// because it is a sort key (§3.9).
+#[test]
+fn three_signals_flag_with_a_deterministic_detail() {
     let mut image =
         Image::new(&leaf()).with_section("UPX1", SectionRole::Code, PERM_R | PERM_W, &[0u8; 16]);
     image.parse.sections[1].perms = PERM_R | PERM_W | PERM_X;
@@ -532,6 +648,7 @@ fn two_signals_flag_with_a_deterministic_detail() {
     let warning = check(&image.parse, &bytes.entropy, image.data.len() as u64)
         .expect("three signals: no imports, W+X, and a packer name");
     assert_eq!(warning.code, WarningCode::SuspectedPacker);
+    assert!(warning.detail.starts_with("3 of 4"), "{}", warning.detail);
     assert!(warning.detail.contains("0 import(s)"), "{}", warning.detail);
     assert!(
         warning

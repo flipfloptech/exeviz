@@ -174,6 +174,96 @@ fn the_corpus_contains_a_syscall_and_a_hlt() {
     );
 }
 
+/// §4.5.1's two edge rules that PR 7's reviewer deleted without moving a
+/// single fixture: the `Flow::Jump` arm, and `edges.dedup()`.
+///
+/// `if_else` is built for exactly this (see `fixtures/generator/src/code.rs`):
+/// five blocks and five **distinct** edges, of which one comes from an
+/// intra-function `jmp` and one is the pair a conditional-to-its-own-
+/// fall-through produces twice.
+///
+/// * delete the `Flow::Jump` edge → 4 edges, cyclomatic 1
+/// * delete `edges.dedup()` → 6 edges, cyclomatic 3
+///
+/// Both also move three fixtures' sidecars; this test is what says *which*
+/// property was lost.
+#[test]
+fn the_corpus_pins_the_intra_function_jump_and_the_edge_dedup() {
+    let corpus = corpus();
+    let if_else = corpus
+        .iter()
+        .flat_map(|(_, features)| &features.code.functions)
+        .find(|function| function.name.as_deref() == Some("if_else"))
+        .expect("no `if_else` function: the code-bearing fixture is gone");
+    assert_eq!(
+        (
+            if_else.basic_blocks,
+            if_else.cfg_edges,
+            if_else.cyclomatic,
+            if_else.branch_count
+        ),
+        (5, 5, 2, 2),
+        "if_else: an intra-function `jmp` edge is missing (4 edges) or a \
+         duplicate `(block, successor)` pair survived (6 edges)"
+    );
+    // The unconditional jump really is intra-function: `tail_call`'s targets
+    // another routine and correctly produces no edge, which is why it could
+    // not pin this.
+    let jumps: u64 = corpus
+        .iter()
+        .map(|(_, features)| features.code.opclass_totals[OpClass::Jump.index()])
+        .sum();
+    assert!(jumps >= 3, "the corpus has {jumps} unconditional jumps");
+}
+
+/// §4.6 ranks `ZeroRun`/`PadRun` (6) above `HighEntropy` (7), and the only
+/// input that tells the two apart is a run of ≥ 16 identical bytes *inside* a
+/// window that still clears §3.6's 7.2-bit threshold. Swapping the two ranks
+/// moved no fixture before PR 7's review; the packed fixture now carries the
+/// shape (`fixtures/generator/src/packed.rs`, `PAYLOAD_RUN_OFFSET`).
+#[test]
+fn the_corpus_has_a_run_inside_a_high_entropy_window() {
+    use exeviz_core::features::limits::HIGH_ENTROPY_Q;
+
+    let mut found = Vec::new();
+    for (name, features) in corpus() {
+        let curve = &features.bytes.entropy;
+        let file_size = features.input.file_size;
+        let mut offset = 0u64;
+        for run in features.bytes.class_map.runs().expect("decodes") {
+            let start = offset;
+            offset += u64::from(run.len);
+            if !matches!(run.class, ByteClass::PadRun | ByteClass::ZeroRun) {
+                continue;
+            }
+            // The run must sit inside one window, and that window must be one
+            // §3.6 would have called high-entropy.
+            let (Some(first), Some(last)) = (
+                curve.window_index_of(start),
+                curve.window_index_of(offset - 1),
+            ) else {
+                continue;
+            };
+            if first != last {
+                continue;
+            }
+            if curve
+                .values_q
+                .get(first)
+                .is_some_and(|q| *q >= HIGH_ENTROPY_Q)
+            {
+                let _ = file_size;
+                found.push(format!("{name} @{start}+{}", run.len));
+            }
+        }
+    }
+    assert!(
+        !found.is_empty(),
+        "no fixture has a ≥16-byte identical run inside a window at or above \
+         {HIGH_ENTROPY_Q}/512 bits, so §4.6's rank 6 over rank 7 is unpinned"
+    );
+}
+
 /// §4.4.2 seed 4 and §3.5's `Thunk`: both formats' stub shapes are present.
 /// The corpus produced **zero** thunks before PR 7 — every PLT stub jumped
 /// through `[rip + 0]`, which no import owns.

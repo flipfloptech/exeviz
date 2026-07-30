@@ -435,6 +435,8 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
+    use crate::seed::HUE_NUDGE_MODULUS;
+
     use super::*;
 
     fn noise() -> LayerNoise {
@@ -532,12 +534,33 @@ mod tests {
         // not a crash and not even a visible defect — the converter reduces
         // its chroma and keeps the hue — which is exactly why it needs a test:
         // the value someone signs off in print would not be the value drawn.
-        // Checked over the whole space §7.4.2 can actually produce: lane 1's
-        // ±6° hue nudge (in half-degree steps, so the ends are the extremes)
-        // and the `"palette"` layer's ±0.01 C perturbation.
+        //
+        // The space is covered rather than sampled, which matters because the
+        // sRGB boundary is not monotone in hue and a future edit (the print
+        // proof) is precisely what this has to survive:
+        //
+        // * **Hue: exhaustive.** §6.4 quantizes lane 1's nudge to half-degree
+        //   steps in `[-6, +6]`, so there are exactly 25 reachable values and
+        //   all 25 are tried.
+        // * **Chroma: covered by its bound.** For a fixed lightness and hue
+        //   the in-gamut chromas are an interval `[0, C_max]`, so an anchor
+        //   that survives `+CHROMA_JITTER` survives every smaller
+        //   perturbation. `LayerNoise::signed` is half-open on `[-1, 1)`, so
+        //   `+CHROMA_JITTER` is a strict upper bound on what can be drawn.
+        //   The other two values are kept as cheap insurance against that
+        //   argument being wrong.
+        let hue_nudges: Vec<f64> = (0..HUE_NUDGE_MODULUS)
+            .map(|lane| SketchParams::from_sketch(&[0, lane, 0, 0, 0, 0, 0, 0]).hue_nudge_deg())
+            .collect();
+        assert_eq!(
+            hue_nudges.len(),
+            25,
+            "lane 1 has 25 reachable values (§6.4)"
+        );
+
         let mut offenders = Vec::new();
         for (family, name, anchor) in all_anchors() {
-            for hue_nudge in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+            for hue_nudge in hue_nudges.iter().copied() {
                 for chroma_jitter in [-CHROMA_JITTER, 0.0, CHROMA_JITTER] {
                     let drawn = anchor.rotate_hue(hue_nudge).shift_chroma(chroma_jitter);
                     if !convert::is_in_gamut(drawn) {
@@ -557,6 +580,22 @@ mod tests {
             offenders.len(),
             offenders.join("\n  ")
         );
+    }
+
+    #[test]
+    fn the_hue_axis_of_the_gamut_guard_is_the_whole_lane() {
+        // If lane 1 ever gains a value the guard does not try, the guard has
+        // quietly become a sample again.
+        let reachable: std::collections::BTreeSet<i64> = (0..HUE_NUDGE_MODULUS)
+            .map(|lane| {
+                i64::from(
+                    SketchParams::from_sketch(&[0, lane, 0, 0, 0, 0, 0, 0]).hue_nudge_half_deg,
+                )
+            })
+            .collect();
+        assert_eq!(reachable.len(), 25);
+        assert_eq!(reachable.iter().next(), Some(&-12));
+        assert_eq!(reachable.iter().next_back(), Some(&12));
     }
 
     #[test]

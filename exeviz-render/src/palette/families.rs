@@ -33,6 +33,35 @@
 //! `HighEntropy` and the ramp hot stops sit near the sRGB boundary for their
 //! hue and lightness because that is where the boundary is.
 //!
+//! # For whoever runs the print proof (Resolved Question 2)
+//!
+//! Three things about *these* numbers that the proof should know before it
+//! changes them, all measured rather than felt:
+//!
+//! * **`aurora::HighEntropy` is the anchor to look at first.** It is L 0.775
+//!   C 0.119, and aurora's own `Code` anchor is C 0.130 — so in that one
+//!   family the signal anchor is no longer the most chromatic thing on the
+//!   plate. It still leads on lightness and it is still the only anchor at the
+//!   signal hue, so packed regions do glow; but §7.4.3's intent is that the
+//!   hot stop reads as the signal, and this is the one place the sRGB boundary
+//!   cost that. (The margin per family, `HighEntropy` C − `Code` C: verdigris
+//!   +0.046, oxide +0.004, aurora −0.011, mica +0.036, ember +0.034, tidal
+//!   +0.031, gilt +0.033, nocturne +0.022. Oxide is thin for the same reason.)
+//!   Buying the chroma back means moving lightness or hue, not chroma: at
+//!   aurora's L 0.805 and h 302° the sRGB ceiling is C 0.111, which is why the
+//!   anchor also dropped 0.03 in lightness.
+//! * **Headroom is deliberately tight, and the guard is why that is safe.**
+//!   The nine tightest anchors have between +0.0006 and +0.0010 C to spare
+//!   over their worst reachable hue nudge — gilt's ramp hot stop, aurora's and
+//!   tidal's and ember's and oxide's `HighEntropy`, three backgrounds, and
+//!   tidal's `Code`. They sit where they sit because that is where the gamut
+//!   ends, not because those digits were chosen.
+//! * **A proof that raises chroma anywhere will meet
+//!   `every_anchor_is_in_gamut_after_the_nudge_and_the_jitter`.** It is not
+//!   advisory: the sign-off is not finished until it passes, because an anchor
+//!   outside the gamut is drawn desaturated and the printed proof would then
+//!   be of a colour the code does not contain.
+//!
 //! # How the first cut was chosen
 //!
 //! Each family has a base hue and a signal hue. Byte classes and section kinds

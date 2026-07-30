@@ -5,15 +5,21 @@
 //! them out of exeviz's table is that we translate every outcome ourselves.
 //! Canned invocations here assert the exact code.
 //!
-//! Rows reachable with `features` and `fingerprint`: **0, 2, 3 and 5**. Row 5
-//! is a JSON write failure, which §8.3 defines as "cannot write PNG/JSON" and
-//! is therefore reachable before any renderer exists (`fingerprint` has no
-//! `--out`, so it reaches row 5 only through a closed stdout, which no canned
-//! invocation can produce). Row 4 is unreachable by any
-//! canned invocation in a correct build — that is what the row *means* — and
-//! is pinned instead by a unit test on the mapping function
-//! (`exeviz-cli/src/error.rs`). The render-specific invocations join this file
-//! when PR 10 wires `render`.
+//! Every process-reachable row is **0, 2, 3 and 5**, and with PR 10 wiring
+//! `render` and `plates` the table is now covered by *all four* subcommands
+//! rather than by the two analysis ones: PR 4 pinned the `features` and
+//! `fingerprint` invocations, and the render-specific ones below complete
+//! §11.10's "every process-reachable row".
+//!
+//! The render rows matter beyond arithmetic parity with §8.3, because `render`
+//! is the first subcommand whose *usage* rules are exeviz's rather than clap's:
+//! §8.2's mutually exclusive flag combinations and the unknown-plate case are
+//! rejected by `render.rs`, not by the parser, so nothing but a test like this
+//! holds them at exit 2.
+//!
+//! Row 4 is unreachable by any canned invocation in a correct build — that is
+//! what the row *means* — and is pinned instead by a unit test on the mapping
+//! function (`exeviz-cli/src/error.rs`).
 
 mod support;
 
@@ -77,6 +83,49 @@ fn row_0_success() {
         "`fingerprint` and `features` disagree"
     );
 
+    // §8.1's `plates`: the registry, one line per plate, on stdout.
+    let output = assert_exit(&["plates"], 0);
+    let listing = String::from_utf8_lossy(&output.stdout);
+    assert!(listing.contains("tapestry\t1\t"), "{listing}");
+    assert!(output.stderr.is_empty());
+
+    // §8.1's `render`, both input modes — a binary, and a sidecar with no
+    // binary read at all (§8.2, invariant B1).
+    let directory = scratch("row0-render");
+    let png = directory.join("row0.png");
+    let sidecar = directory.join("row0.json");
+    assert_exit(
+        &[
+            "render",
+            elf_path,
+            "--size",
+            "512",
+            "--out",
+            png.to_str().expect("utf-8 path"),
+            "--emit-features",
+            sidecar.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    assert!(std::fs::metadata(&png).expect("written").len() > 0);
+    let from_sidecar = directory.join("row0-sidecar.png");
+    let output = assert_exit(
+        &[
+            "render",
+            "--features",
+            sidecar.to_str().expect("utf-8 path"),
+            "--size",
+            "512",
+            "--out",
+            from_sidecar.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "render writes a file, never stdout (§8.3)"
+    );
+
     // `--help` and `--version` are successful invocations, whatever clap calls
     // them internally, and their text is the payload — so it goes to stdout.
     for args in [
@@ -84,6 +133,8 @@ fn row_0_success() {
         vec!["--version"],
         vec!["features", "--help"],
         vec!["fingerprint", "--help"],
+        vec!["render", "--help"],
+        vec!["plates", "--help"],
     ] {
         let output = assert_exit(&args, 0);
         assert!(!output.stdout.is_empty(), "{args:?} printed nothing");
@@ -110,10 +161,20 @@ fn row_2_usage() {
         // depend on one (§4.4.2, §5.6).
         vec!["fingerprint", path, "--no-prologue-scan"],
         vec!["fingerprint", path, "--raw-salvage"], // PR 17
-        vec!["render", path],                       // PR 10
         vec!["diff", path, path],                   // PR 16
-        vec!["plates"],                             // PR 10
         vec!["features", path, "--raw-salvage"],    // PR 17
+        // --- render (§8.2) ---
+        vec!["render"],                               // neither INPUT nor --features
+        vec!["render", path, "--features", "s.json"], // mutually exclusive
+        vec!["render", path, path],                   // a second positional
+        vec!["render", path, "--nonesuch"],           // unknown flag
+        vec!["render", path, "--size"],               // a flag missing its value
+        vec!["render", path, "--size", "large"],      // not a number
+        vec!["render", path, "--plate", "nonesuch"],  // unknown plate
+        vec!["render", path, "--plate", "mandala"],   // registered in PR 11
+        vec!["render", path, "--raw-salvage"],        // PR 17
+        vec!["render", path, "--arc-weighting", "sqrt"], // PR 11
+        vec!["plates", "extra"],                      // takes no arguments
     ] {
         let output = assert_exit(&args, 2);
         assert!(
@@ -122,6 +183,60 @@ fn row_2_usage() {
         );
         assert!(!output.stderr.is_empty(), "{args:?}: silent usage error");
     }
+
+    // §8.2's remaining render exclusions need a sidecar that exists, so that
+    // the rejection is the *combination* and not a missing file (which would
+    // be row 3 and would pass this test for the wrong reason).
+    let directory = scratch("row2-render");
+    let sidecar = directory.join("row2.json");
+    assert_exit(
+        &[
+            "features",
+            path,
+            "--out",
+            sidecar.to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
+    let sidecar = sidecar.to_str().expect("utf-8 path").to_owned();
+    for args in [
+        vec![
+            "render",
+            "--features",
+            &sidecar,
+            "--emit-features",
+            "e.json",
+        ],
+        vec!["render", "--features", &sidecar, "--no-prologue-scan"],
+        vec![
+            "render",
+            "--features",
+            &sidecar,
+            "--plate",
+            "all",
+            "--out",
+            "one-file.png",
+        ],
+    ] {
+        let output = assert_exit(&args, 2);
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+
+    // …and the same sidecar renders fine on its own, so the three above are
+    // failing for the reason claimed.
+    assert_exit(
+        &[
+            "render",
+            "--features",
+            &sidecar,
+            "--size",
+            "512",
+            "--out",
+            directory.join("ok.png").to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
 }
 
 /// Row 3 — input errors: unreadable, empty, or not a container (§9.1).
@@ -148,6 +263,39 @@ fn row_3_input() {
             );
         }
     }
+
+    // `render` shares those three, and adds two of its own: a sidecar that is
+    // not one, and a sidecar from a schema shape this build does not read
+    // (§8.2 — "sidecar format_version mismatch is an input error").
+    let directory = scratch("row3-render");
+    for path in [
+        fixture("malformed/empty.bin"),
+        fixture("malformed/not-a-container.bin"),
+        directory.join("absent.elf"),
+    ] {
+        let path = path.to_str().expect("utf-8 path").to_owned();
+        assert_exit(&["render", &path, "--size", "512"], 3);
+    }
+
+    let not_a_sidecar = directory.join("prose.json");
+    std::fs::write(&not_a_sidecar, b"this is not JSON at all\n").expect("scratch write");
+    let future = directory.join("future.json");
+    std::fs::write(&future, br#"{"format_version":99}"#).expect("scratch write");
+    let absent = directory.join("absent.json");
+    for path in [&not_a_sidecar, &future, &absent] {
+        let output = assert_exit(
+            &["render", "--features", path.to_str().expect("utf-8 path")],
+            3,
+        );
+        assert!(output.stdout.is_empty());
+    }
+    // The version mismatch says which version it found, not a serde field error.
+    let output = assert_exit(
+        &["render", "--features", future.to_str().expect("utf-8 path")],
+        3,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("format_version 99"), "{stderr}");
 }
 
 /// Row 5 — output errors: the sidecar could not be written.
@@ -203,6 +351,59 @@ fn row_5_output() {
         0,
     );
     assert!(std::fs::metadata(&good).expect("written").len() > 0);
+
+    // §8.3 row 5 is "cannot write PNG/JSON", and PR 10 supplies the PNG half:
+    // a `--out` whose parent does not exist, and an `--emit-features` that
+    // cannot be written even though the PNG could.
+    let nested = dir.join("no-such-directory/plate.png");
+    let output = assert_exit(
+        &[
+            "render",
+            &input,
+            "--size",
+            "512",
+            "--out",
+            nested.to_str().expect("utf-8 path"),
+        ],
+        5,
+    );
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no-such-directory"),
+        "the report must name the path"
+    );
+
+    let png = dir.join("emitted.png");
+    assert_exit(
+        &[
+            "render",
+            &input,
+            "--size",
+            "512",
+            "--out",
+            png.to_str().expect("utf-8 path"),
+            "--emit-features",
+            dir.join("nowhere/sidecar.json")
+                .to_str()
+                .expect("utf-8 path"),
+        ],
+        5,
+    );
+
+    // And the same render with both paths writable succeeds.
+    assert_exit(
+        &[
+            "render",
+            &input,
+            "--size",
+            "512",
+            "--out",
+            png.to_str().expect("utf-8 path"),
+            "--emit-features",
+            dir.join("sidecar.json").to_str().expect("utf-8 path"),
+        ],
+        0,
+    );
 }
 
 /// No invocation may die from a signal: §9.6's panics are bugs, and an abort
@@ -211,9 +412,15 @@ fn row_5_output() {
 fn nothing_is_killed_by_a_signal() {
     let elf = fixture("elf/elf64-x86_64-dyn.elf");
     let path = elf.to_str().expect("utf-8 path");
+    let directory = scratch("signals");
+    let out = directory.join("signal.png");
+    let out = out.to_str().expect("utf-8 path");
     for args in [
         vec!["features", path],
         vec!["features", "/dev/null"],
+        vec!["render", path, "--size", "512", "--out", out],
+        vec!["render", "/dev/null", "--size", "512", "--out", out],
+        vec!["plates"],
         vec![],
     ] {
         let output = support::exeviz(&args);

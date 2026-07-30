@@ -8,16 +8,23 @@
 //!
 //! # Subcommands that are not here yet
 //!
-//! §8.1 lists five subcommands and this crate wires two: `features` and
-//! `fingerprint`. The rest land with their producers (`render` and `plates` in
-//! PR 10, `diff` in PR 16), and so does one flag both of the wired ones list:
-//! `--raw-salvage` selects the salvage pipeline (PR 17). It is not accepted
-//! today, and that is deliberate — accepting a flag that changes nothing would
-//! be a quieter lie than rejecting one that is not implemented.
-//! `--no-prologue-scan` *is* wired on `features`, because discovery phase 2 now
-//! exists — and is deliberately **not** on `fingerprint`, which §8.1 does not
-//! give it: identity is flag-independent (§4.4.2, §5.6), so a flag that could
-//! only ever produce the same output would advertise the opposite.
+//! §8.1 lists five subcommands and this crate wires four: `features`,
+//! `fingerprint`, `render` and `plates`. `diff` lands with PR 16.
+//!
+//! Two flags §8.1 lists are likewise deliberately absent, on one principle:
+//! **accepting a flag that changes nothing would be a quieter lie than
+//! rejecting one that is not implemented.**
+//!
+//! * `--raw-salvage` selects the salvage pipeline, which is PR 17.
+//! * `--arc-weighting` is mandala section-arc geometry (§7.2.1); §8.2 has the
+//!   tapestry ignore it, and the mandala is PR 11 — so today it could only ever
+//!   be a no-op. PR 11 wires it with the plate that reads it.
+//!
+//! `--no-prologue-scan` *is* wired on `features` and `render`, because
+//! discovery phase 2 exists — and is deliberately **not** on `fingerprint`,
+//! which §8.1 does not give it: identity is flag-independent (§4.4.2, §5.6), so
+//! a flag that could only ever produce the same output would advertise the
+//! opposite.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -45,10 +52,67 @@ pub(crate) struct Cli {
 /// The subcommands wired today (§8.1).
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Render a plate as a PNG, from a binary or from a sidecar.
+    Render(Box<RenderArgs>),
     /// Analyze a binary and emit its canonical `Features` sidecar.
     Features(FeaturesArgs),
     /// Print a binary's fingerprint, sketch and identity kind.
     Fingerprint(FingerprintArgs),
+    /// List the registered plates: `id \t version \t description`.
+    Plates,
+}
+
+/// `exeviz render <INPUT> [flags]` and `exeviz render --features SIDECAR.json
+/// [flags]` (§8.1, §8.2).
+///
+/// clap enforces neither the "one of INPUT or --features" requirement nor the
+/// three combinations §8.2 forbids: `render.rs` does, so that every one of them
+/// produces §8.3's exit 2 with a message naming the rule rather than clap's
+/// phrasing of a constraint the design states in its own words.
+#[derive(Debug, Args)]
+pub(crate) struct RenderArgs {
+    /// The ELF or PE binary to analyze and render. Mutually exclusive with
+    /// `--features`.
+    #[arg(value_name = "INPUT")]
+    pub(crate) input: Option<PathBuf>,
+
+    /// Which plate to draw: a registered plate id, or `all` for every one of
+    /// them. Defaults to the first registered plate; `exeviz plates` lists
+    /// them.
+    #[arg(long, value_name = "PLATE")]
+    pub(crate) plate: Option<String>,
+
+    /// Where to write the PNG. Defaults to `<input-stem>.<plate>.png` in the
+    /// working directory; an existing directory receives that filename inside
+    /// it. `--plate all` requires a directory. A write failure is exit 5.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) out: Option<PathBuf>,
+
+    /// Canvas edge in pixels; the canvas is always square. Clamped to
+    /// [512, 8192] (§7.1) rather than refused, so a script cannot fail on a
+    /// number.
+    #[arg(long, default_value_t = exeviz_render::plate::DEFAULT_SIZE, value_name = "N")]
+    pub(crate) size: u32,
+
+    /// Render from a `Features` sidecar with **no binary present** — invariant
+    /// B1 exercised in production (§2.2, §8.2). Mutually exclusive with INPUT,
+    /// `--emit-features` and `--no-prologue-scan`.
+    #[arg(long, value_name = "SIDECAR.json")]
+    pub(crate) features: Option<PathBuf>,
+
+    /// Also write the canonical sidecar produced during analysis.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) emit_features: Option<PathBuf>,
+
+    /// Full-bleed plate: no poster furniture band (§7.4.5).
+    #[arg(long = "no-furniture")]
+    pub(crate) no_furniture: bool,
+
+    /// Disable discovery phase 2 — the prologue scan (§4.4.3).
+    ///
+    /// Coverage drops and the picture changes; identity does not (§4.4.2).
+    #[arg(long = "no-prologue-scan")]
+    pub(crate) no_prologue_scan: bool,
 }
 
 /// `exeviz features <INPUT> [--out PATH] [--pretty]` (§8.1).
@@ -237,6 +301,93 @@ mod tests {
         assert!(args.json);
     }
 
+    /// §8.1's `render`, with the flags this PR wires.
+    #[test]
+    fn a_render_invocation_parses_with_its_defaults() {
+        let Invocation::Run(cli) = parse(["exeviz", "render", "/bin/ls"]).expect("parses") else {
+            panic!("expected a command");
+        };
+        let Command::Render(args) = cli.command else {
+            panic!("expected `render`");
+        };
+        assert_eq!(args.input, Some(PathBuf::from("/bin/ls")));
+        assert_eq!(args.plate, None, "the default is the registry's first");
+        assert_eq!(args.out, None);
+        assert_eq!(args.size, 2_048, "§8.2's default --size");
+        assert_eq!(args.features, None);
+        assert_eq!(args.emit_features, None);
+        assert!(!args.no_furniture, "furniture is on by default (RQ 6)");
+        assert!(!args.no_prologue_scan);
+    }
+
+    #[test]
+    fn every_render_flag_this_pr_wires_is_accepted() {
+        let Invocation::Run(cli) = parse([
+            "exeviz",
+            "render",
+            "--features",
+            "s.json",
+            "--plate",
+            "tapestry",
+            "--out",
+            "o.png",
+            "--size",
+            "512",
+            "--no-furniture",
+        ])
+        .expect("parses") else {
+            panic!("expected a command");
+        };
+        let Command::Render(args) = cli.command else {
+            panic!("expected `render`");
+        };
+        assert_eq!(args.features, Some(PathBuf::from("s.json")));
+        assert_eq!(args.plate.as_deref(), Some("tapestry"));
+        assert_eq!(args.out, Some(PathBuf::from("o.png")));
+        assert_eq!(args.size, 512);
+        assert!(args.no_furniture);
+        assert_eq!(args.input, None);
+    }
+
+    /// An unknown plate is `render.rs`'s error, not clap's: the registry is the
+    /// authority on what exists, and the message lists it (§8.3 row 2).
+    #[test]
+    fn an_unknown_plate_parses_and_is_rejected_downstream() {
+        let Invocation::Run(cli) =
+            parse(["exeviz", "render", "a", "--plate", "nonesuch"]).expect("parses")
+        else {
+            panic!("expected a command");
+        };
+        let Command::Render(args) = cli.command else {
+            panic!("expected `render`");
+        };
+        assert_eq!(args.plate.as_deref(), Some("nonesuch"));
+    }
+
+    /// §7.1's clamp is a render-side one: the CLI accepts any number.
+    #[test]
+    fn an_out_of_range_size_parses_and_is_clamped_later() {
+        for value in ["1", "99999", "0"] {
+            let Invocation::Run(cli) =
+                parse(["exeviz", "render", "a", "--size", value]).expect("parses")
+            else {
+                panic!("expected a command");
+            };
+            let Command::Render(args) = cli.command else {
+                panic!("expected `render`");
+            };
+            assert_eq!(args.size.to_string(), value);
+        }
+    }
+
+    #[test]
+    fn plates_takes_no_arguments() {
+        let Invocation::Run(cli) = parse(["exeviz", "plates"]).expect("parses") else {
+            panic!("expected a command");
+        };
+        assert!(matches!(cli.command, Command::Plates));
+    }
+
     #[test]
     fn help_and_version_are_successes_not_errors() {
         for flag in ["--help", "--version"] {
@@ -256,15 +407,22 @@ mod tests {
     #[test]
     fn everything_clap_rejects_is_a_usage_error() {
         for args in [
-            vec!["exeviz"],                                      // no subcommand
-            vec!["exeviz", "features"],                          // no INPUT
-            vec!["exeviz", "features", "a", "--nope"],           // unknown flag
-            vec!["exeviz", "features", "a", "b"],                // too many positionals
-            vec!["exeviz", "render", "a"],                       // not wired yet (PR 10)
-            vec!["exeviz", "features", "a", "--raw-salvage"],    // not wired yet (PR 17)
-            vec!["exeviz", "features", "a", "--out"],            // flag without its value
-            vec!["exeviz", "fingerprint"],                       // no INPUT
-            vec!["exeviz", "fingerprint", "a", "b"],             // too many positionals
+            vec!["exeviz"],                                   // no subcommand
+            vec!["exeviz", "features"],                       // no INPUT
+            vec!["exeviz", "features", "a", "--nope"],        // unknown flag
+            vec!["exeviz", "features", "a", "b"],             // too many positionals
+            vec!["exeviz", "features", "a", "--raw-salvage"], // not wired yet (PR 17)
+            vec!["exeviz", "render", "a", "b"],               // too many positionals
+            vec!["exeviz", "render", "a", "--nope"],          // unknown flag
+            vec!["exeviz", "render", "a", "--size"],          // flag missing its value
+            vec!["exeviz", "render", "a", "--size", "big"],   // not a number
+            vec!["exeviz", "render", "a", "--raw-salvage"],   // not wired yet (PR 17)
+            // Mandala geometry with no mandala to draw (PR 11) — module docs.
+            vec!["exeviz", "render", "a", "--arc-weighting", "sqrt"],
+            vec!["exeviz", "plates", "extra"], // takes no arguments
+            vec!["exeviz", "features", "a", "--out"], // flag without its value
+            vec!["exeviz", "fingerprint"],     // no INPUT
+            vec!["exeviz", "fingerprint", "a", "b"], // too many positionals
             vec!["exeviz", "fingerprint", "a", "--raw-salvage"], // not wired yet (PR 17)
             // Identity is flag-independent (§4.4.2, §5.6), so §8.1 gives
             // `fingerprint` no discovery flag and neither does this parser.

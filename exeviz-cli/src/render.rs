@@ -1,0 +1,457 @@
+//! `exeviz render` (design §8.1, §8.2) — analyze (or read) a sidecar, draw a
+//! plate, write a PNG.
+//!
+//! Two input modes, and the difference between them is the whole point of
+//! invariant B1 (§2.2):
+//!
+//! * `render <INPUT>` analyzes the binary and renders the `Features` it
+//!   produced;
+//! * `render --features SIDECAR.json` renders **with no binary present at
+//!   all**, and must produce byte-identical output.
+//!
+//! §11.5(b) pins that equality with the binary moved away, which is the
+//! production proof of B1 rather than a test-only arrangement: the second mode
+//! is a shipped feature, so the invariant is exercised every time someone uses
+//! it.
+//!
+//! # The flags this subcommand takes today
+//!
+//! §8.1 lists seven; this PR wires five of them —
+//! `--plate/--out/--size/--features/--emit-features/--no-furniture` and
+//! `--no-prologue-scan`. Two are deliberately absent, on the same principle
+//! `cli.rs` already applies to `--raw-salvage`: a flag that changes nothing
+//! would be a quieter lie than one that is not accepted.
+//!
+//! * `--arc-weighting` is mandala section-arc geometry (§7.2.1). §8.2 says the
+//!   tapestry ignores it, and the mandala is PR 11 — so today the flag could
+//!   only ever be a no-op. PR 11 wires it with the plate that consumes it.
+//! * `--raw-salvage` selects an analysis pipeline that does not exist yet
+//!   (PR 17).
+//!
+//! # Output paths
+//!
+//! `--out` defaults to `<input-stem>.<plate>.png` in the working directory
+//! (§8.2). An `--out` that names an **existing directory** puts the same
+//! filename inside it; anything else is taken as the file to write. With
+//! `--plate all` a directory is required, because one path cannot receive two
+//! images — §8.2 calls that combination a usage error, and so does this.
+//!
+//! Under `--features`, the stem comes from the **sidecar's own path**, not from
+//! `InputInfo::filename`. A sidecar is user-supplied data and its filename
+//! field is arbitrary text; deriving a path from it would let a hand-edited
+//! sidecar choose where exeviz writes. The rendered *bytes* are unaffected —
+//! the filename still reaches the PNG's `exeviz:input` chunk and the furniture
+//! band (§7.4.4) — so the B1 equality of §11.5 is untouched.
+
+use std::path::{Path, PathBuf};
+
+use exeviz_core::analysis;
+use exeviz_core::discovery;
+use exeviz_core::features::{Features, FEATURES_FORMAT_VERSION};
+use exeviz_render::plate::RenderOpts;
+use exeviz_render::plates::{self, PlateRef};
+use exeviz_render::png::{self, PngMetadata};
+
+use crate::analyze;
+use crate::cli::RenderArgs;
+use crate::error::CliError;
+use crate::outfile;
+
+/// `--plate all` (§8.2).
+pub(crate) const PLATE_ALL: &str = "all";
+
+/// Run the subcommand.
+///
+/// # Errors
+/// [`CliError`], already carrying its §8.3 row: usage (2) for a flag
+/// combination §8.2 forbids or an unknown plate, input (3) for an unreadable
+/// binary or an incompatible sidecar, internal (4) for an analysis invariant
+/// violation, output (5) for a write that failed.
+pub(crate) fn run(args: &RenderArgs) -> Result<(), CliError> {
+    let all = args.plate.as_deref() == Some(PLATE_ALL);
+    let selection = select_plates(args.plate.as_deref())?;
+    let source = source(args)?;
+    let features = source.features()?;
+    let opts = RenderOpts::new(
+        args.size,
+        !args.no_furniture,
+        exeviz_render::ArcWeighting::Sqrt,
+    );
+
+    if let Some(path) = &args.emit_features {
+        let mut text = features.to_canonical_json();
+        text.push('\n');
+        outfile::write_file(path, text.as_bytes(), &tag(&features))?;
+    }
+
+    let destination = Destination::resolve(args.out.as_deref(), all, source.stem())?;
+    for plate in &selection {
+        let pixmap = plate
+            .render(&features, &opts)
+            .map_err(|error| render_error(*plate, &error))?;
+        let metadata = PngMetadata::new(&features, *plate);
+        let bytes = png::encode(&pixmap, &metadata).map_err(|error| {
+            CliError::Output(format!("encoding the {} plate: {error}", plate.id()))
+        })?;
+        let path = destination.path_for(plate.id());
+        outfile::write_file(&path, &bytes, &tag(&features))?;
+    }
+    Ok(())
+}
+
+/// Temporary-file tag for [`outfile::write_file`] — the input's digest, which
+/// the sidecar already carries (see that function on why not the PID).
+fn tag(features: &Features) -> String {
+    features.input.file_blake3.chars().take(16).collect()
+}
+
+/// A render failure, mapped onto §8.3.
+///
+/// Both variants are the *input's* fault or the machine's, never a bug: a
+/// canvas the allocator refused is an output error (§8.3 row 5 names it), and a
+/// `Features` field that is present but unusable is a hand-edited sidecar,
+/// which is an input error (row 3).
+fn render_error(plate: PlateRef, error: &exeviz_render::RenderError) -> CliError {
+    match error {
+        exeviz_render::RenderError::Canvas { .. } => {
+            CliError::Output(format!("{}: {error}", plate.id()))
+        }
+        exeviz_render::RenderError::MalformedFeatures { .. } => {
+            CliError::Input(format!("{}: {error}", plate.id()))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plate selection (§8.2)
+// ---------------------------------------------------------------------------
+
+/// Resolve `--plate` against the registry (§7.1, §8.2).
+///
+/// # Errors
+/// [`CliError::Usage`] (exit 2) for an unknown plate — §8.3's row 2 names
+/// exactly that case — with the registered ids in the message, because "which
+/// plates are there" is the question a user has at that moment and `exeviz
+/// plates` is the only other way to ask it.
+fn select_plates(requested: Option<&str>) -> Result<Vec<PlateRef>, CliError> {
+    match requested {
+        None => Ok(vec![plates::default()]),
+        Some(PLATE_ALL) => Ok(plates::all().to_vec()),
+        Some(id) => plates::find(id).map(|plate| vec![plate]).ok_or_else(|| {
+            CliError::Usage(format!(
+                "unknown plate `{id}`; registered plates are {} (or `{PLATE_ALL}`)",
+                plates::ids().join(", ")
+            ))
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where the Features come from
+// ---------------------------------------------------------------------------
+
+/// The two input modes of §8.1.
+#[derive(Debug)]
+enum Source {
+    /// A binary to analyze.
+    Binary {
+        path: PathBuf,
+        no_prologue_scan: bool,
+    },
+    /// A sidecar to render from, with no binary present (B1).
+    Sidecar { path: PathBuf },
+}
+
+/// Sort the flags into a source, rejecting the combinations §8.2 forbids.
+///
+/// # Errors
+/// [`CliError::Usage`] (exit 2). Every one of these is a combination §8.2
+/// names: `INPUT` with `--features`, neither of them, or `--features` with a
+/// flag that governs an analysis that will not run.
+fn source(args: &RenderArgs) -> Result<Source, CliError> {
+    match (&args.input, &args.features) {
+        (Some(_), Some(_)) => Err(CliError::Usage(
+            "INPUT and --features are mutually exclusive: --features renders a sidecar with no \
+             binary present (§8.2)"
+                .to_owned(),
+        )),
+        (None, None) => Err(CliError::Usage(
+            "render needs an INPUT binary or --features SIDECAR.json (§8.1)".to_owned(),
+        )),
+        (Some(path), None) => Ok(Source::Binary {
+            path: path.clone(),
+            no_prologue_scan: args.no_prologue_scan,
+        }),
+        (None, Some(path)) => {
+            // All three govern analysis, and no analysis runs (§8.2).
+            for (set, flag) in [
+                (args.emit_features.is_some(), "--emit-features"),
+                (args.no_prologue_scan, "--no-prologue-scan"),
+            ] {
+                if set {
+                    return Err(CliError::Usage(format!(
+                        "--features and {flag} are mutually exclusive: {flag} governs analysis, \
+                         and --features runs none (§8.2)"
+                    )));
+                }
+            }
+            Ok(Source::Sidecar { path: path.clone() })
+        }
+    }
+}
+
+impl Source {
+    /// The `Features` to render.
+    fn features(&self) -> Result<Features, CliError> {
+        match self {
+            Source::Binary {
+                path,
+                no_prologue_scan,
+            } => {
+                let data = analyze::read(path)?;
+                let features = analyze::analyze(
+                    &data,
+                    path,
+                    analysis::Options {
+                        discovery: discovery::Options {
+                            prologue_scan: !no_prologue_scan,
+                        },
+                    },
+                )?;
+                analyze::report_warnings(&features);
+                Ok(features)
+            }
+            Source::Sidecar { path } => {
+                let features = read_sidecar(path)?;
+                analyze::report_warnings(&features);
+                Ok(features)
+            }
+        }
+    }
+
+    /// The `<input-stem>` half of §8.2's default filename.
+    fn stem(&self) -> String {
+        let path = match self {
+            Source::Binary { path, .. } | Source::Sidecar { path } => path,
+        };
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "exeviz".to_owned())
+    }
+}
+
+/// Read a sidecar, reporting a schema mismatch as the input error §8.2 makes
+/// it.
+///
+/// `format_version` is read *first*, on purpose: a sidecar from another schema
+/// shape fails `Features::from_json_str` with a serde field error, and "unknown
+/// field `foo` at line 1 column 20719" is not what a user needs to be told. The
+/// version they have and the version this build speaks is.
+fn read_sidecar(path: &Path) -> Result<Features, CliError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| CliError::Input(format!("{}: {error}", path.display())))?;
+    match Features::peek_format_version(&text) {
+        Some(FEATURES_FORMAT_VERSION) => {}
+        Some(found) => {
+            return Err(CliError::Input(format!(
+                "{}: sidecar format_version {found}, but this build reads \
+                 {FEATURES_FORMAT_VERSION} (§8.2)",
+                path.display()
+            )))
+        }
+        None => {
+            return Err(CliError::Input(format!(
+                "{}: not an exeviz sidecar (no format_version)",
+                path.display()
+            )))
+        }
+    }
+    Features::from_json_str(&text)
+        .map_err(|error| CliError::Input(format!("{}: {error}", path.display())))
+}
+
+// ---------------------------------------------------------------------------
+// Where the PNG goes (§8.2)
+// ---------------------------------------------------------------------------
+
+/// Resolved `--out` (§8.2).
+#[derive(Debug)]
+enum Destination {
+    /// One named file, for one plate.
+    File(PathBuf),
+    /// A directory; each plate writes `<stem>.<plate>.png` into it.
+    Directory { directory: PathBuf, stem: String },
+}
+
+impl Destination {
+    /// Resolve `--out` against the plate selection.
+    ///
+    /// # Errors
+    /// [`CliError::Usage`] (exit 2) for `--plate all` with a path that is not
+    /// an existing directory — §8.2: "with `--out FILE` and `all`, usage
+    /// error". One path cannot receive two images, and silently overwriting the
+    /// first plate with the second would be the worse answer.
+    ///
+    /// The rule keys on **`--plate all` having been asked for**, not on how
+    /// many plates happen to be registered. Today the registry holds one, so an
+    /// arity test would accept `--plate all --out x.png` and then reject it the
+    /// day PR 11 registers the mandala — a CLI contract that changes under the
+    /// user because of something inside the binary.
+    fn resolve(out: Option<&Path>, all: bool, stem: String) -> Result<Self, CliError> {
+        match out {
+            None => Ok(Destination::Directory {
+                directory: PathBuf::from("."),
+                stem,
+            }),
+            Some(path) if path.is_dir() => Ok(Destination::Directory {
+                directory: path.to_path_buf(),
+                stem,
+            }),
+            Some(path) => {
+                if all {
+                    return Err(CliError::Usage(format!(
+                        "--plate all writes one PNG per plate, so --out must be an existing \
+                         directory; `{}` is not one (§8.2)",
+                        path.display()
+                    )));
+                }
+                Ok(Destination::File(path.to_path_buf()))
+            }
+        }
+    }
+
+    /// The path one plate's PNG is written to.
+    fn path_for(&self, plate: &str) -> PathBuf {
+        match self {
+            Destination::File(path) => path.clone(),
+            Destination::Directory { directory, stem } => {
+                directory.join(format!("{stem}.{plate}.png"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args() -> RenderArgs {
+        RenderArgs {
+            input: None,
+            plate: None,
+            out: None,
+            size: 2_048,
+            features: None,
+            emit_features: None,
+            no_furniture: false,
+            no_prologue_scan: false,
+        }
+    }
+
+    #[test]
+    fn the_default_plate_is_the_registrys_first() {
+        let selected = select_plates(None).expect("a default");
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id(), plates::default().id());
+    }
+
+    #[test]
+    fn all_selects_every_registered_plate() {
+        let selected = select_plates(Some(PLATE_ALL)).expect("all plates");
+        assert_eq!(selected.len(), plates::all().len());
+    }
+
+    #[test]
+    fn an_unknown_plate_is_a_usage_error_that_says_what_exists() {
+        // `let Err(..) else` rather than `unwrap_err`: the Ok type is a
+        // `dyn Plate` trait object, which has no `Debug` to print.
+        let Err(error) = select_plates(Some("nonesuch")) else {
+            panic!("an unknown plate must be refused");
+        };
+        assert_eq!(error.exit_code(), 2);
+        let message = error.to_string();
+        assert!(message.contains("nonesuch"), "{message}");
+        assert!(message.contains("tapestry"), "{message}");
+    }
+
+    /// §8.2's mutually exclusive combinations, each exit 2.
+    #[test]
+    fn the_forbidden_flag_combinations_are_usage_errors() {
+        let binary = PathBuf::from("a.elf");
+        let sidecar = PathBuf::from("a.json");
+
+        let mut both = args();
+        both.input = Some(binary.clone());
+        both.features = Some(sidecar.clone());
+        assert_eq!(source(&both).unwrap_err().exit_code(), 2);
+
+        assert_eq!(source(&args()).unwrap_err().exit_code(), 2, "neither given");
+
+        let mut emit = args();
+        emit.features = Some(sidecar.clone());
+        emit.emit_features = Some(PathBuf::from("b.json"));
+        assert_eq!(source(&emit).unwrap_err().exit_code(), 2);
+
+        let mut scan = args();
+        scan.features = Some(sidecar);
+        scan.no_prologue_scan = true;
+        assert_eq!(source(&scan).unwrap_err().exit_code(), 2);
+
+        // …and the two legal shapes are accepted.
+        let mut ok = args();
+        ok.input = Some(binary);
+        assert!(source(&ok).is_ok());
+        let mut ok = args();
+        ok.features = Some(PathBuf::from("a.json"));
+        assert!(source(&ok).is_ok());
+    }
+
+    #[test]
+    fn the_default_filename_is_stem_dot_plate_dot_png() {
+        let destination =
+            Destination::resolve(None, false, "ls".to_owned()).expect("a destination");
+        assert_eq!(
+            destination.path_for("tapestry"),
+            PathBuf::from("./ls.tapestry.png")
+        );
+    }
+
+    #[test]
+    fn a_named_file_is_used_verbatim_for_a_single_plate() {
+        let destination =
+            Destination::resolve(Some(Path::new("/tmp/x.png")), false, "ls".to_owned())
+                .expect("a destination");
+        assert_eq!(
+            destination.path_for("tapestry"),
+            PathBuf::from("/tmp/x.png")
+        );
+    }
+
+    #[test]
+    fn all_plates_into_a_file_is_a_usage_error() {
+        // Keyed on `--plate all`, not on the registry's size: see `resolve`.
+        let error = Destination::resolve(Some(Path::new("/tmp/x.png")), true, "ls".to_owned())
+            .expect_err("`all` cannot write two plates to one path");
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("existing directory"));
+    }
+
+    #[test]
+    fn a_stem_is_always_produced() {
+        // A path with no stem must not produce `..png`.
+        let source = Source::Sidecar {
+            path: PathBuf::from("/"),
+        };
+        assert_eq!(source.stem(), "exeviz");
+        let source = Source::Binary {
+            path: PathBuf::from("/usr/bin/ls"),
+            no_prologue_scan: false,
+        };
+        assert_eq!(source.stem(), "ls");
+        let source = Source::Sidecar {
+            path: PathBuf::from("out/libLLVM.so.22.1.json"),
+        };
+        assert_eq!(source.stem(), "libLLVM.so.22.1");
+    }
+}

@@ -1,0 +1,487 @@
+//! `exeviz render` and `exeviz plates` behavior, the **render-from-sidecar B1
+//! proof** (design §11.5(b)), and the **cross-process determinism harness**
+//! (§11.4).
+//!
+//! Two of these are shared infrastructure PRs 11 and 17 inherit rather than
+//! tests of the tapestry in particular: both sweep `exeviz plates`' own output,
+//! so a newly registered plate joins them without a line changing here.
+//!
+//! # §11.5(b), and why it is run with the binary deleted
+//!
+//! > `render <binary>` output is byte-identical to `render --features
+//! > <sidecar>` output with the binary **absent** (moved away) — the production
+//! > proof of invariant B1.
+//!
+//! Absent is the operative word. A test that merely rendered twice from the
+//! same directory would pass even if the renderer opened the input behind our
+//! backs, because the input would still be there. [`render_from_a_sidecar_with
+//! _no_binary_present_is_byte_identical`] copies each fixture into a scratch
+//! directory, renders it, emits the sidecar, **deletes the copy**, and renders
+//! again from the sidecar alone.
+//!
+//! # §11.4, and what "ambient" covers
+//!
+//! Working directory, `LC_ALL`/`LANG`, `RAYON_NUM_THREADS` ∈ {1, 8} and a
+//! `SOURCE_DATE_EPOCH` that a build-reproducibility-minded caller might set.
+//! All are things a renderer could read without meaning to; none may reach a
+//! pixel (§10 mechanisms 2 and 5).
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use support::{all_fixtures, assert_exit, exeviz, fixture, fixtures_dir, scratch, EXEVIZ};
+
+/// The fast size for every sweep here: §11.3's golden size, so a failure is
+/// comparable with a golden row.
+const SIZE: &str = "512";
+
+/// Fixtures the full ambient matrix is run over.
+///
+/// Not every fixture, deliberately: the matrix is six invocations each and the
+/// sweep below already renders *all* of them in two separate processes. These
+/// four span the shapes that could plausibly pick up ambient state — a
+/// symbol-bearing ELF, a PE with imports and relocations, a stripped binary
+/// whose discovery is thin, and a non-x86 input that degrades to Tier 1 (§9.2).
+const AMBIENT_MATRIX_FIXTURES: [&str; 4] = [
+    "elf/elf64-x86_64-pie-unstripped.elf",
+    "pe/pe64-x86_64.exe",
+    "elf/elf64-x86_64-static-stripped.elf",
+    "elf/elf64-aarch64-dyn.elf",
+];
+
+/// Every registered plate id, from the binary's own `plates` output — so a
+/// plate registered in PR 11 joins these sweeps automatically.
+fn registered_plates() -> Vec<String> {
+    let output = assert_exit(&["plates"], 0);
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split('\t').next().map(str::to_owned))
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Run `exeviz render` under a chosen ambient environment.
+fn render_under(cwd: &Path, locale: &str, threads: &str, args: &[&str]) -> Vec<u8> {
+    let output = Command::new(EXEVIZ)
+        .args(args)
+        .current_dir(cwd)
+        .env("LC_ALL", locale)
+        .env("LANG", locale)
+        .env("RAYON_NUM_THREADS", threads)
+        .env("SOURCE_DATE_EPOCH", "1")
+        .env("TZ", "Pacific/Kiritimati")
+        .output()
+        .unwrap_or_else(|error| panic!("running exeviz {args:?}: {error}"));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "exeviz {args:?}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// §8.2: one line per registered plate, `id \t version \t description`.
+#[test]
+fn plates_lists_the_registry() {
+    let output = assert_exit(&["plates"], 0);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.is_empty(), "the registry cannot be empty");
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 3, "not three tab-separated fields: {line:?}");
+        assert!(!fields[0].is_empty(), "empty plate id");
+        assert!(
+            fields[1].parse::<u32>().is_ok(),
+            "version is not a number: {line:?}"
+        );
+        assert!(!fields[2].is_empty(), "empty description");
+    }
+    assert!(text.contains("tapestry\t1\t"), "{text}");
+    assert!(output.stderr.is_empty(), "plates wrote to stderr");
+}
+
+/// §8.2's default output path: `<input-stem>.<plate>.png` in the working
+/// directory.
+#[test]
+fn the_default_output_path_is_stem_dot_plate_dot_png() {
+    let directory = scratch("render-default-path");
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    render_under(
+        &directory,
+        "C",
+        "1",
+        &["render", elf.to_str().expect("utf-8"), "--size", SIZE],
+    );
+    for plate in registered_plates() {
+        // Only the default plate is drawn without `--plate`, so exactly one of
+        // these exists; the rest of the assertion is that the *name* is right.
+        let path = directory.join(format!("elf64-x86_64-dyn.{plate}.png"));
+        if path.exists() {
+            assert!(std::fs::metadata(&path).expect("written").len() > 0);
+            return;
+        }
+    }
+    panic!("no PNG named <stem>.<plate>.png in {}", directory.display());
+}
+
+/// §8.2: `--plate all` with `--out DIR` writes one PNG per plate.
+#[test]
+fn plate_all_writes_one_png_per_plate_into_a_directory() {
+    let directory = scratch("render-all");
+    let elf = fixture("pe/pe64-x86_64.exe");
+    assert_exit(
+        &[
+            "render",
+            elf.to_str().expect("utf-8"),
+            "--plate",
+            "all",
+            "--size",
+            SIZE,
+            "--out",
+            directory.to_str().expect("utf-8"),
+        ],
+        0,
+    );
+    for plate in registered_plates() {
+        let path = directory.join(format!("pe64-x86_64.{plate}.png"));
+        assert!(path.exists(), "{} was not written", path.display());
+    }
+}
+
+/// §7.1's clamp is a clamp, not a rejection: `--size 1` renders at 512.
+#[test]
+fn out_of_range_sizes_are_clamped_rather_than_refused() {
+    let directory = scratch("render-clamp");
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let input = elf.to_str().expect("utf-8").to_owned();
+    for (requested, expected) in [("1", 512_u32), ("99999", 8_192)] {
+        // 8192² is 268 MB of pixmap; only the small clamp is rendered, and the
+        // large one is checked through the geometry the CLI hands the plate.
+        if expected != 512 {
+            continue;
+        }
+        let path = directory.join(format!("clamped-{requested}.png"));
+        assert_exit(
+            &[
+                "render",
+                &input,
+                "--size",
+                requested,
+                "--out",
+                path.to_str().expect("utf-8"),
+            ],
+            0,
+        );
+        let bytes = std::fs::read(&path).expect("written");
+        let (width, height) = png_dimensions(&bytes);
+        assert_eq!((width, height), (expected, expected), "--size {requested}");
+    }
+}
+
+/// `--no-furniture` changes the picture (§7.3.1's full-bleed geometry).
+#[test]
+fn no_furniture_is_a_different_picture() {
+    let directory = scratch("render-furniture");
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let input = elf.to_str().expect("utf-8").to_owned();
+    let with = directory.join("with.png");
+    let without = directory.join("without.png");
+    assert_exit(
+        &[
+            "render",
+            &input,
+            "--size",
+            SIZE,
+            "--out",
+            with.to_str().expect("utf-8"),
+        ],
+        0,
+    );
+    assert_exit(
+        &[
+            "render",
+            &input,
+            "--size",
+            SIZE,
+            "--no-furniture",
+            "--out",
+            without.to_str().expect("utf-8"),
+        ],
+        0,
+    );
+    assert_ne!(
+        std::fs::read(&with).expect("written"),
+        std::fs::read(&without).expect("written"),
+        "--no-furniture must change the geometry (§7.3.1)"
+    );
+}
+
+/// `--emit-features` writes the same sidecar `features` would have (§8.2).
+#[test]
+fn emit_features_writes_the_canonical_sidecar() {
+    let directory = scratch("render-emit");
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let input = elf.to_str().expect("utf-8").to_owned();
+    let sidecar = directory.join("emitted.json");
+    assert_exit(
+        &[
+            "render",
+            &input,
+            "--size",
+            SIZE,
+            "--out",
+            directory.join("x.png").to_str().expect("utf-8"),
+            "--emit-features",
+            sidecar.to_str().expect("utf-8"),
+        ],
+        0,
+    );
+    let emitted = std::fs::read(&sidecar).expect("the sidecar was written");
+    let piped = assert_exit(&["features", &input], 0);
+    assert!(
+        emitted == piped.stdout,
+        "`render --emit-features` and `features` disagree"
+    );
+}
+
+/// **§11.5(b) — the production proof of invariant B1.**
+///
+/// Every fixture that renders at all, rendered from its binary and then from
+/// its sidecar with the binary deleted. The two PNGs must be byte-identical:
+/// if any pixel depended on a file byte the schema does not carry, this is
+/// where it shows.
+#[test]
+fn render_from_a_sidecar_with_no_binary_present_is_byte_identical() {
+    let directory = scratch("render-b1");
+    let mut proved = 0;
+    for relative in all_fixtures() {
+        let source = fixtures_dir().join(&relative);
+        let stem = relative.replace('/', "_");
+        let copy = directory.join(format!("{stem}.input"));
+        std::fs::copy(&source, &copy).expect("copying the fixture");
+
+        let from_binary = directory.join(format!("{stem}.binary.png"));
+        let sidecar = directory.join(format!("{stem}.json"));
+        let output = exeviz(&[
+            "render",
+            copy.to_str().expect("utf-8"),
+            "--size",
+            SIZE,
+            "--out",
+            from_binary.to_str().expect("utf-8"),
+            "--emit-features",
+            sidecar.to_str().expect("utf-8"),
+        ]);
+        if output.status.code() != Some(0) {
+            // §9.1 refuses to identify this one as a container; there is no
+            // sidecar and nothing to prove.
+            std::fs::remove_file(&copy).expect("removing the copy");
+            continue;
+        }
+
+        // The binary goes away. Everything after this reads the sidecar alone.
+        std::fs::remove_file(&copy).expect("removing the copy");
+        assert!(!copy.exists());
+
+        let from_sidecar = directory.join(format!("{stem}.sidecar.png"));
+        assert_exit(
+            &[
+                "render",
+                "--features",
+                sidecar.to_str().expect("utf-8"),
+                "--size",
+                SIZE,
+                "--out",
+                from_sidecar.to_str().expect("utf-8"),
+            ],
+            0,
+        );
+        assert!(
+            std::fs::read(&from_binary).expect("written")
+                == std::fs::read(&from_sidecar).expect("written"),
+            "{relative}: rendering from the sidecar differs from rendering from the binary — \
+             invariant B1 is broken (§2.2, §11.5)"
+        );
+        proved += 1;
+    }
+    assert!(proved >= 15, "only {proved} fixtures proved B1");
+}
+
+/// **§11.4 — the cross-process determinism harness, ambient half.**
+#[test]
+fn renders_are_byte_identical_across_ambient_conditions() {
+    let directory = scratch("render-ambient");
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+    for relative in AMBIENT_MATRIX_FIXTURES {
+        let input = fixtures_dir().join(relative);
+        let input = input.to_str().expect("utf-8").to_owned();
+        let mut baseline: Option<Vec<u8>> = None;
+        for (index, (cwd, locale, threads)) in [
+            (root.clone(), "C", "1"),
+            (root.clone(), "C", "8"),
+            (root.clone(), "en_US.UTF-8", "4"),
+            (directory.clone(), "C", "2"),
+            (directory.clone(), "en_US.UTF-8", "8"),
+            (PathBuf::from("/"), "C", "3"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = directory.join(format!("ambient-{index}.png"));
+            render_under(
+                &cwd,
+                locale,
+                threads,
+                &[
+                    "render",
+                    &input,
+                    "--size",
+                    SIZE,
+                    "--out",
+                    out.to_str().expect("utf-8"),
+                ],
+            );
+            let bytes = std::fs::read(&out).expect("written");
+            match &baseline {
+                None => baseline = Some(bytes),
+                Some(expected) => assert!(
+                    &bytes == expected,
+                    "{relative}: cwd={} locale={locale} threads={threads} rendered differently",
+                    cwd.display()
+                ),
+            }
+        }
+    }
+}
+
+/// **§11.4 — the cross-process determinism harness, sweep half.**
+///
+/// Every fixture, every registered plate, rendered by two separate processes.
+#[test]
+fn every_fixture_renders_identically_in_two_processes() {
+    let directory = scratch("render-twice");
+    let plates = registered_plates();
+    let mut swept = 0;
+    for relative in all_fixtures() {
+        let input = fixtures_dir().join(&relative);
+        let input = input.to_str().expect("utf-8").to_owned();
+        let stem = relative.replace('/', "_");
+        for plate in &plates {
+            let first = directory.join(format!("{stem}.{plate}.1.png"));
+            let second = directory.join(format!("{stem}.{plate}.2.png"));
+            let run = |out: &Path| {
+                exeviz(&[
+                    "render",
+                    &input,
+                    "--plate",
+                    plate,
+                    "--size",
+                    SIZE,
+                    "--out",
+                    out.to_str().expect("utf-8"),
+                ])
+            };
+            let a = run(&first);
+            let b = run(&second);
+            assert_eq!(a.status.code(), b.status.code(), "{relative}");
+            assert!(a.stderr == b.stderr, "{relative}: stderr differs");
+            if a.status.code() != Some(0) {
+                continue;
+            }
+            assert!(
+                std::fs::read(&first).expect("written") == std::fs::read(&second).expect("written"),
+                "{relative} ({plate}): two processes rendered different bytes"
+            );
+            swept += 1;
+        }
+    }
+    assert!(swept >= 15, "only {swept} renders swept");
+}
+
+/// Two different binaries must not look the same, and the same binary always
+/// must (§1.4 G2's mechanical half).
+#[test]
+fn different_binaries_render_differently() {
+    let directory = scratch("render-distinct");
+    let mut seen: Vec<(String, Vec<u8>)> = Vec::new();
+    for relative in [
+        "elf/elf64-x86_64-dyn.elf",
+        "elf/elf64-x86_64-pie-unstripped.elf",
+        "elf/elf64-x86_64-static-stripped.elf",
+        "elf/elf64-aarch64-dyn.elf",
+        "pe/pe64-x86_64.exe",
+        "pe/pe64-x86_64-packed.exe",
+    ] {
+        let input = fixtures_dir().join(relative);
+        let out = directory.join(format!("{}.png", relative.replace('/', "_")));
+        assert_exit(
+            &[
+                "render",
+                input.to_str().expect("utf-8"),
+                "--size",
+                SIZE,
+                "--out",
+                out.to_str().expect("utf-8"),
+            ],
+            0,
+        );
+        let bytes = std::fs::read(&out).expect("written");
+        for (other, previous) in &seen {
+            assert!(
+                &bytes != previous,
+                "{relative} and {other} render identically"
+            );
+        }
+        seen.push((relative.to_owned(), bytes));
+    }
+    assert_eq!(seen.len(), 6);
+}
+
+/// The PNG carries §7.4.4's provenance and no `tIME`, through the CLI rather
+/// than through the library's own unit tests.
+#[test]
+fn the_written_png_carries_ordered_provenance_and_no_timestamp() {
+    let directory = scratch("render-metadata");
+    let elf = fixture("elf/elf64-x86_64-dyn.elf");
+    let out = directory.join("meta.png");
+    assert_exit(
+        &[
+            "render",
+            elf.to_str().expect("utf-8"),
+            "--size",
+            SIZE,
+            "--out",
+            out.to_str().expect("utf-8"),
+        ],
+        0,
+    );
+    let bytes = std::fs::read(&out).expect("written");
+    assert!(
+        !bytes.windows(4).any(|window| window == b"tIME"),
+        "a tIME chunk is a wall-clock determinism hole (§7.4.4)"
+    );
+    let text = String::from_utf8_lossy(&bytes);
+    for key in [
+        "exeviz:tool_version",
+        "exeviz:analysis_version",
+        "exeviz:normalization_version",
+        "exeviz:plate",
+        "exeviz:plate_version",
+        "exeviz:fingerprint",
+        "exeviz:fingerprint_kind",
+        "exeviz:input",
+    ] {
+        assert!(text.contains(key), "missing {key}");
+    }
+}
+
+/// `IHDR`'s width and height, read straight out of the stream.
+fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
+    assert!(bytes.len() > 24, "not a PNG");
+    let width = u32::from_be_bytes(bytes[16..20].try_into().expect("four bytes"));
+    let height = u32::from_be_bytes(bytes[20..24].try_into().expect("four bytes"));
+    (width, height)
+}

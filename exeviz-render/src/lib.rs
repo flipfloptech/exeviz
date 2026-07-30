@@ -61,27 +61,37 @@
 //! * [`canvas`] — the tiny-skia surface, the shared polar/arc geometry, and
 //!   the furniture-band layout arithmetic both plates derive from (§7.4.5).
 //!
+//! # What PR 10 added
+//!
+//! * [`address`] — §4.8's VA→file-offset rule over `Features`' own section
+//!   table, first-claim in §3.9 order. The bridge every VA-native overlay on
+//!   the file-addressed tapestry crosses (§7.3.2).
+//! * [`plates`] — §7.1's static, ordered plate registry, and
+//!   [`plates::tapestry`], Plate B (§7.3).
+//!
 //! # What is not here
 //!
-//! The plates (PR 10 tapestry, PR 11 mandala), the furniture band's contents
-//! (PR 12), the CLI's `render`/`plates` subcommands and the golden and
-//! cross-process determinism harnesses (PR 10). Nothing in this crate reads a
-//! file or writes one; encoding produces bytes and the caller decides where
-//! they go.
+//! The mandala (PR 11), the furniture band's contents (PR 12), and raw salvage
+//! (PR 17). Nothing in this crate reads a file or writes one; encoding produces
+//! bytes and the caller decides where they go.
 
+pub mod address;
 pub mod canvas;
 pub mod font;
 pub mod palette;
 pub mod plate;
+pub mod plates;
 pub mod png;
 pub mod seed;
 
 #[cfg(test)]
 mod test_support;
 
+pub use address::AddressMap;
 pub use canvas::{Canvas, Layout, Point};
 pub use palette::{Family, Oklch, Palette};
 pub use plate::{ArcWeighting, Plate, RenderError, RenderOpts};
+pub use plates::{PlateRef, Tapestry};
 pub use png::{PngError, PngMetadata};
 pub use seed::{layer_seed, LayerNoise, PlateSeeds, SketchParams};
 pub use tiny_skia::Pixmap;

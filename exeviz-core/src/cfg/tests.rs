@@ -522,6 +522,87 @@ fn call_targets_resolve_to_functions_imports_and_unknown() {
     );
 }
 
+/// A syscall is not a call site (§4.5.3) and is not `OpClass::Call` (§14.2).
+///
+/// `iced-x86` reports `syscall` as `FlowControl::Call`, which is a statement
+/// about the return address; the callee is the kernel and it is not a node in
+/// the call graph. Counting it produced a `(from, Unknown)` edge and charged
+/// the function a `callees_out` for a callee that does not exist. §14.2 puts
+/// the instruction in `System`, which is where the information lives instead.
+#[test]
+fn a_syscall_is_system_work_not_a_call_edge() {
+    let mut code: Vec<u8> = Vec::new();
+    code.extend_from_slice(&[0xf3, 0x0f, 0x1e, 0xfa]); // 1000 endbr64
+    code.extend_from_slice(&[0x0f, 0x05]); // 1004 syscall
+    code.extend_from_slice(&[0x0f, 0x05]); // 1006 syscall
+    code.extend_from_slice(&[0x0f, 0x34]); // 1008 sysenter
+    code.extend_from_slice(&[0xe8, 0x22, 0x00, 0x00, 0x00]); // 100a call 1031
+    code.extend_from_slice(&[0xc3]); // 100f ret
+    code.resize(0x31, 0xcc);
+    code.extend_from_slice(&leaf()); // 1031 an ordinary callee
+
+    let analysis = Image::new(&code).analyze();
+    let metrics = analysis.at(TEXT_VA);
+    assert_eq!(
+        metrics.opclass_mix[OpClass::System.index()],
+        3,
+        "§14.2 row 13 names syscall"
+    );
+    assert_eq!(
+        metrics.opclass_mix[OpClass::Call.index()],
+        1,
+        "only the `call` is a Call"
+    );
+    // One edge, to the local callee — no `(from, Unknown)` for the kernel.
+    assert_eq!(analysis.metrics.call_edges.len(), 1);
+    assert!(!analysis
+        .metrics
+        .call_edges
+        .iter()
+        .any(|edge| edge.to == CallTarget::Unknown));
+    // A syscall still falls through, so it does not end a block.
+    assert_eq!(metrics.basic_blocks, 1);
+}
+
+/// `hlt` names no successor, so the block it ends has no fall-through edge
+/// and the padding after it belongs to nobody.
+///
+/// The shape is every glibc `_start`: `call __libc_start_main; hlt;` then
+/// alignment padding. Before this was corrected, `hcase` reported 3 edges and
+/// a cyclomatic of 2 where the truth is 2 and 1, and descent claimed the
+/// padding.
+#[test]
+fn a_hlt_ends_its_block_without_a_successor() {
+    let mut code: Vec<u8> = Vec::new();
+    code.extend_from_slice(&[0x85, 0xc0]); // 1000 test eax,eax
+    code.extend_from_slice(&[0x74, 0x03]); // 1002 je +3 -> 1007
+    code.extend_from_slice(&[0xf4]); // 1004 hlt
+    code.extend_from_slice(&[0x66, 0x90]); // 1005 xchg ax,ax (padding)
+    code.extend_from_slice(&[0x31, 0xc0]); // 1007 xor eax,eax
+    code.extend_from_slice(&[0xc3]); // 1009 ret
+
+    let analysis = Image::new(&code).analyze();
+    let metrics = analysis.at(TEXT_VA);
+    // Blocks: the guard, the `hlt`, and the branch target.
+    assert_eq!(metrics.basic_blocks, 3);
+    // Edges: guard → hlt-block and guard → target, and that is all. The
+    // `hlt` block's fall-through is the edge the old classification invented:
+    // this same image reported `cfg_edges = 3, cyclomatic = 2` before.
+    assert_eq!(metrics.cfg_edges, 2);
+    assert_eq!(metrics.cyclomatic, 1);
+    // Five instructions in two intervals, not seven in one: the two padding
+    // bytes after the `hlt` are claimed by nobody.
+    let function = analysis
+        .discovered
+        .functions
+        .iter()
+        .find(|f| f.entry_va == TEXT_VA)
+        .expect("the entry is a function");
+    assert_eq!(function.instr_count, 5);
+    assert_eq!(function.claimed_len, 8);
+    assert_eq!(function.ranges, vec![(TEXT_VA, 5), (TEXT_VA + 7, 3)]);
+}
+
 /// A tail call is not a call site (§4.5.3): `jmp` produces no edge, by
 /// decision, because §4.4.2's tail-call rule is discovery's and lives under
 /// `NORMALIZATION_VERSION`.

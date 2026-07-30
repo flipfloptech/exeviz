@@ -27,20 +27,30 @@ pub const FEATURES_FORMAT_VERSION: u32 = 1;
 /// |---|---|
 /// | 1 | the byte tier and the container mapping (PR 4) |
 /// | 2 | the code tier: two-phase discovery, thunks and `CodeTexture` (PR 5) |
-/// | 3 | CFG metrics: blocks, edges, cyclomatic, loop depth, the §14.2 opcode-class table, and the call graph (PR 6) |
+/// | 3 | CFG metrics: blocks, edges, cyclomatic, loop depth, the §14.2 opcode-class table, and the call graph (PR 6); `hlt` reclassified as `Flow::Trap`, which also moves discovery's claimed bytes (see `NORMALIZATION_VERSION`) |
 pub const ANALYSIS_VERSION: u32 = 3;
 
 /// Bumped when the fingerprint token rules (§5.2) **or** canonical discovery
 /// behavior (§4.4.2) change — i.e. whenever an existing binary's fingerprint
 /// could move (§2.5, §5.5).
 ///
-/// Still 1 after PR 5 landed canonical discovery, and deliberately so: this
-/// constant versions *movement* in an existing binary's fingerprint, and there
-/// are no fingerprints yet — §5's producer is PR 8, which is also where
-/// version 1 freezes (Resolved Question 1). §4.4.4 makes the same point about
-/// `.eh_frame` seeding specifically: promoting it into phase 1 before the
-/// freeze is what makes it free. Every canonical-phase decision made in PR 5
-/// is covered by this constant from PR 8 onward.
+/// Still 1 after PR 5 landed canonical discovery and PR 6 corrected `hlt`, and
+/// deliberately so: this constant versions *movement* in an existing binary's
+/// fingerprint, and there are no fingerprints yet — §5's producer is PR 8,
+/// which is also where version 1 freezes (Resolved Question 1). §4.4.4 makes
+/// the same point about `.eh_frame` seeding specifically: promoting it into
+/// phase 1 before the freeze is what makes it free.
+///
+/// Canonical-phase behavior that moved before the freeze, so that PR 8 can see
+/// what it is freezing:
+///
+/// | change | effect measured |
+/// |---|---|
+/// | PR 5 | every §4.4.2 decision — seeds, descent, tail calls, jump tables |
+/// | PR 6: `hlt` is `Flow::Trap` (`disasm::Decoder::summarize`) | descent stops at a `hlt` instead of running through the alignment padding after it. Across a 12-binary sweep: 10 functions lost 31 instructions and 129 claimed bytes, and two binaries **gained** a canonical function that `_start` had been swallowing whole (`ls` 324 → 325, `bash` 2,438 → 2,439) |
+///
+/// Every canonical-phase decision made in PRs 5 and 6 is covered by this
+/// constant from PR 8 onward.
 pub const NORMALIZATION_VERSION: u32 = 1;
 
 /// The tool version stamped into `Features::tool_version` (§3.1).

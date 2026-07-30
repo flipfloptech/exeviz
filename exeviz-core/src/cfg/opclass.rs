@@ -57,6 +57,18 @@
 //!   computing. `endbr64` is a landing pad, `pause` is architecturally `rep
 //!   nop`, and `ud2` is the trap a compiler writes where control never
 //!   reaches, next to the `int3` padding §14.2 already names.
+//! * **`syscall` is `System`, not `Call`; `sysret` is `Ret`.** §14.2 spells
+//!   row 13 as "System (privileged, syscall, cpuid, in/out)" and row 8 as a
+//!   bare "Call", so the design decides this one and the table follows it.
+//!   `sysenter`, `vmcall`, `vmmcall`, `tdcall` and `seamcall` go with it:
+//!   they are the same instruction with a different privilege target, and
+//!   `iced-x86` reporting them as `FlowControl::Call` is a statement about
+//!   the return address, not about who the callee is. The alternative was
+//!   measurably wrong as well as textually wrong — `libc.so.6` has 448
+//!   `syscall` instructions against 228 other System-class ones, so reading
+//!   them as calls under-reported the class by 3× in exactly the binaries
+//!   where it carries information. Returns stay in `Ret`: §14.2 leaves that
+//!   row bare, and `iret`/`sysret` are what `Ret` means.
 //! * **SIMD logicals are `SimdInt`, not `Logic`.** `pxor xmm0, xmm0` is a
 //!   vector-unit instruction; `xorps` is `SimdFp` for the same reason.
 //! * **`Other` is a real answer**, not a failure: MPX bounds instructions,
@@ -72,8 +84,15 @@ use crate::features::OpClass;
 ///
 /// A table lookup — the generated `match` of [`super::opclass_table`] — so
 /// this is a jump table at run time and never touches a string.
+///
+/// The table answers `None` for a mnemonic it does not list, which today is
+/// no mnemonic at all: `iced_x86::Mnemonic` is `#[non_exhaustive]`, so the
+/// generated `match` needs a `_` arm, and making that arm *visible* is what
+/// lets `the_committed_table_lists_every_mnemonic` assert exhaustiveness
+/// rather than assume it. A mnemonic a future `iced-x86` adds classifies as
+/// `Other` here and fails that test.
 pub(crate) fn class_of(mnemonic: Mnemonic) -> OpClass {
-    super::opclass_table::class_of(mnemonic)
+    super::opclass_table::class_of(mnemonic).unwrap_or(OpClass::Other)
 }
 
 /// The mnemonic's name, lower-cased, as the rule reads it.
@@ -263,7 +282,10 @@ const NAMED: &[(OpClass, &[&str])] = &[
         "loop", "loope", "loopne",
     ]),
     (OpClass::Jump, &["jmp", "jmpe"]),
-    (OpClass::Call, &["call", "syscall", "sysenter", "vmcall", "vmmcall", "tdcall", "seamcall"]),
+    // Just `call`, which iced spells the same for the direct and indirect
+    // forms. The privileged mode-entry instructions are `System` — §14.2 puts
+    // `syscall` there by name; see the module docs.
+    (OpClass::Call, &["call"]),
     (OpClass::Ret, &[
         "ret", "retf", "iret", "iretd", "iretq", "sysret", "sysretq",
         "sysexit", "sysexitq", "uiret", "erets", "eretu", "seamret",
@@ -308,6 +330,10 @@ const NAMED: &[(OpClass, &[&str])] = &[
         "xstore", "xstore_alt", "ccs_encrypt", "ccs_hash",
     ]),
     (OpClass::System, &[
+        // Mode entry. §14.2 names `syscall` in this row, not in `Call`, and
+        // its siblings are the same instruction with a different privilege
+        // target; see the module docs.
+        "syscall", "sysenter", "vmcall", "vmmcall", "tdcall", "seamcall",
         "cpuid", "rdtsc", "rdtscp", "rdpmc", "rdmsr", "wrmsr", "rdmsrlist", "wrmsrlist",
         "wrmsrns", "rdpid", "rdpru", "rdpkru", "wrpkru", "rdrand", "rdseed", "xgetbv", "xsetbv",
         "in", "out", "insb", "insw", "insd", "outsb", "outsw", "outsd",
@@ -378,10 +404,11 @@ mod tests {
     /// The committed table **is** the rule, for all 1,894 mnemonics.
     ///
     /// This is §11.8's "table regeneration" test, in the shape §4.3's
-    /// `LOG2Q` already uses. It is also the guard against an `iced-x86`
-    /// upgrade: a mnemonic the crate adds falls into the generated `_` arm as
-    /// `Other` while the rule classifies it from its name, so the two
-    /// disagree and CI says so — an `ANALYSIS_VERSION` event (§2.5, §14.2).
+    /// `LOG2Q` already uses. It catches a table whose class disagrees with the
+    /// rule; `the_committed_table_lists_every_mnemonic` is the other half,
+    /// and the two are needed together — this one alone passes when an arm is
+    /// deleted whose class was `Other`, because the `_` arm answers the same
+    /// thing.
     #[test]
     fn the_committed_table_is_the_rule() {
         let mut mismatches = Vec::new();
@@ -402,6 +429,36 @@ mod tests {
             "{} mnemonic(s) disagree with the rule; {REGENERATE}\n{}",
             mismatches.len(),
             mismatches.join("\n")
+        );
+    }
+
+    /// The table has an arm for **every** mnemonic, so the generated `_` arm
+    /// is dead code today.
+    ///
+    /// This is the guard against an `iced-x86` upgrade, and it has to be
+    /// stated on the *table* rather than inferred from the rule. Deleting
+    /// `Mnemonic::Aesenc` from the table is caught by
+    /// `the_committed_table_is_the_rule` (the `_` arm says `Other`, the rule
+    /// says `Crypto`); deleting `Mnemonic::Bndmov` is not, because both say
+    /// `Other`. That is why `opclass_table::class_of` returns an `Option`:
+    /// the `_` arm is visible from here, and a mnemonic that reaches it fails
+    /// this test instead of quietly becoming `Other`.
+    #[test]
+    fn the_committed_table_lists_every_mnemonic() {
+        let missing: Vec<String> = Mnemonic::values()
+            .filter(|mnemonic| super::super::opclass_table::class_of(*mnemonic).is_none())
+            .map(mnemonic_name)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{} mnemonic(s) reach the table's `_` arm; {REGENERATE}\n{}",
+            missing.len(),
+            missing.join(" ")
+        );
+        assert_eq!(
+            super::super::opclass_table::LISTED,
+            Mnemonic::values().count(),
+            "the table's own arm count disagrees with iced-x86; {REGENERATE}"
         );
     }
 
@@ -484,7 +541,15 @@ mod tests {
             (Mnemonic::Sha256rnds2, OpClass::Crypto),
             (Mnemonic::Pclmulqdq, OpClass::Crypto),
             (Mnemonic::Vaesdec, OpClass::Crypto),
-            (Mnemonic::Syscall, OpClass::Call),
+            // §14.2 names `syscall` in the System row, not in Call; the
+            // returns stay in Ret, which §14.2 leaves bare.
+            (Mnemonic::Call, OpClass::Call),
+            (Mnemonic::Syscall, OpClass::System),
+            (Mnemonic::Sysenter, OpClass::System),
+            (Mnemonic::Vmcall, OpClass::System),
+            (Mnemonic::Sysret, OpClass::Ret),
+            (Mnemonic::Iretq, OpClass::Ret),
+            (Mnemonic::Int, OpClass::System),
             (Mnemonic::Cpuid, OpClass::System),
             (Mnemonic::Rdtsc, OpClass::System),
             (Mnemonic::Wrssd, OpClass::System),
@@ -539,8 +604,11 @@ mod tests {
             by_class[reference_class(&name).index()].push(format!("{mnemonic:?}"));
         }
 
+        let listed: usize = by_class.iter().map(Vec::len).sum();
         let mut text = String::new();
-        text.push_str(HEADER);
+        let _ = write!(text, "{HEADER}");
+        let _ = writeln!(text, "pub(super) const LISTED: usize = {listed};");
+        text.push_str(SIGNATURE);
         for class in OpClass::ALL {
             let members = &by_class[class.index()];
             if members.is_empty() {
@@ -585,7 +653,8 @@ mod tests {
 //! One arm per `iced-x86` mnemonic, grouped by class in §14.2's order. The
 //! rule that produced it, and the reasoning behind every group, live in
 //! [`super::opclass`]; `the_committed_table_is_the_rule` in that module
-//! re-derives this file and fails if the two disagree.
+//! re-derives this file and fails if the two disagree, and
+//! `the_committed_table_lists_every_mnemonic` fails if an arm goes missing.
 //!
 //! Regenerate: `cargo test -p exeviz-core cfg::opclass -- --ignored regenerate`
 //! — and bump `ANALYSIS_VERSION` in the same change (§2.5, §14.2).
@@ -594,17 +663,29 @@ use iced_x86::Mnemonic;
 
 use crate::features::OpClass;
 
-/// The table (§14.2). The `_` arm exists because `iced_x86::Mnemonic` is
-/// `#[non_exhaustive]`; a mnemonic a future `iced-x86` adds lands there as
-/// `Other` and fails the regeneration test rather than passing silently.
+/// Mnemonics this table names explicitly, which must be every mnemonic
+/// `iced-x86` has. Read only by
+/// `the_committed_table_lists_every_mnemonic`, which is where the \"must\"
+/// is enforced.
+#[cfg(test)]
+";
+
+    const SIGNATURE: &str = "
+/// The table (§14.2).
+///
+/// `None` means the mnemonic is not listed — the `_` arm, which exists only
+/// because `iced_x86::Mnemonic` is `#[non_exhaustive]` and is dead code for
+/// every mnemonic the pinned version has. Returning it rather than folding it
+/// into `Other` is what lets the exhaustiveness test see it; the caller
+/// ([`super::opclass::class_of`]) maps it to `Other`.
 #[rustfmt::skip]
-pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
-    match mnemonic {\
+pub(super) fn class_of(mnemonic: Mnemonic) -> Option<OpClass> {
+    Some(match mnemonic {\
 ";
 
     const FOOTER: &str = "
-        _ => OpClass::Other,
-    }
+        _ => return None,
+    })
 }
 ";
 }

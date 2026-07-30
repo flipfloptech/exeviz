@@ -601,6 +601,14 @@ After descent, each function's claimed byte intervals are sorted by start VA and
 
 Within each function's claimed ranges: leaders = function entry, branch targets, instructions following branches/calls-noreturn/rets. Basic blocks and intra-function edges are counted; `cyclomatic = max(1, cfg_edges − basic_blocks + 2)` (single connected component per function by construction).
 
+Three properties of that sentence are worth stating outright, because both plates read these numbers (§7.2.4, §7.3.5) and PR 6 measured all three against `objdump` on real material.
+
+**`cfg_edges` counts distinct `(block, successor)` pairs** — the CFG is a simple digraph, not a multigraph. The distinction only shows up at a jump table whose cases share a body: a 256-entry table with four destinations is four edges. As a multigraph it would be 256, and the enclosing function's cyclomatic number would be ~250 rather than ~5.
+
+**Two leader kinds are implied by "within each function's claimed ranges" rather than named above**, and both are required: the first instruction of every claimed interval (nothing inside the function falls into it — the preceding bytes belong to another function or to nobody), and every jump-table target the §4.4.2 matcher resolved (a branch target the instruction itself does not name). Without the second, a `switch`'s case blocks are unreachable islands with no edge into them.
+
+**The closed form is the single-exit McCabe number, and it under-reports multi-exit functions by `returns − 1`.** McCabe's construction adds a virtual exit node with an edge from each returning block, giving `E − N + R + 1`; the form above is that with `R = 1`. So a function with one decision and two exits — a conditional that ends in `ret` on one side and a tail call on the other, which is extremely common — reports 1 where "decisions + 1" is 2. This is deliberate: the formula is normative, `finalize()` verifies every `Function.cyclomatic` against it (§3.9 step 4), and a producer that silently used a different one would make that check meaningless. Consumers that want a decision count should read `branch_count`, which is exact. Changing the formula would be an `ANALYSIS_VERSION` event and would have to move `verify()` in the same commit.
+
 #### 4.5.2 Dominators and loops
 
 Dominators via the Cooper–Harvey–Kennedy iterative algorithm over RPO; iteration count is bounded by a fixed cap (64 passes — far beyond convergence for any real CFG; hitting it is recorded via `BudgetExhausted` and the partial result stands, deterministically). Natural loops: back edge `n → h` where `h` dominates `n`; loop body via standard reverse-flood from `n` to `h`. `loop_depth_max` = deepest header-containment nesting. Irreducible flow simply contributes no natural loops — depth underestimates, never errors.

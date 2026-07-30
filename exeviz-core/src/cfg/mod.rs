@@ -79,15 +79,33 @@ use crate::features::{CallEdge, Function, Warning, WarningCode};
 
 /// Graph-work steps this stage may spend across a whole file.
 ///
-/// Sized from measurement, against the worst case a *real* input can reach.
+/// Sized from measurement against the worst case a *real* input can reach.
 /// §4.4.2 caps discovery at 1,048,576 decoded instructions, so no binary can
-/// present more blocks than that; `libLLVM.so.22.1` (137 MiB) saturates that
-/// cap and spends **6,305,684** steps, six per instruction. `/usr/bin/ls`
-/// spends 183,500 and `libstdc++.so.6` 2,235,746. 2²⁶ is an order of
-/// magnitude above the saturating case and costs about a quarter of a second
-/// of array indexing when a hostile CFG actually reaches it — a bound that
-/// stops a quadratic dominator input rather than a limit real code
-/// approaches.
+/// present more blocks than that, and real code costs **7–10 steps per
+/// instruction** — which puts the real ceiling near 10 million. Measured on
+/// this stage as it stands (instrumenting `run_bounded`; every figure is the
+/// counter, not an estimate):
+///
+/// | input | instructions | steps |
+/// |---|---:|---:|
+/// | `libclang-cpp.so.22.1` | 1,048,576 | 9,813,546 |
+/// | `libwebkit2gtk-4.1.so` | 1,048,576 | 9,794,133 |
+/// | `php` | 1,048,564 | 9,333,606 |
+/// | `libLLVM.so.22.1` | 1,048,573 | 9,219,067 |
+/// | `node` | 1,048,576 | 8,831,529 |
+/// | `libcrypto.so.3` | 994,526 | 6,723,324 |
+/// | `libstdc++.so.6` | 396,759 | 3,349,533 |
+/// | `/usr/bin/ls` | 28,836 | 269,288 |
+///
+/// So 2²⁶ is **6.8×** the worst input measured, and it costs about 0.17 s of
+/// array indexing when a hostile CFG actually reaches it (a 100,000-way join
+/// does, in 0.19 s end to end). It is a bound that stops a quadratic
+/// dominator input, not a limit real code approaches.
+///
+/// Re-derive it after changing what this stage charges for — the first
+/// version of this comment quoted 6.3M, which was measured before the
+/// adjacency-build, block-assignment and edge-sort charges were added, and
+/// was 35% low as a result.
 const MAX_CFG_STEPS: u64 = 67_108_864;
 
 /// Everything §4.5 produces.
@@ -204,7 +222,7 @@ fn run_bounded(
             *total = total.saturating_add(u64::from(*count));
         }
         if let Ok(from) = u32::try_from(position) {
-            aggregator.record(from, &walk.insns);
+            aggregator.record(from, &walk.calls);
         }
         if let Some(slot) = metrics.functions.get_mut(position) {
             *slot = FunctionMetrics {

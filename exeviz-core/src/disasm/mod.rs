@@ -103,12 +103,23 @@ pub enum Flow {
     ConditionalJump,
     /// `ret`, `iret`, `retf`: does not fall through.
     Return,
-    /// `int3`, `ud2`, `hlt`, and anything else that leaves the block without
-    /// naming a successor. Padding between functions is usually a run of
-    /// these (§3.6 class 10).
+    /// `int3`, `ud0`/`ud1`/`ud2`, `int1`, `hlt`, and anything else that leaves
+    /// the block without naming a successor. Padding between functions is
+    /// usually a run of these (§3.6 class 10).
     ///
-    /// **`int n` is not one of these** — see [`Flow::Sequential`]'s producer
-    /// in `Decoder::summarize`.
+    /// Two members of that list are decided here rather than read off
+    /// `iced-x86`'s taxonomy, and both are recorded because the list above is
+    /// otherwise a claim the code does not make:
+    ///
+    /// * **`int n` is not one of these** — see [`Flow::Sequential`]'s producer
+    ///   in `Decoder::summarize`.
+    /// * **`hlt` is**, although `iced-x86` reports it as `FlowControl::Next`.
+    ///   `hlt` halts the processor; the bytes after it are reached only by an
+    ///   interrupt, and in a user-space image they are alignment padding.
+    ///   Treating it as sequential gave every `_start` a fall-through CFG edge
+    ///   that does not exist and let descent claim the `nopw` after it —
+    ///   10 bytes and one instruction per glibc binary. See
+    ///   `Decoder::summarize` for the ownership note.
     Trap,
     /// The bytes are not an instruction (§9.4). Ends the block and counts.
     Invalid,
@@ -279,6 +290,23 @@ impl<'data> Decoder<'data> {
             };
         }
         let flow = match instruction.flow_control() {
+            // `hlt` halts the processor, so it names no successor — but
+            // `iced-x86` classifies it `FlowControl::Next`, which would give
+            // it a fall-through. Corrected here rather than in each consumer,
+            // because [`Flow`] is meant to be the one flow vocabulary in the
+            // crate and a consumer-side patch would make that false.
+            //
+            // **NOTE (PR 8 freeze, §4.4.2 owner).** This is canonical-phase
+            // behavior: it changes which bytes descent claims, so it is
+            // `NORMALIZATION_VERSION` territory (§2.5, §5.5). It landed in
+            // PR 6, *before* version 1 froze and while every `norm_hash` is
+            // still 32 zeros — the same trade §4.4.4 records for `.eh_frame`
+            // seeding ("promoted before `NORMALIZATION_VERSION` 1 ever
+            // freezes, so it costs no identity break"). Measured on the
+            // dogfooding corpus: `_start` in a glibc binary claims 38 bytes /
+            // 13 instructions instead of 48 / 14, and a `hlt`-terminated
+            // block loses one false CFG edge.
+            FlowControl::Next if instruction.mnemonic() == Mnemonic::Hlt => Flow::Trap,
             FlowControl::Next => Flow::Sequential,
             FlowControl::Call => Flow::Call,
             FlowControl::IndirectCall => Flow::IndirectCall,

@@ -56,6 +56,7 @@
 use crate::disasm::{Flow, Insn};
 use crate::discovery::DiscoveredFunction;
 use crate::features::limits::{INSTR_LEN_HIST_LEN, INSTR_LEN_MAX, OPCLASS_COUNT};
+use crate::features::OpClass;
 
 use super::image::Image;
 use super::opclass;
@@ -74,6 +75,18 @@ pub(super) struct Walk {
     pub(super) len_hist: [u32; INSTR_LEN_HIST_LEN],
     /// Conditional branches (§3.5's `branch_count`).
     pub(super) branch_count: u32,
+    /// The instructions §4.5.3 counts as call sites, in address order.
+    ///
+    /// A subset of `insns`: the `Flow::Call`/`Flow::IndirectCall` ones **minus
+    /// the syscall family**. `syscall`, `sysenter`, `vmcall`, `vmmcall`,
+    /// `tdcall` and `seamcall` are `FlowControl::Call` to `iced-x86` — a
+    /// statement about the return address — but their callee is the kernel,
+    /// which is not a node in the call graph. Left in, each one became a
+    /// `(from, Unknown)` edge and cost the function a spurious `callees_out`
+    /// (§3.9 step 3); nothing is lost by dropping them, because §14.2 already
+    /// counts them in `opclass_mix[System]`. The distinction is made here
+    /// rather than in `calls.rs` because this is where the mnemonic is.
+    pub(super) calls: Vec<Insn>,
 }
 
 /// Decode one function's claimed bytes.
@@ -116,6 +129,11 @@ pub(super) fn walk(
             }
             if insn.flow == Flow::ConditionalJump {
                 out.branch_count = out.branch_count.saturating_add(1);
+            }
+            // §4.5.3's call sites; see `Walk::calls` for what the second test
+            // excludes and why.
+            if matches!(insn.flow, Flow::Call | Flow::IndirectCall) && class != OpClass::System {
+                out.calls.push(insn);
             }
             out.insns.push(insn);
             va = next;

@@ -3,7 +3,8 @@
 //! One arm per `iced-x86` mnemonic, grouped by class in §14.2's order. The
 //! rule that produced it, and the reasoning behind every group, live in
 //! [`super::opclass`]; `the_committed_table_is_the_rule` in that module
-//! re-derives this file and fails if the two disagree.
+//! re-derives this file and fails if the two disagree, and
+//! `the_committed_table_lists_every_mnemonic` fails if an arm goes missing.
 //!
 //! Regenerate: `cargo test -p exeviz-core cfg::opclass -- --ignored regenerate`
 //! — and bump `ANALYSIS_VERSION` in the same change (§2.5, §14.2).
@@ -12,12 +13,23 @@ use iced_x86::Mnemonic;
 
 use crate::features::OpClass;
 
-/// The table (§14.2). The `_` arm exists because `iced_x86::Mnemonic` is
-/// `#[non_exhaustive]`; a mnemonic a future `iced-x86` adds lands there as
-/// `Other` and fails the regeneration test rather than passing silently.
+/// Mnemonics this table names explicitly, which must be every mnemonic
+/// `iced-x86` has. Read only by
+/// `the_committed_table_lists_every_mnemonic`, which is where the "must"
+/// is enforced.
+#[cfg(test)]
+pub(super) const LISTED: usize = 1894;
+
+/// The table (§14.2).
+///
+/// `None` means the mnemonic is not listed — the `_` arm, which exists only
+/// because `iced_x86::Mnemonic` is `#[non_exhaustive]` and is dead code for
+/// every mnemonic the pinned version has. Returning it rather than folding it
+/// into `Other` is what lets the exhaustiveness test see it; the caller
+/// ([`super::opclass::class_of`]) maps it to `Other`.
 #[rustfmt::skip]
-pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
-    match mnemonic {
+pub(super) fn class_of(mnemonic: Mnemonic) -> Option<OpClass> {
+    Some(match mnemonic {
         // --- 0 arith (57 mnemonics) ---
         Mnemonic::Aaa | Mnemonic::Aad | Mnemonic::Aam | Mnemonic::Aas | Mnemonic::Adc |
         Mnemonic::Adcx | Mnemonic::Add | Mnemonic::Adox | Mnemonic::Cbw | Mnemonic::Cdq |
@@ -95,9 +107,8 @@ pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
         // --- 7 jump (2 mnemonics) ---
         Mnemonic::Jmp | Mnemonic::Jmpe => OpClass::Jump,
 
-        // --- 8 call (7 mnemonics) ---
-        Mnemonic::Call | Mnemonic::Syscall | Mnemonic::Sysenter | Mnemonic::Vmcall |
-        Mnemonic::Vmmcall | Mnemonic::Tdcall | Mnemonic::Seamcall => OpClass::Call,
+        // --- 8 call (1 mnemonics) ---
+        Mnemonic::Call => OpClass::Call,
 
         // --- 9 ret (13 mnemonics) ---
         Mnemonic::Iret | Mnemonic::Ret | Mnemonic::Retf | Mnemonic::Sysexit |
@@ -488,7 +499,7 @@ pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
         Mnemonic::Vsm3msg1 | Mnemonic::Vsm3msg2 | Mnemonic::Vsm3rnds2 | Mnemonic::Vsm4key4 |
         Mnemonic::Vsm4rnds4 => OpClass::Crypto,
 
-        // --- 13 system (201 mnemonics) ---
+        // --- 13 system (207 mnemonics) ---
         Mnemonic::Arpl | Mnemonic::Bound | Mnemonic::Cl1invmb | Mnemonic::Clac |
         Mnemonic::Clc | Mnemonic::Cld | Mnemonic::Cldemote | Mnemonic::Clflush |
         Mnemonic::Clflushopt | Mnemonic::Clgi | Mnemonic::Cli | Mnemonic::Clrssbsy |
@@ -515,9 +526,10 @@ pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
         Mnemonic::Sgdt | Mnemonic::Sidt | Mnemonic::Skinit | Mnemonic::Sldt |
         Mnemonic::Slwpcb | Mnemonic::Smsw | Mnemonic::Stac | Mnemonic::Stc | Mnemonic::Std |
         Mnemonic::Stgi | Mnemonic::Sti | Mnemonic::Stmxcsr | Mnemonic::Str | Mnemonic::Swapgs |
-        Mnemonic::Tpause | Mnemonic::Umonitor | Mnemonic::Umwait | Mnemonic::Verr |
-        Mnemonic::Verw | Mnemonic::Vldmxcsr | Mnemonic::Vmclear | Mnemonic::Vmfunc |
-        Mnemonic::Vmlaunch | Mnemonic::Vmload | Mnemonic::Vmptrld | Mnemonic::Vmptrst |
+        Mnemonic::Syscall | Mnemonic::Sysenter | Mnemonic::Tpause | Mnemonic::Umonitor |
+        Mnemonic::Umwait | Mnemonic::Verr | Mnemonic::Verw | Mnemonic::Vldmxcsr |
+        Mnemonic::Vmcall | Mnemonic::Vmclear | Mnemonic::Vmfunc | Mnemonic::Vmlaunch |
+        Mnemonic::Vmload | Mnemonic::Vmmcall | Mnemonic::Vmptrld | Mnemonic::Vmptrst |
         Mnemonic::Vmread | Mnemonic::Vmresume | Mnemonic::Vmrun | Mnemonic::Vmsave |
         Mnemonic::Vmwrite | Mnemonic::Vmxoff | Mnemonic::Vmxon | Mnemonic::Vstmxcsr |
         Mnemonic::Wbinvd | Mnemonic::Wbnoinvd | Mnemonic::Wrfsbase | Mnemonic::Wrgsbase |
@@ -532,12 +544,13 @@ pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
         Mnemonic::Wrshr | Mnemonic::Smint | Mnemonic::Dmint | Mnemonic::Rdm | Mnemonic::Svdc |
         Mnemonic::Rsdc | Mnemonic::Svldt | Mnemonic::Rsldt | Mnemonic::Svts | Mnemonic::Rsts |
         Mnemonic::Bb0_reset | Mnemonic::Bb1_reset | Mnemonic::Cpu_write | Mnemonic::Cpu_read |
-        Mnemonic::Altinst | Mnemonic::Undoc | Mnemonic::Seamops | Mnemonic::Testui |
-        Mnemonic::Clui | Mnemonic::Stui | Mnemonic::Senduipi | Mnemonic::Hreset |
-        Mnemonic::Lkgs | Mnemonic::Storeall | Mnemonic::Rdudbg | Mnemonic::Wrudbg |
-        Mnemonic::Clevict0 | Mnemonic::Clevict1 | Mnemonic::Delay | Mnemonic::Spflt |
-        Mnemonic::Prefetchit0 | Mnemonic::Prefetchit1 | Mnemonic::Rdmsrlist |
-        Mnemonic::Rmpquery | Mnemonic::Wrmsrlist | Mnemonic::Wrmsrns | Mnemonic::Pbndkb => OpClass::System,
+        Mnemonic::Altinst | Mnemonic::Undoc | Mnemonic::Tdcall | Mnemonic::Seamops |
+        Mnemonic::Seamcall | Mnemonic::Testui | Mnemonic::Clui | Mnemonic::Stui |
+        Mnemonic::Senduipi | Mnemonic::Hreset | Mnemonic::Lkgs | Mnemonic::Storeall |
+        Mnemonic::Rdudbg | Mnemonic::Wrudbg | Mnemonic::Clevict0 | Mnemonic::Clevict1 |
+        Mnemonic::Delay | Mnemonic::Spflt | Mnemonic::Prefetchit0 | Mnemonic::Prefetchit1 |
+        Mnemonic::Rdmsrlist | Mnemonic::Rmpquery | Mnemonic::Wrmsrlist | Mnemonic::Wrmsrns |
+        Mnemonic::Pbndkb => OpClass::System,
 
         // --- 14 nop (11 mnemonics) ---
         Mnemonic::Endbr32 | Mnemonic::Endbr64 | Mnemonic::Fnop | Mnemonic::Nop |
@@ -554,6 +567,6 @@ pub(super) fn class_of(mnemonic: Mnemonic) -> OpClass {
         Mnemonic::Tilezero | Mnemonic::Tileloaddt1 | Mnemonic::Tilestored |
         Mnemonic::Tileloadd | Mnemonic::Zero_bytes => OpClass::Other,
 
-        _ => OpClass::Other,
-    }
+        _ => return None,
+    })
 }

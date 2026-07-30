@@ -23,13 +23,26 @@
 //!
 //! # What is *not* a call site
 //!
-//! A tail call. §4.5.3 says "call sites", `Flow::Jump` is not one, and the
+//! **A tail call.** §4.5.3 says "call sites", `Flow::Jump` is not one, and the
 //! §4.4.2 rule that recognizes a tail call ("the target is a known function")
 //! is a discovery rule with a `NORMALIZATION_VERSION` on it. Counting jumps
 //! here would put a second, differently-shaped copy of that rule in the call
 //! graph. The cost is real and bounded: a PLT-tail-call thunk body
 //! (`jmp [rip + disp]`) contributes no edge, and neither does a
 //! `sibling-call`-optimized `jmp func`.
+//!
+//! **A syscall.** `syscall`, `sysenter`, `vmcall`, `vmmcall`, `tdcall` and
+//! `seamcall` are `FlowControl::Call` to `iced-x86`, which is a statement
+//! about the return address rather than about the callee: the callee is the
+//! kernel, and the kernel is not a node in this graph. Folding them into
+//! `(from, Unknown)` charged every function containing one a `callees_out`
+//! (§3.9 step 3) for a callee that does not exist — 0.14% of instructions in
+//! user code and far more in a static binary. They are filtered out in
+//! [`super::blocks::Walk`], where the mnemonic is in hand; §14.2 already
+//! counts them, in `opclass_mix[System]`.
+//!
+//! A *far* call (`call ptr16:32`) does stay, as `Unknown`: it is a real call
+//! to a place this analysis cannot name, which is what `Unknown` means.
 //!
 //! # Aggregation and the cap
 //!
@@ -100,9 +113,10 @@ impl Aggregator {
         }
     }
 
-    /// Record every call site in one function's instruction stream.
-    pub(super) fn record(&mut self, from: u32, insns: &[Insn]) {
-        for insn in insns {
+    /// Record one function's call sites — [`super::blocks::Walk::calls`],
+    /// which has already dropped the ones this stage does not count.
+    pub(super) fn record(&mut self, from: u32, calls: &[Insn]) {
+        for insn in calls {
             let target = match insn.flow {
                 Flow::Call => self.direct(insn.target),
                 Flow::IndirectCall => self.indirect(insn.indirect_slot),

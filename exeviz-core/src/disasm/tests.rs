@@ -195,6 +195,31 @@ fn int_n_falls_through_but_int3_does_not() {
     }
 }
 
+/// `hlt` names no successor, although `iced-x86` reports it as
+/// `FlowControl::Next` (verified against the pinned 1.21: `hlt → Next`,
+/// `ud0`/`ud1`/`ud2 → Exception`, `int1`/`int3 → Interrupt`).
+///
+/// This is the correction `Decoder::summarize` makes, and it is pinned in both
+/// directions: `hlt` is a `Trap`, and the instruction that follows it is
+/// reachable only through the decoder, never through a fall-through edge. A
+/// regression here would give every `_start` a CFG edge that does not exist
+/// and let descent claim the alignment padding after the `hlt`.
+#[test]
+fn hlt_names_no_successor() {
+    for bitness in [Bitness::Bits32, Bitness::Bits64] {
+        // hlt ; nop ; ret
+        let mut decoder = Decoder::new(bitness, &[0xf4, 0x90, 0xc3], 0x1000);
+        let hlt = decoder.decode(0x1000).expect("hlt");
+        assert_eq!(hlt.len, 1);
+        assert_eq!(hlt.flow, Flow::Trap, "{bitness:?}: hlt halts");
+        assert!(!hlt.flow.falls_through());
+        assert!(hlt.flow.ends_block());
+        // The bytes after it still decode — the claim is about control flow,
+        // not about the decoder giving up.
+        assert_eq!(decoder.decode(0x1001).expect("nop").flow, Flow::Sequential);
+    }
+}
+
 /// The 64-bit `syscall` instruction was never affected — `iced-x86` reports it
 /// as a call, which falls through — but it is the other half of the same
 /// question, so it is pinned here too.

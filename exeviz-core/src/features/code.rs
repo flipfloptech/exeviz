@@ -150,6 +150,24 @@ impl Function {
     /// would be two rules, and the whole point of verifying a derived field
     /// is that the check is not a copy of the computation.
     ///
+    /// # This is the single-exit McCabe number
+    ///
+    /// It **under-reports a multi-exit function by `returns − 1`**, and every
+    /// consumer of `cyclomatic` should know that. McCabe's construction adds
+    /// a virtual exit node with an edge from each returning block, giving
+    /// `E − N + R + 1`; §4.5.1's form is that with `R = 1`. A function with
+    /// one decision and two exits — a conditional that `ret`s on one side and
+    /// tail-calls on the other, which is ordinary compiler output — reports
+    /// 1 where "decisions + 1" is 2.
+    ///
+    /// This is deliberate rather than a defect to route around: the formula
+    /// is normative (§4.5.1), it is what `verify()` enforces, and a producer
+    /// that quietly used `E − N + R + 1` would turn that check into a
+    /// tautology. A consumer that wants a decision count should read
+    /// `Function::branch_count`, which is exact. Changing the formula is an
+    /// `ANALYSIS_VERSION` event and has to move `verify()` in the same
+    /// commit (§4.5.1 records the same thing).
+    ///
     /// The subtraction is done in `i64`: `cfg_edges` and `basic_blocks` are
     /// independent `u32`s in a sidecar that may have arrived from anywhere,
     /// so `0 − 4_294_967_295 + 2` has to be a number rather than a panic

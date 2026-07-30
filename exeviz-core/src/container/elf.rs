@@ -30,8 +30,9 @@ use super::{
     cap_count, clamp_file_range, clamp_vsize, detect_overlaps, fold_library, name_at,
     ContainerArch, ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint,
     LibraryInterner, NameBudget, ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc,
-    ParsedSection, ParsedSegment, SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP,
-    PERM_R, PERM_W, PERM_X, RELOC_CAP, SECTION_COUNT_CAP, SEGMENT_COUNT_CAP,
+    ParsedSection, ParsedSegment, ParsedSymbol, SectionRole, SegmentRole, SymbolSource, Warnings,
+    EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W, PERM_X, RELOC_CAP, SECTION_COUNT_CAP,
+    SEGMENT_COUNT_CAP, SYMBOL_CAP,
 };
 
 /// Parse an ELF image, dispatching on class. Endianness is handled at runtime
@@ -150,7 +151,7 @@ where
     } else {
         None
     };
-    let (imports, exports) = parse_dynamic_symbols::<Elf>(
+    let (mut imports, exports, by_dynsym) = parse_dynamic_symbols::<Elf>(
         &dynamic,
         endian,
         &versions,
@@ -159,12 +160,25 @@ where
         &mut libraries,
         &mut warnings,
     );
+    let function_symbols = parse_function_symbols::<Elf>(
+        &[
+            (&symbols, SymbolSource::SymTab),
+            (&dynamic, SymbolSource::DynSym),
+        ],
+        endian,
+        &mut names,
+        &mut warnings,
+    );
+    let dynsym_index = find_section::<Elf>(&sections, endian, elf::SHT_DYNSYM).map(|(i, _)| i);
     let relocs = parse_relocations::<Elf>(
         &sections,
         header,
         endian,
         data,
         kept_sections,
+        dynsym_index,
+        &by_dynsym,
+        &mut imports,
         &mut warnings,
     );
 
@@ -178,12 +192,88 @@ where
         segments,
         imports,
         exports,
+        symbols: function_symbols,
         relocs,
+        // Both are PE data directories; ELF has no equivalent header, and its
+        // analogues (`.eh_frame`, `.init_array`) are ordinary sections that
+        // discovery finds by name.
+        exception_table: None,
+        tls_directory: None,
         needed_libraries: needed,
         header_ranges,
         has_symbols,
         warnings: warnings.into_vec(),
     })
+}
+
+/// Defined, function-typed symbols from both tables, in table order
+/// (§4.4.2 seeds 3–4).
+///
+/// Filtering is by the two facts the file states — the type field is
+/// `STT_FUNC` or `STT_GNU_IFUNC`, and the symbol is defined — and stops there;
+/// see [`ParsedSymbol`] for the line between this and discovery's rules.
+///
+/// Bounded twice, like every other table here: [`SYMBOL_CAP`] entries
+/// **examined** across both tables (an entry whose name does not read still
+/// cost the lookup that skipped it), and every retained name charged to the
+/// shared [`NameBudget`]. A `.symtab` is the largest table in a debug build,
+/// so the name budget is the binding one in practice.
+fn parse_function_symbols<Elf>(
+    tables: &[(&Symbols<'_, Elf>, SymbolSource)],
+    endian: Elf::Endian,
+    names: &mut NameBudget,
+    warnings: &mut Warnings,
+) -> Vec<ParsedSymbol>
+where
+    Elf: FileHeader<Endian = Endianness>,
+{
+    let mut out = Vec::new();
+    let mut examined = 0usize;
+    let mut capped = false;
+    for (table, source) in tables {
+        for sym in table.symbols {
+            if examined >= SYMBOL_CAP {
+                capped = true;
+                break;
+            }
+            examined += 1;
+            let stt = sym.st_type();
+            if stt != elf::STT_FUNC && stt != elf::STT_GNU_IFUNC {
+                continue;
+            }
+            // `SHN_UNDEF` is an import, not a definition; the import walk has
+            // it already. Everything else — including `SHN_ABS`, whose value
+            // is not an address in any section — is handed over as stated, and
+            // discovery discards what does not land in executable bytes.
+            if sym.is_undefined(endian) {
+                continue;
+            }
+            // A name that the budget refuses becomes empty rather than
+            // dropping the symbol: the *address* is the seed, and an unnamed
+            // function is a function (§4.4.2 seeds on stripped images too).
+            let name = match name_at(table.strings, u64::from(sym.st_name(endian))) {
+                Some(raw) => names.take(raw).unwrap_or_default(),
+                None => String::new(),
+            };
+            out.push(ParsedSymbol {
+                name,
+                va: sym.st_value(endian).into(),
+                size: sym.st_size(endian).into(),
+                source: *source,
+                ifunc: stt == elf::STT_GNU_IFUNC,
+            });
+        }
+        if capped {
+            break;
+        }
+    }
+    if capped {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!("symbols truncated at {SYMBOL_CAP} examined entries"),
+        );
+    }
+    out
 }
 
 /// `e_machine` → schema arch.
@@ -613,6 +703,12 @@ where
 ///
 /// Both caps count symbols **examined**, so a table of unreadable names cannot
 /// walk past them.
+///
+/// The third return value maps a `.dynsym` index to the position of the import
+/// it produced. It exists for one consumer: [`parse_relocations`], which turns
+/// a `JUMP_SLOT`-shaped relocation into `ParsedImport::slot_va` — the address
+/// §4.4.2's PLT thunk resolution jumps through. Nothing else may depend on
+/// pre-`finalize()` positions.
 #[allow(clippy::too_many_arguments)]
 fn parse_dynamic_symbols<Elf>(
     dynamic: &Symbols<'_, Elf>,
@@ -622,10 +718,11 @@ fn parse_dynamic_symbols<Elf>(
     names: &mut NameBudget,
     libraries: &mut LibraryInterner,
     warnings: &mut Warnings,
-) -> (Vec<ParsedImport>, Vec<ParsedExport>)
+) -> (Vec<ParsedImport>, Vec<ParsedExport>, BTreeMap<u32, u32>)
 where
     Elf: FileHeader<Endian = Endianness>,
 {
+    let mut by_dynsym: BTreeMap<u32, u32> = BTreeMap::new();
     let little_endian = matches!(endian, Endianness::Little);
     let mut imports = Vec::new();
     let mut exports = Vec::new();
@@ -684,10 +781,15 @@ where
                 names_exhausted = true;
                 break;
             };
+            if let Ok(position) = u32::try_from(imports.len()) {
+                if let Ok(index) = u32::try_from(i) {
+                    by_dynsym.insert(index, position);
+                }
+            }
             imports.push(ParsedImport {
                 library,
                 symbol,
-                iat_va: None,
+                slot_va: None,
             });
         } else if sym.st_bind() != elf::STB_LOCAL {
             examined_exports += 1;
@@ -734,7 +836,7 @@ where
             ),
         );
     }
-    (imports, exports)
+    (imports, exports, by_dynsym)
 }
 
 /// The `DT_NEEDED` list, in table order.
@@ -1136,12 +1238,33 @@ fn read_u32(bytes: &[u8], at: usize, little: bool) -> u32 {
 /// views describe the same set of sections — §4.6 attributes relocation bytes
 /// to sections, and a relocation from a section that is not in
 /// `ContainerParse.sections` would have nowhere to land.
+///
+/// The walk has a second job, done here because it is the only pass that reads
+/// relocation symbol indices: binding `ParsedImport::slot_va`. A relocation
+/// against an undefined dynamic symbol names the word the loader patches with
+/// that symbol's address — a `.got.plt` entry for `JUMP_SLOT`, a `.got` entry
+/// for `GLOB_DAT` — and that word is what §4.4.2's PLT stubs jump through, so
+/// resolving a thunk to an import is a lookup on it. Which relocation *types*
+/// do this is per-architecture (`R_386_JMP_SLOT` and `R_X86_64_JUMP_SLOT` are
+/// both 7, `R_AARCH64_JUMP_SLOT` is 1026), so the type is not consulted at
+/// all: any relocation whose symbol is an import binds that import's slot, and
+/// the first binding wins. A relocation type that patches something other than
+/// a pointer would bind a slot no stub jumps through, which costs nothing —
+/// the thunk scan matches an address it finds in the code, not the other way
+/// round.
+///
+/// Only relocation sections whose `sh_link` is the `.dynsym` participate:
+/// indices in a `.symtab`-linked table mean something else entirely.
+#[allow(clippy::too_many_arguments)]
 fn parse_relocations<Elf>(
     sections: &SectionTable<'_, Elf>,
     header: &Elf,
     endian: Elf::Endian,
     data: &[u8],
     keep: usize,
+    dynsym_section: Option<usize>,
+    by_dynsym: &BTreeMap<u32, u32>,
+    imports: &mut [ParsedImport],
     warnings: &mut Warnings,
 ) -> Vec<ParsedReloc>
 where
@@ -1150,20 +1273,39 @@ where
     let is_mips64el = header.is_mips64el(endian);
     let mut walk = RelocWalk::default();
     let mut failures = 0u64;
+    let mut bind = |section_link: u32, symbol: u32, va: u64| {
+        if by_dynsym.is_empty()
+            || dynsym_section.is_none_or(|index| u64::from(section_link) != index as u64)
+        {
+            return;
+        }
+        let Some(position) = by_dynsym.get(&symbol) else {
+            return;
+        };
+        if let Some(import) = imports.get_mut(*position as usize) {
+            if import.slot_va.is_none() {
+                import.slot_va = Some(va);
+            }
+        }
+    };
 
     for sec in sections.iter().take(keep) {
         if walk.capped {
             break;
         }
+        let link = sec.sh_link(endian);
         match sec.sh_type(endian) {
             elf::SHT_RELA => match sec.rela(endian, data) {
                 Ok(Some((entries, _link))) => {
                     let take = walk.take_entries(entries.len());
-                    walk.out
-                        .extend(entries.iter().take(take).map(|rela| ParsedReloc {
-                            va: rela.r_offset(endian).into(),
+                    for rela in entries.iter().take(take) {
+                        let va = rela.r_offset(endian).into();
+                        bind(link, rela.r_sym(endian, is_mips64el), va);
+                        walk.out.push(ParsedReloc {
+                            va,
                             raw_type: rela.r_type(endian, is_mips64el),
-                        }));
+                        });
+                    }
                 }
                 Ok(None) => {}
                 Err(_) => failures += 1,
@@ -1171,11 +1313,14 @@ where
             elf::SHT_REL => match sec.rel(endian, data) {
                 Ok(Some((entries, _link))) => {
                     let take = walk.take_entries(entries.len());
-                    walk.out
-                        .extend(entries.iter().take(take).map(|rel| ParsedReloc {
-                            va: rel.r_offset(endian).into(),
+                    for rel in entries.iter().take(take) {
+                        let va = rel.r_offset(endian).into();
+                        bind(link, rel.r_sym(endian), va);
+                        walk.out.push(ParsedReloc {
+                            va,
                             raw_type: rel.r_type(endian),
-                        }));
+                        });
+                    }
                 }
                 Ok(None) => {}
                 Err(_) => failures += 1,

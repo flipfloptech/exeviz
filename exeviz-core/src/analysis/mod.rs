@@ -14,8 +14,8 @@
 //! |---|---|---|
 //! | container parse | §4.1 | [`crate::container`] |
 //! | fused byte pass | §4.2–4.3 | [`crate::bytepass`] |
-//! | function discovery | §4.4 | later; `code` is empty-but-present (§3.1) |
-//! | CFG metrics | §4.5 | later |
+//! | function discovery | §4.4 | [`crate::discovery`] |
+//! | CFG metrics | §4.5 | later; the §3.5 fields it owns carry the placeholders `code_features` documents |
 //! | classification | §4.6 | later; see `provisional_class_map` below |
 //! | strings | §4.7 | later; `container.strings` is empty |
 //! | packer heuristic | §4.9 | later |
@@ -38,7 +38,10 @@
 //!   gap-free invariant is checked *now*, so this pass emits the one map it
 //!   can honestly produce.
 //! * `placeholder_identity` — §5's producer is PR 8's, and `Features::verify`
-//!   requires 64 hex characters regardless.
+//!   requires 64 hex characters regardless. Its `discovery` provenance block
+//!   is not a placeholder: §4.4 produces it.
+//! * `code_features` — §3.5 is filled by three stages, and this is the table
+//!   of which fields each one owns.
 
 use std::path::Path;
 
@@ -47,13 +50,17 @@ use crate::container::{
     self, ContainerArch, ContainerError, ContainerFormat, ContainerParse, ParseWarningCode,
     SectionRole, SegmentRole,
 };
-use crate::features::limits::{BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, MAX_RELOC_BUCKETS};
+use crate::discovery;
+use crate::features::limits::{
+    BYTE_CLASS_COUNT, FINGERPRINT_HEX_LEN, INSTR_LEN_HIST_LEN, MAX_RELOC_BUCKETS,
+    NORM_HASH_HEX_LEN, OPCLASS_COUNT, TEXTURE_SPAN_BYTES,
+};
 use crate::features::{
     Arch, BinaryFormat, ByteClass, ByteFeatures, ClassMap, ClassMapBuilder, CodeFeatures,
-    Container, DiscoveryProvenance, EntropyCurve, Export, Features, FingerprintKind, Identity,
-    Import, InputInfo, RelocDensity, Section, SectionKind, Segment, SegmentKind, StringSample,
-    Warning, WarningCode, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION,
-    TOOL_VERSION,
+    CodeTexture, Container, DiscoveryProvenance, EntropyCurve, Export, Features, FingerprintKind,
+    Function, Identity, Import, InputInfo, RelocDensity, Section, SectionKind, Segment,
+    SegmentKind, StringSample, Warning, WarningCode, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION,
+    NORMALIZATION_VERSION, TOOL_VERSION,
 };
 
 /// Analyze one input and return its finalized [`Features`] (§4).
@@ -75,11 +82,50 @@ use crate::features::{
 /// violation — a bug in this crate, never a property of the input (§9.6). The
 /// CLI turns that panic into exit code 4.
 pub fn analyze(data: &[u8], input_name: &str) -> Result<Features, ContainerError> {
+    analyze_with(data, input_name, Options::default())
+}
+
+/// [`analyze`] with the analysis options of §8.2.
+///
+/// One option exists today — `--no-prologue-scan` — and it governs discovery
+/// phase 2 alone (§4.4.3). The signature is separate from [`analyze`] rather
+/// than replacing it because *most* callers must not have a choice: the
+/// fingerprint, `exeviz diff` and the golden harness are all defined over
+/// flag-independent analysis (§5.6, §8.2), and a default-argument-shaped API
+/// would make the flag-free path the one that has to remember.
+///
+/// # Errors
+/// As [`analyze`].
+///
+/// # Panics
+/// As [`analyze`].
+pub fn analyze_with(
+    data: &[u8],
+    input_name: &str,
+    options: Options,
+) -> Result<Features, ContainerError> {
     // Stage 1 — container parse (§4.1). The only fatal stage there is.
     let parse = container::parse(data)?;
     // Stage 2 — the fused byte pass (§4.2). One traversal, all of Tier 1.
     let bytes = bytepass::run(data);
-    Ok(assemble(data, input_name, &parse, bytes))
+    // Stage 3 — two-phase function discovery (§4.4). Tier 2 only: the module
+    // returns an empty result for an unsupported ISA or an image with no
+    // executable bytes, which is exactly §3.1's empty-but-present `code`.
+    let discovered = discovery::run(&parse, data, options.discovery);
+    Ok(assemble(data, input_name, &parse, bytes, discovered))
+}
+
+/// What the CLI's analysis flags select (§8.2).
+///
+/// Deliberately not a bag of booleans that reaches every stage: the only flag
+/// v1 has that can change analysis output at all is `--no-prologue-scan`, and
+/// it reaches exactly one `if` (§4.4.3). `--raw-salvage` (§4.10) selects a
+/// different pipeline rather than an option here, and every render flag stops
+/// at the render stage (§7.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Options {
+    /// Discovery options (§4.4).
+    pub discovery: discovery::Options,
 }
 
 /// Build the schema value from the stage outputs and close it with §3.9's
@@ -89,6 +135,7 @@ fn assemble(
     input_name: &str,
     parse: &ContainerParse,
     bytes: bytepass::BytePass,
+    discovered: discovery::Discovered,
 ) -> Features {
     let file_size = data.len() as u64;
     let entropy = bytes.entropy;
@@ -117,7 +164,7 @@ fn assemble(
             little_endian: parse.little_endian,
             entry_va: parse.entry_va,
         },
-        identity: placeholder_identity(),
+        identity: placeholder_identity(discovered.provenance.clone()),
         container,
         bytes: ByteFeatures {
             entropy,
@@ -125,9 +172,8 @@ fn assemble(
             trigram: bytes.trigram,
             class_map: provisional_class_map(file_size),
         },
-        // §3.1: empty-but-present until PRs 5–6 fill it in.
-        code: CodeFeatures::empty(),
-        warnings: warnings(parse),
+        code: code_features(&discovered),
+        warnings: warnings(parse, &discovered),
         finalized: false,
     };
     features.finalize();
@@ -313,6 +359,71 @@ fn exports(parse: &ContainerParse) -> Vec<Export> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Code tier (§3.5) — the discovery → schema mapping
+// ---------------------------------------------------------------------------
+
+/// Map §4.4's discovery output into §3.5's `CodeFeatures`.
+///
+/// **Which fields this stage owns, and which it leaves alone**, since the code
+/// tier is filled by three PRs and a reader has to be able to tell them apart:
+///
+/// | field | owner | value here |
+/// |---|---|---|
+/// | `entry_va`, `ranges`, `claimed_len`, `name`, `discovery`, `fingerprint_member`, `instr_count` | §4.4 discovery | measured |
+/// | `basic_blocks`, `cfg_edges`, `cyclomatic`, `loop_depth_max`, `branch_count`, `opclass_mix_b64`, `len_hist`, `call_edges`, `opclass_totals` | §4.5 CFG metrics | placeholder |
+/// | `norm_hash` | §5.3 normalization | placeholder |
+/// | `callees_out`, `callers_in`, `Import::call_count` | `finalize()` (§3.9 step 3) | recomputed there |
+///
+/// Two placeholders are not zero, and both are forced rather than chosen.
+/// `Features::verify` requires `norm_hash` to be 32 lower-case hex characters,
+/// so it is 32 zeros — a value no BLAKE3 prefix takes. And it requires
+/// `cyclomatic == max(1, cfg_edges − basic_blocks + 2)`, which for
+/// `0 − 0 + 2` is **2**: recording "cyclomatic complexity 2" for a function
+/// nobody has measured would be a number in the sidecar that is simply false,
+/// so the placeholder is `basic_blocks = 1, cfg_edges = 0, cyclomatic = 1` —
+/// the values every function has at least, and the ones the formula agrees
+/// with. PR 6 overwrites all three.
+fn code_features(discovered: &discovery::Discovered) -> CodeFeatures {
+    CodeFeatures {
+        functions: discovered
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(position, function)| Function {
+                index: provisional_index(position),
+                entry_va: function.entry_va,
+                ranges: function.ranges.clone(),
+                claimed_len: function.claimed_len,
+                name: function.name.clone(),
+                discovery: function.discovery,
+                fingerprint_member: function.fingerprint_member,
+                norm_hash: "0".repeat(NORM_HASH_HEX_LEN),
+                instr_count: function.instr_count,
+                basic_blocks: 1,
+                cfg_edges: 0,
+                cyclomatic: 1,
+                loop_depth_max: 0,
+                branch_count: 0,
+                opclass_mix_b64: Function::encode_opclass_mix(&[0; OPCLASS_COUNT]),
+                len_hist: [0; INSTR_LEN_HIST_LEN],
+                callees_out: 0,
+                callers_in: 0,
+            })
+            .collect(),
+        // §4.5.3's aggregation is PR 6's; discovery follows call *targets* to
+        // find functions but records no edges, and an empty list is the honest
+        // "no call graph yet" rather than a partial one.
+        call_edges: Vec::new(),
+        thunks: discovered.thunks.clone(),
+        texture: CodeTexture {
+            span_bytes: TEXTURE_SPAN_BYTES,
+            runs: discovered.texture.clone(),
+        },
+        opclass_totals: [0; OPCLASS_COUNT],
+    }
+}
+
 /// Warnings (§3.7), plus the one this stage can state on its own.
 ///
 /// `UnsupportedIsaTier2` is emitted here, for a non-x86 image, because it is a
@@ -321,8 +432,10 @@ fn exports(parse: &ContainerParse) -> Vec<Export> {
 /// reader to infer it from an empty `code` tier. x86 images get **no** such
 /// warning even though their `code` tier is equally empty today: that is a
 /// missing producer, not a property of the input, and claiming otherwise would
-/// make the sidecar lie about the binary. PR 5 must not emit a second one.
-fn warnings(parse: &ContainerParse) -> Vec<Warning> {
+/// make the sidecar lie about the binary. Discovery does not emit a second one:
+/// it reports its own budget, decode-error and range-cap events and nothing
+/// about the ISA, which the container already established.
+fn warnings(parse: &ContainerParse, discovered: &discovery::Discovered) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = parse
         .warnings
         .iter()
@@ -334,6 +447,7 @@ fn warnings(parse: &ContainerParse) -> Vec<Warning> {
             format!("{name}: Tier 2 analysis is x86 and x86-64 only (§1.2); Tier 1 is complete"),
         ));
     }
+    warnings.extend(discovered.warnings.iter().cloned());
     warnings
 }
 
@@ -460,16 +574,20 @@ fn provisional_class_map(file_size: u64) -> ClassMap {
 ///
 /// `Features::verify` requires 64 canonical lower-case hex characters, so the
 /// field cannot simply be empty. Zero is the value that cannot be mistaken for
-/// a fingerprint: no BLAKE3 output is all zeros, `ByteOnly` is what §5.6's
-/// triggers give an input with no decoded functions, and the `discovery`
-/// provenance records — truthfully — that no seed fired.
-fn placeholder_identity() -> Identity {
+/// a fingerprint: no BLAKE3 output is all zeros, and `ByteOnly` is what §5.6's
+/// triggers give an input whose identity has not been computed.
+///
+/// The `discovery` block is **not** a placeholder: §3.2's provenance is
+/// discovery's own output — how the function set was obtained — and it is
+/// filled here from §4.4's result. PR 8 replaces the three fields around it
+/// (`kind`, `fingerprint`, `sketch`) and leaves this one alone.
+fn placeholder_identity(discovery: DiscoveryProvenance) -> Identity {
     Identity {
         kind: FingerprintKind::ByteOnly,
         fingerprint: "0".repeat(FINGERPRINT_HEX_LEN),
         normalization_version: NORMALIZATION_VERSION,
         sketch: [0; 8],
-        discovery: DiscoveryProvenance::none(),
+        discovery,
     }
 }
 
@@ -493,7 +611,10 @@ mod tests {
             segments: Vec::new(),
             imports: Vec::new(),
             exports: Vec::new(),
+            symbols: Vec::new(),
             relocs: Vec::new(),
+            exception_table: None,
+            tls_directory: None,
             needed_libraries: Vec::new(),
             header_ranges: Vec::new(),
             has_symbols: false,

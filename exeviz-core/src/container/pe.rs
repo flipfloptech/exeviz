@@ -26,8 +26,8 @@ use super::{
     cap_count, clamp_file_range, clamp_vsize, detect_overlaps, name_at, ContainerArch,
     ContainerError, ContainerFormat, ContainerParse, FileRange, FormatHint, LibraryInterner,
     NameBudget, ParseWarningCode, ParsedExport, ParsedImport, ParsedReloc, ParsedSection,
-    ParsedSegment, SectionRole, SegmentRole, Warnings, EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W,
-    PERM_X, RELOC_CAP, SECTION_COUNT_CAP,
+    ParsedSegment, ParsedSymbol, SectionRole, SegmentRole, SymbolSource, VaRange, Warnings,
+    EXPORT_CAP, IMPORT_CAP, PERM_R, PERM_W, PERM_X, RELOC_CAP, SECTION_COUNT_CAP, SYMBOL_CAP,
 };
 
 /// Parse a PE image, dispatching on the optional header magic.
@@ -149,8 +149,11 @@ fn parse_pe<Pe: ImageNtHeaders>(
     );
     let relocs = parse_relocations(data, &dirs, &sections, image_base, &mut warnings);
 
-    // A PE image carries no symbol table of its own (debug symbols live in an
-    // external PDB), so the export table is the only symbolic seed there is.
+    // MSVC keeps its symbols in an external PDB, but a COFF symbol table is
+    // still legal in an image and mingw emits one, so it is read rather than
+    // counted (§4.4.2 seed 3).
+    let symbols =
+        parse_coff_symbols::<Pe>(nt, data, &sections, image_base, &mut names, &mut warnings);
     let coff_symbols = nt.file_header().number_of_symbols.get(LE) > 0;
     let has_symbols = coff_symbols || !exports.is_empty();
     if !has_symbols {
@@ -172,7 +175,10 @@ fn parse_pe<Pe: ImageNtHeaders>(
         segments,
         imports,
         exports,
+        symbols,
         relocs,
+        exception_table: directory_range(&dirs, pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION, image_base),
+        tls_directory: directory_range(&dirs, pe::IMAGE_DIRECTORY_ENTRY_TLS, image_base),
         // A PE names its dependencies in the import table itself; there is no
         // separate `DT_NEEDED` list to report.
         needed_libraries: Vec::new(),
@@ -360,6 +366,129 @@ fn parse_sections(
         );
     }
     (parsed, segments)
+}
+
+/// One data directory as an absolute VA range, or `None` when the image
+/// declares none (§4.4.2 seeds 5 and 8).
+///
+/// A directory with a zero address or a zero size declares nothing; both
+/// spellings are common in real images and neither points at a table.
+fn directory_range(dirs: &DataDirectories<'_>, index: usize, image_base: u64) -> Option<VaRange> {
+    let dir = dirs.get(index)?;
+    let rva = dir.virtual_address.get(LE);
+    let len = u64::from(dir.size.get(LE));
+    if rva == 0 || len == 0 {
+        return None;
+    }
+    Some(VaRange {
+        va: image_base.saturating_add(u64::from(rva)),
+        len,
+    })
+}
+
+/// Defined, function-typed COFF symbols, in table order (§4.4.2 seed 3).
+///
+/// A PE image usually has none — MSVC puts its symbols in a PDB — but the
+/// table is legal in an image and mingw emits one, and it is the only symbolic
+/// seed a PE without exports can offer.
+///
+/// Hand-decoded from the 18-byte records for the reason every other table in
+/// this module is: `object`'s COFF symbol reader resolves each long name
+/// through `StringTable::get`, an unbounded scan per entry (§4.1). Auxiliary
+/// records are skipped by the count the record itself declares, which is also
+/// what keeps the walk linear: a record that declares a huge auxiliary count
+/// simply ends the walk early rather than being re-read.
+fn parse_coff_symbols<Pe: ImageNtHeaders>(
+    nt: &Pe,
+    data: &[u8],
+    sections: &SectionTable<'_>,
+    image_base: u64,
+    names: &mut NameBudget,
+    warnings: &mut Warnings,
+) -> Vec<ParsedSymbol> {
+    /// `IMAGE_SYM_DTYPE_FUNCTION`, in the derived-type nibble of `Type`.
+    const DTYPE_FUNCTION: u16 = 2;
+    /// `IMAGE_SYM_CLASS_EXTERNAL` and `IMAGE_SYM_CLASS_STATIC`: the two
+    /// storage classes that carry a defined address. `IMAGE_SYM_CLASS_FUNCTION`
+    /// (101) is the `.bf`/`.ef` bracketing pair, which names no function.
+    const CLASS_EXTERNAL: u8 = 2;
+    const CLASS_STATIC: u8 = 3;
+    const RECORD_LEN: usize = 18;
+
+    let header = nt.file_header();
+    let declared = header.number_of_symbols.get(LE) as usize;
+    let offset = header.pointer_to_symbol_table.get(LE) as usize;
+    if declared == 0 || offset == 0 {
+        return Vec::new();
+    }
+    let strings = coff_strings::<Pe>(nt, data);
+    let Some(table) = data.get(offset..) else {
+        warnings.push(
+            ParseWarningCode::MalformedSectionTable,
+            "COFF symbol table starts past end of file",
+        );
+        return Vec::new();
+    };
+    let available = table.len() / RECORD_LEN;
+    let examined = declared.min(available).min(SYMBOL_CAP);
+    if declared > examined {
+        warnings.push(
+            ParseWarningCode::BudgetExhausted,
+            format!("COFF symbols truncated at {examined} of {declared} declared entries"),
+        );
+    }
+
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < examined {
+        let record = &table[index * RECORD_LEN..index * RECORD_LEN + RECORD_LEN];
+        let aux = usize::from(record[17]);
+        // The record's own auxiliary count is the stride; `+ 1` keeps it
+        // advancing even when the count is zero, which is what bounds the walk.
+        index += 1 + aux;
+
+        let symbol_type = u16::from_le_bytes([record[14], record[15]]);
+        let storage_class = record[16];
+        if (symbol_type >> 4) & 0xf != DTYPE_FUNCTION
+            || (storage_class != CLASS_EXTERNAL && storage_class != CLASS_STATIC)
+        {
+            continue;
+        }
+        // 1-based, with 0 = undefined and the negatives = absolute/debug:
+        // none of those has an address in this image.
+        let section_number = i16::from_le_bytes([record[12], record[13]]);
+        let Ok(section_index) = usize::try_from(i32::from(section_number) - 1) else {
+            continue;
+        };
+        let Some(section) = sections.iter().nth(section_index) else {
+            continue;
+        };
+        let value = u32::from_le_bytes([record[8], record[9], record[10], record[11]]);
+        let va = image_base
+            .saturating_add(u64::from(section.virtual_address.get(LE)))
+            .saturating_add(u64::from(value));
+
+        // A short name is the eight bytes themselves, NUL-padded; a long one
+        // is a zero word followed by an offset into the COFF string table.
+        let raw = if record[..4] == [0, 0, 0, 0] {
+            let string_offset = u32::from_le_bytes([record[4], record[5], record[6], record[7]]);
+            name_at(strings, u64::from(string_offset)).unwrap_or(&[])
+        } else {
+            let end = record[..8].iter().position(|b| *b == 0).unwrap_or(8);
+            &record[..end]
+        };
+        out.push(ParsedSymbol {
+            name: names.take(raw).unwrap_or_default(),
+            va,
+            // COFF records no size; the auxiliary function-definition record
+            // carries one, and reading it would be a second walk for a field
+            // discovery does not use (see `ParsedSymbol::size`).
+            size: 0,
+            source: SymbolSource::SymTab,
+            ifunc: false,
+        });
+    }
+    out
 }
 
 /// The eight-byte name field, stopping at the first NUL.
@@ -884,7 +1013,7 @@ fn collect_thunks<'data, Pe: ImageNtHeaders>(
         out.push(ParsedImport {
             library: Arc::clone(library),
             symbol,
-            iat_va,
+            slot_va: iat_va,
         });
         slot = slot.saturating_add(1);
     }

@@ -22,11 +22,24 @@ pub const FEATURES_FORMAT_VERSION: u32 = 1;
 /// Classifier tweaks, budget changes, window rules — anything that moves a
 /// value in `Features`. A `NORMALIZATION_VERSION` bump always entails an
 /// `ANALYSIS_VERSION` bump, because `Identity` is analysis output (§11.9).
-pub const ANALYSIS_VERSION: u32 = 1;
+///
+/// | value | what moved |
+/// |---|---|
+/// | 1 | the byte tier and the container mapping (PR 4) |
+/// | 2 | the code tier: two-phase discovery, thunks and `CodeTexture` (PR 5) |
+pub const ANALYSIS_VERSION: u32 = 2;
 
 /// Bumped when the fingerprint token rules (§5.2) **or** canonical discovery
 /// behavior (§4.4.2) change — i.e. whenever an existing binary's fingerprint
 /// could move (§2.5, §5.5).
+///
+/// Still 1 after PR 5 landed canonical discovery, and deliberately so: this
+/// constant versions *movement* in an existing binary's fingerprint, and there
+/// are no fingerprints yet — §5's producer is PR 8, which is also where
+/// version 1 freezes (Resolved Question 1). §4.4.4 makes the same point about
+/// `.eh_frame` seeding specifically: promoting it into phase 1 before the
+/// freeze is what makes it free. Every canonical-phase decision made in PR 5
+/// is covered by this constant from PR 8 onward.
 pub const NORMALIZATION_VERSION: u32 = 1;
 
 /// The tool version stamped into `Features::tool_version` (§3.1).

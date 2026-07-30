@@ -26,6 +26,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use exeviz_core::analysis;
+use exeviz_core::discovery;
 use exeviz_core::features::Features;
 
 use crate::cli::FeaturesArgs;
@@ -40,7 +41,7 @@ pub(crate) fn run(args: &FeaturesArgs) -> Result<(), CliError> {
     let data = std::fs::read(input)
         .map_err(|error| CliError::Input(format!("{}: {error}", input.display())))?;
 
-    let features = analyze(&data, input)?;
+    let features = analyze(&data, input, analysis_options(args))?;
     report_warnings(&features);
 
     let mut text = if args.pretty {
@@ -53,6 +54,18 @@ pub(crate) fn run(args: &FeaturesArgs) -> Result<(), CliError> {
     // sidecar already carries — see `temp_path`.
     let tag: String = features.input.file_blake3.chars().take(16).collect();
     write_sidecar(args.out.as_deref(), text.as_bytes(), &tag)
+}
+
+/// The §8.2 flags this subcommand accepts, as analysis options.
+///
+/// One flag, and it governs discovery phase 2 alone (§4.4.3): the picture
+/// changes, identity does not (§4.4.2).
+fn analysis_options(args: &FeaturesArgs) -> analysis::Options {
+    analysis::Options {
+        discovery: discovery::Options {
+            prologue_scan: !args.no_prologue_scan,
+        },
+    }
 }
 
 /// Analysis, with §9.6's panic caught so the process reports exit 4 rather
@@ -69,9 +82,11 @@ pub(crate) fn run(args: &FeaturesArgs) -> Result<(), CliError> {
 /// load-bearing rather than incidental: a profile built with `panic = "abort"`
 /// would report the runtime's abort instead of row 4. Nothing sets one, and
 /// §8.3 is the reason not to.
-fn analyze(data: &[u8], input: &Path) -> Result<Features, CliError> {
+fn analyze(data: &[u8], input: &Path, options: analysis::Options) -> Result<Features, CliError> {
     let name = input.to_string_lossy();
-    let attempt = std::panic::catch_unwind(AssertUnwindSafe(|| analysis::analyze(data, &name)));
+    let attempt = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        analysis::analyze_with(data, &name, options)
+    }));
     match attempt {
         Ok(Ok(features)) => Ok(features),
         // §9.1: container identification is the only fatal analysis outcome,

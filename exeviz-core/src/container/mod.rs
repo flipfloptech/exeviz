@@ -147,6 +147,17 @@ pub const IMPORT_CAP: usize = 262_144;
 /// Maximum export-table entries examined per parse; same reasoning.
 pub const EXPORT_CAP: usize = 262_144;
 
+/// Maximum symbol-table entries **examined** per parse, across `.symtab`,
+/// `.dynsym` and the PE COFF symbol table together (§4.4.2 seed kinds 3–4).
+///
+/// Examined rather than retained, for [`IMPORT_CAP`]'s reason: a symbol whose
+/// name does not read still costs a lookup, and a hostile `sh_size` describes
+/// as many entries as the file is long. The value is four times the schema's
+/// function cap (`MAX_FUNCTIONS` = 65,536): a symbol table cannot usefully
+/// seed more functions than discovery is allowed to keep, and the margin
+/// covers tables whose function-typed entries are a minority of the whole.
+pub const SYMBOL_CAP: usize = 262_144;
+
 /// Maximum relocation entries retained **and** table entries examined.
 /// `RelocDensity` (§3.3) only ever needs a bucketed count, so a truncated tail
 /// costs density accuracy, nothing else.
@@ -409,8 +420,74 @@ pub struct ParsedImport {
     /// Symbol name, case preserved. PE ordinal-only imports are recorded as
     /// `#<ordinal>`.
     pub symbol: String,
-    /// PE only: virtual address of this symbol's import-address-table slot.
-    pub iat_va: Option<u64>,
+    /// Virtual address of the **loader-patched indirection slot** this symbol
+    /// resolves through, when the file names one.
+    ///
+    /// PE: the import-address-table entry. ELF: the `.got.plt`/`.got` word a
+    /// `JUMP_SLOT`/`GLOB_DAT`-shaped relocation binds to this symbol. Both
+    /// formats put the same thing there — the word a `jmp [slot]` stub jumps
+    /// through — which is what §4.4.2's seed kind 4 resolves a thunk *to*, so
+    /// the two are one field rather than two.
+    ///
+    /// The schema drops it (§3.3 `Import` has no such field); `Thunk::va` is
+    /// what survives, pointing at the stub rather than at the slot.
+    pub slot_va: Option<u64>,
+}
+
+/// A virtual-address range a container header points at.
+///
+/// Used for the two PE data directories function discovery seeds from
+/// (§4.4.2): the exception table (`.pdata`) and the TLS directory. Both are
+/// *addresses*, not file ranges — what they point at is read through the
+/// discovery stage's VA→file mapping (§4.8), which is the one place that
+/// translation lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VaRange {
+    /// First virtual address (PE: image base + RVA).
+    pub va: u64,
+    /// Length in bytes, as the directory declares it.
+    pub len: u64,
+}
+
+/// One defined, function-typed symbol — a canonical phase-1 seed (§4.4.2 seed
+/// kinds 3 and 4).
+///
+/// **This is a fact list, not a seed list.** The parser filters by what the
+/// file *says* — the symbol's type field, and that it is defined — because
+/// that is the only part of §4.4.2's rule set the container owns. Everything
+/// else the discovery PR decides and `NORMALIZATION_VERSION` governs: whether
+/// an address outside every executable section counts (`SHN_ABS` values land
+/// here and are discarded there), what a zero-size symbol means, and which of
+/// several aliases at one address names the function.
+///
+/// No schema field holds these directly: `Function::name` picks a name from
+/// them, and the addresses become `Function::entry_va`s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSymbol {
+    /// Symbol name, case preserved; empty when the file gives none.
+    pub name: String,
+    /// Virtual address of the symbol's value (PE: image base + RVA).
+    pub va: u64,
+    /// Size in bytes as the symbol declares it; 0 when it declares none.
+    ///
+    /// Discovery does **not** take this as the function's extent — descent and
+    /// first-claim ownership decide that (§4.4.2) — but it is a fact the file
+    /// states, and later stages (§4.4.3's tuning, `exeviz diff`) may want it.
+    pub size: u64,
+    /// Which table the symbol came from, which is §4.4.2's seed rank.
+    pub source: SymbolSource,
+    /// True for ELF `STT_GNU_IFUNC`: the address is a *resolver* function,
+    /// which is code, so it seeds discovery exactly like a plain function.
+    pub ifunc: bool,
+}
+
+/// Which symbol table an entry came from (§4.4.2 seeds 3–4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SymbolSource {
+    /// ELF `.symtab`, or the PE COFF symbol table — `SeedKind::Symbol`.
+    SymTab,
+    /// ELF `.dynsym` — `SeedKind::DynSymbol`.
+    DynSym,
 }
 
 /// One exported symbol.
@@ -513,8 +590,22 @@ pub struct ContainerParse {
     pub imports: Vec<ParsedImport>,
     /// Exports in table order.
     pub exports: Vec<ParsedExport>,
+    /// Defined, function-typed symbols in table order — `.symtab` first, then
+    /// `.dynsym` (ELF) or the COFF symbol table (PE). §4.4.2 seeds 3–4; see
+    /// [`ParsedSymbol`] for what the parser does and does not decide.
+    pub symbols: Vec<ParsedSymbol>,
     /// Relocation targets in table order.
     pub relocs: Vec<ParsedReloc>,
+    /// PE `IMAGE_DIRECTORY_ENTRY_EXCEPTION`: the `.pdata` / `RUNTIME_FUNCTION`
+    /// table (§4.4.2 seed 5). `None` for ELF and for a PE without one.
+    ///
+    /// The directory rather than the section named `.pdata`, because the
+    /// directory is what the loader reads and a stripped-of-names PE still has
+    /// it. Its contents are read by discovery, through the VA→file rule.
+    pub exception_table: Option<VaRange>,
+    /// PE `IMAGE_DIRECTORY_ENTRY_TLS`: the `IMAGE_TLS_DIRECTORY` whose
+    /// `AddressOfCallBacks` field lists §4.4.2's seed 8. `None` for ELF.
+    pub tls_directory: Option<VaRange>,
     /// Libraries the image declares a dependency on, in table order: ELF
     /// `DT_NEEDED` entries, lowercased. Empty for PE, whose dependencies are
     /// exactly its import table's DLL names.
@@ -532,17 +623,19 @@ pub struct ContainerParse {
     /// `.symtab` or `.dynsym` with entries, or a PE with COFF symbols or
     /// exports.
     ///
-    /// A boolean rather than the symbols themselves, deliberately. The symbol
-    /// *tables* are read here, but which entries become discovery seeds — and
-    /// what a seed's extent is — is §4.4.2's canonical-phase rule set, and
-    /// `NORMALIZATION_VERSION` governs it: `STT_FUNC` versus `STT_GNU_IFUNC`,
-    /// zero-size symbols, `SHN_ABS` values, thumb-bit conventions, aliases at
-    /// one address. Freezing those choices in the container parser would
-    /// pre-empt decisions the discovery PR owns and would put them outside the
-    /// constant that versions them. That PR extends this module with the seed
-    /// list it needs; this field exists so the parser can say
-    /// [`ParseWarningCode::NoSymbols`] without pretending to have made those
-    /// choices already.
+    /// True whenever a symbol table had entries — including tables whose
+    /// entries are all data, which [`ContainerParse::symbols`] filters out.
+    /// The two answer different questions: this one is "does the image carry
+    /// symbols at all", which is what [`ParseWarningCode::NoSymbols`] reports,
+    /// and `symbols` is "which of them are function-shaped facts discovery may
+    /// seed from". A stripped image sets this false and leaves `symbols`
+    /// empty; an image with only data symbols sets it true and still leaves
+    /// `symbols` empty.
+    ///
+    /// What stays outside this module either way is §4.4.2's rule set, which
+    /// `NORMALIZATION_VERSION` governs: whether a symbol's address is usable,
+    /// what a seed's extent is, and which alias names a function. See
+    /// [`ParsedSymbol`].
     pub has_symbols: bool,
     /// Warnings, in emission order (§3.9 sorts them later).
     pub warnings: Vec<ParseWarning>,

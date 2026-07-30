@@ -10,11 +10,11 @@
 //!
 //! §8.1 lists five subcommands and this crate wires one: `features`. The rest
 //! land with their producers (`render` and `plates` in PR 10, `fingerprint` in
-//! PR 8, `diff` in PR 16), and so do two of `features`'s own flags:
-//! `--no-prologue-scan` governs discovery phase 2 (PR 5) and `--raw-salvage`
-//! selects the salvage pipeline (PR 17). Neither is accepted today, so both
-//! are usage errors — deliberately, because accepting a flag that changes
-//! nothing would be a quieter lie than rejecting one that is not implemented.
+//! PR 8, `diff` in PR 16), and so does one of `features`'s own flags:
+//! `--raw-salvage` selects the salvage pipeline (PR 17). It is not accepted
+//! today, and that is deliberate — accepting a flag that changes nothing would
+//! be a quieter lie than rejecting one that is not implemented.
+//! `--no-prologue-scan` *is* wired, because discovery phase 2 now exists.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -64,6 +64,15 @@ pub(crate) struct FeaturesArgs {
     /// round-trips and `render --features` use the compact form.
     #[arg(long)]
     pub(crate) pretty: bool,
+
+    /// Disable discovery phase 2 — the prologue scan (§4.4.3).
+    ///
+    /// Coverage drops and the picture changes; identity does not. Phase 1 is
+    /// flag-independent by construction (§4.4.2), so the fingerprint, the
+    /// sketch and `exeviz diff` are the same with and without this flag
+    /// (§5.6, §11.6).
+    #[arg(long = "no-prologue-scan")]
+    pub(crate) no_prologue_scan: bool,
 }
 
 /// What an invocation turned out to be.
@@ -144,6 +153,24 @@ mod tests {
         assert_eq!(args.input, PathBuf::from("/bin/ls"));
         assert_eq!(args.out, None);
         assert!(!args.pretty);
+        assert!(
+            !args.no_prologue_scan,
+            "phase 2 runs unless asked otherwise"
+        );
+    }
+
+    /// §8.2's one analysis flag. It reaches discovery phase 2 and nothing
+    /// else — the identity half of that promise is tested in `exeviz-core`
+    /// (§11.6), which is where the fingerprint lives.
+    #[test]
+    fn the_prologue_scan_can_be_turned_off() {
+        let Invocation::Run(cli) =
+            parse(["exeviz", "features", "a.bin", "--no-prologue-scan"]).expect("parses")
+        else {
+            panic!("expected a command");
+        };
+        let Command::Features(args) = cli.command;
+        assert!(args.no_prologue_scan);
     }
 
     #[test]
@@ -177,14 +204,13 @@ mod tests {
     #[test]
     fn everything_clap_rejects_is_a_usage_error() {
         for args in [
-            vec!["exeviz"],                                        // no subcommand
-            vec!["exeviz", "features"],                            // no INPUT
-            vec!["exeviz", "features", "a", "--nope"],             // unknown flag
-            vec!["exeviz", "features", "a", "b"],                  // too many positionals
-            vec!["exeviz", "render", "a"],                         // not wired yet (PR 10)
-            vec!["exeviz", "features", "a", "--raw-salvage"],      // not wired yet (PR 17)
-            vec!["exeviz", "features", "a", "--no-prologue-scan"], // not wired yet (PR 5)
-            vec!["exeviz", "features", "a", "--out"],              // flag without its value
+            vec!["exeviz"],                                   // no subcommand
+            vec!["exeviz", "features"],                       // no INPUT
+            vec!["exeviz", "features", "a", "--nope"],        // unknown flag
+            vec!["exeviz", "features", "a", "b"],             // too many positionals
+            vec!["exeviz", "render", "a"],                    // not wired yet (PR 10)
+            vec!["exeviz", "features", "a", "--raw-salvage"], // not wired yet (PR 17)
+            vec!["exeviz", "features", "a", "--out"],         // flag without its value
         ] {
             let error = usage_error(&args);
             assert_eq!(error.exit_code(), 2, "{args:?}");

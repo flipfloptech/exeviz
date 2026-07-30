@@ -40,6 +40,18 @@ fn row_0_success() {
         "warnings never touch stdout (§8.3)"
     );
 
+    // §8.2's analysis flag: accepted, and it changes the sidecar (fewer
+    // functions) without changing the exit code or the shape of the output.
+    let elf_path = elf.to_str().expect("utf-8 path");
+    let full = assert_exit(&["features", elf_path], 0);
+    let no_scan = assert_exit(&["features", elf_path, "--no-prologue-scan"], 0);
+    assert!(no_scan.stdout.starts_with(b"{\"format_version\":"));
+    assert!(
+        String::from_utf8_lossy(&no_scan.stdout).contains("\"prologue_scan_enabled\":false"),
+        "the sidecar records the flag (§3.2)"
+    );
+    assert!(String::from_utf8_lossy(&full.stdout).contains("\"prologue_scan_enabled\":true"));
+
     // `--help` and `--version` are successful invocations, whatever clap calls
     // them internally, and their text is the payload — so it goes to stdout.
     for args in [
@@ -60,17 +72,16 @@ fn row_2_usage() {
     let elf = fixture("elf/elf64-x86_64-dyn.elf");
     let path = elf.to_str().expect("utf-8 path");
     for args in [
-        vec![],                                       // no subcommand
-        vec!["features"],                             // no INPUT
-        vec!["features", path, "--nonesuch"],         // unknown flag
-        vec!["features", path, path],                 // a second positional
-        vec!["features", path, "--out"],              // a flag missing its value
-        vec!["fingerprint", path],                    // PR 8
-        vec!["render", path],                         // PR 10
-        vec!["diff", path, path],                     // PR 16
-        vec!["plates"],                               // PR 10
-        vec!["features", path, "--raw-salvage"],      // PR 17
-        vec!["features", path, "--no-prologue-scan"], // PR 5
+        vec![],                                  // no subcommand
+        vec!["features"],                        // no INPUT
+        vec!["features", path, "--nonesuch"],    // unknown flag
+        vec!["features", path, path],            // a second positional
+        vec!["features", path, "--out"],         // a flag missing its value
+        vec!["fingerprint", path],               // PR 8
+        vec!["render", path],                    // PR 10
+        vec!["diff", path, path],                // PR 16
+        vec!["plates"],                          // PR 10
+        vec!["features", path, "--raw-salvage"], // PR 17
     ] {
         let output = assert_exit(&args, 2);
         assert!(

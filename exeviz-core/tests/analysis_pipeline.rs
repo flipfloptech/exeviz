@@ -18,7 +18,10 @@ mod common;
 use exeviz_core::analysis;
 use exeviz_core::bytepass;
 use exeviz_core::container::ContainerError;
-use exeviz_core::features::{Arch, BinaryFormat, Features, FingerprintKind, WarningCode};
+use exeviz_core::discovery;
+use exeviz_core::features::{
+    Arch, BinaryFormat, Discovery, Features, FingerprintKind, WarningCode,
+};
 
 /// Analyze a fixture by relative path.
 fn analyze(relative: &str) -> Features {
@@ -141,7 +144,150 @@ fn input_and_identity_carry_what_this_stage_knows() {
     assert_eq!(features.identity.kind, FingerprintKind::ByteOnly);
     assert_eq!(features.identity.fingerprint, "0".repeat(64));
     assert_eq!(features.identity.sketch, [0; 8]);
-    assert!(features.code.functions.is_empty(), "Tier 2 lands in PR 5");
+
+    // §3.2's provenance is not a placeholder: discovery (§4.4) produces it,
+    // and it must describe the function set the same sidecar carries.
+    let provenance = &features.identity.discovery;
+    let canonical = features
+        .code
+        .functions
+        .iter()
+        .filter(|f| f.fingerprint_member)
+        .count();
+    assert_eq!(provenance.canonical_function_count as usize, canonical);
+    assert_eq!(
+        provenance.canonical_code_bytes,
+        features
+            .code
+            .functions
+            .iter()
+            .filter(|f| f.fingerprint_member)
+            .map(|f| f.claimed_len)
+            .sum::<u64>()
+    );
+    assert_eq!(
+        provenance.phase2_function_count as usize,
+        features.code.functions.len() - canonical
+    );
+    assert!(provenance.prologue_scan_enabled);
+    assert!(!provenance.decode_budget_hit);
+    assert!(!provenance.seeds_used.is_empty());
+}
+
+/// The code tier as this stage produces it (§3.5): discovery's fields are
+/// measured, and the fields PR 6 and PR 8 own carry their documented
+/// placeholders. Both halves are asserted, because a later PR filling one of
+/// them in is exactly when this test should be updated.
+#[test]
+fn the_code_tier_is_discovery_plus_documented_placeholders() {
+    let features = analyze("elf/elf64-x86_64-dyn.elf");
+    let code = &features.code;
+    assert!(!code.functions.is_empty(), "an x86-64 image decodes");
+
+    let entry = code
+        .functions
+        .iter()
+        .find(|f| f.entry_va == features.input.entry_va)
+        .expect("the entry point is a function");
+    assert_eq!(entry.discovery, Discovery::EntryDescent);
+    assert!(entry.fingerprint_member);
+    assert!(entry.instr_count > 0);
+    assert!(!entry.ranges.is_empty());
+    assert!(entry.claimed_len > 0);
+    assert!(code.functions.iter().any(|f| f.name.is_some()));
+
+    for function in &code.functions {
+        assert_eq!(function.norm_hash, "0".repeat(32), "§5.3 is PR 8's");
+        assert_eq!(function.basic_blocks, 1, "§4.5.1 is PR 6's");
+        assert_eq!(function.cfg_edges, 0);
+        assert_eq!(function.cyclomatic, 1);
+        assert_eq!(function.branch_count, 0);
+        assert_eq!(function.len_hist, [0; 15]);
+        assert_eq!(function.opclass_mix().unwrap(), vec![0; 16]);
+    }
+    assert!(code.call_edges.is_empty(), "§4.5.3 is PR 6's");
+    assert_eq!(code.opclass_totals, [0; 16]);
+
+    // §3.5's texture: one run per executable section, geometry checked by
+    // `verify()`, and the instructions actually landed in it.
+    let executable: Vec<u32> = features
+        .container
+        .sections
+        .iter()
+        .filter(|s| s.is_executable())
+        .map(|s| s.index)
+        .collect();
+    let covered: Vec<u32> = code.texture.runs.iter().map(|r| r.section).collect();
+    assert_eq!(covered, executable);
+    let counted: u64 = code
+        .texture
+        .runs
+        .iter()
+        .flat_map(|run| run.instr_counts().unwrap())
+        .map(u64::from)
+        .sum();
+    assert_eq!(
+        counted,
+        code.functions
+            .iter()
+            .map(|f| u64::from(f.instr_count))
+            .sum::<u64>(),
+        "every claimed instruction is attributed to exactly one span"
+    );
+}
+
+/// `--no-prologue-scan` (§8.2) changes phase 2 and nothing else — the
+/// property §5 rests on, checked here through the public pipeline rather than
+/// through discovery's internals.
+#[test]
+fn the_prologue_scan_flag_moves_no_canonical_function() {
+    for (name, data) in common::all_fixtures() {
+        let with = analysis::analyze_with(&data, &name, analysis::Options::default());
+        let without = analysis::analyze_with(
+            &data,
+            &name,
+            analysis::Options {
+                discovery: discovery::Options {
+                    prologue_scan: false,
+                },
+            },
+        );
+        let (Ok(with), Ok(without)) = (with, without) else {
+            continue;
+        };
+        /// (entry VA, ranges, claimed bytes, instructions) — everything about
+        /// a canonical function that discovery decides.
+        type Canonical = (u64, Vec<(u64, u64)>, u64, u32);
+        let canonical = |features: &Features| -> Vec<Canonical> {
+            features
+                .code
+                .functions
+                .iter()
+                .filter(|f| f.fingerprint_member)
+                .map(|f| (f.entry_va, f.ranges.clone(), f.claimed_len, f.instr_count))
+                .collect()
+        };
+        assert_eq!(canonical(&with), canonical(&without), "{name}");
+        assert_eq!(
+            with.identity.discovery.canonical_function_count,
+            without.identity.discovery.canonical_function_count,
+            "{name}"
+        );
+        assert_eq!(
+            with.identity.discovery.canonical_code_bytes,
+            without.identity.discovery.canonical_code_bytes,
+            "{name}"
+        );
+        assert_eq!(
+            with.identity.discovery.seeds_used, without.identity.discovery.seeds_used,
+            "{name}"
+        );
+        assert!(!without.identity.discovery.prologue_scan_enabled);
+        assert_eq!(
+            without.identity.discovery.phase2_function_count, 0,
+            "{name}"
+        );
+    }
 }
 
 /// §3.3's container mapping on a fixture whose tables are known.

@@ -58,6 +58,22 @@ pub mod bytepass;
 #[cfg(feature = "analysis")]
 pub mod analysis;
 
+// Instruction decoding (§4.4, Key Decision 10) — the `iced-x86` seam: exact
+// lengths and one flow-control vocabulary for discovery and CFG metrics. The
+// module documents itself.
+//
+// Compiled only under the `analysis` feature.
+#[cfg(feature = "analysis")]
+pub mod disasm;
+
+// Two-phase function discovery (§4.4) — canonical phase 1, which defines the
+// fingerprint set, and provenance-tagged phase 2, which cannot. The module
+// documents itself.
+//
+// Compiled only under the `analysis` feature.
+#[cfg(feature = "analysis")]
+pub mod discovery;
+
 // Container parsing (§4.1) — ELF and PE sections, segments, imports, exports,
 // relocations and the entry point, with the clamp/warn policy that keeps
 // hostile inputs from becoming errors. The module documents itself; docs

@@ -13,8 +13,8 @@ mod common;
 
 use common::fixture;
 use exeviz_core::container::{
-    self, ContainerArch, ContainerFormat, ParseWarningCode, SectionRole, SegmentRole, PERM_R,
-    PERM_W, PERM_X,
+    self, ContainerArch, ContainerFormat, ParseWarningCode, SectionRole, SegmentRole, SymbolSource,
+    PERM_R, PERM_W, PERM_X,
 };
 
 fn parse(name: &str) -> container::ContainerParse {
@@ -127,9 +127,34 @@ fn elf64_dynamic_executable() {
         vec!["libc.so.6", "libm.so.6", "libexeviz-helper.so.1"],
         "the DT_NEEDED list is reported in table order"
     );
-    assert!(
-        p.imports.iter().all(|i| i.iat_va.is_none()),
-        "ELF imports have no IAT slot"
+    // Every import a relocation binds carries the slot that relocation names
+    // — the word the loader patches, and the address §4.4.2's thunk
+    // resolution jumps through. `puts` and `cos` are PLT-relocated, so theirs
+    // are `.got.plt` entries; `malloc` is bound by a `GLOB_DAT` into `.got`,
+    // the `-fno-plt` shape; `helper_init` is named by no relocation at all and
+    // has no slot. The relocation *type* is deliberately not consulted — it is
+    // per-architecture — so this is a statement about which imports the file
+    // binds, not about which opcodes it used to say so.
+    let slot_section = |va: Option<u64>| -> Option<&str> {
+        let va = va?;
+        p.sections
+            .iter()
+            .find(|s| va >= s.va && va < s.va + s.vsize)
+            .map(|s| s.name.as_str())
+    };
+    let bound: Vec<(&str, Option<&str>)> = p
+        .imports
+        .iter()
+        .map(|i| (i.symbol.as_str(), slot_section(i.slot_va)))
+        .collect();
+    assert_eq!(
+        bound,
+        vec![
+            ("puts", Some(".got.plt")),
+            ("malloc", Some(".got")),
+            ("cos", Some(".got.plt")),
+            ("helper_init", None),
+        ]
     );
     // One library, one allocation (§9.6: cloning it per import is how a
     // 2.4 MiB file reached 2 GiB of resident memory).
@@ -406,7 +431,7 @@ fn pe64_executable() {
     let slots: Vec<u64> = p
         .imports
         .iter()
-        .map(|i| i.iat_va.expect("PE IAT slot"))
+        .map(|i| i.slot_va.expect("PE IAT slot"))
         .collect();
     assert_eq!(
         slots[1] - slots[0],
@@ -473,7 +498,7 @@ fn pe32_dll() {
     let slots: Vec<u64> = p
         .imports
         .iter()
-        .map(|i| i.iat_va.expect("PE IAT slot"))
+        .map(|i| i.slot_va.expect("PE IAT slot"))
         .collect();
     assert_eq!(
         slots[1] - slots[0],
@@ -496,4 +521,86 @@ fn parsing_is_deterministic() {
         let b = container::parse(&data).expect("parses");
         assert_eq!(a, b, "{name} parsed differently twice");
     }
+}
+
+/// PE COFF function symbols (§4.4.2 seed 3).
+///
+/// No PE in the corpus carries a symbol table — MSVC puts its symbols in a
+/// PDB and the fixture generator writes none — so this test builds one onto
+/// the committed PE: two 18-byte records with the shapes that matter (a
+/// function with a short name, a function with a long name in the COFF string
+/// table, a data symbol, and an auxiliary record that must be skipped rather
+/// than decoded), then parses the result.
+///
+/// What it pins is the filter, which is the part §4.4.2 depends on: a symbol
+/// is a seed when the file says it is a *function* in a *real section*, and
+/// nothing else is.
+#[test]
+fn pe_coff_function_symbols_are_read() {
+    let mut data = fixture("pe/pe64-x86_64.exe");
+    let base = parse("pe/pe64-x86_64.exe");
+    let text = base
+        .sections
+        .iter()
+        .find(|s| s.perms & PERM_X != 0)
+        .expect("an executable section");
+
+    /// One 18-byte COFF symbol record.
+    fn record(name: &[u8; 8], value: u32, section: i16, kind: u16, class: u8, aux: u8) -> Vec<u8> {
+        let mut out = Vec::with_capacity(18);
+        out.extend_from_slice(name);
+        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_slice(&section.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.push(class);
+        out.push(aux);
+        out
+    }
+
+    const DTYPE_FUNCTION: u16 = 0x20;
+    let mut table = Vec::new();
+    // A function with a short name, carrying an auxiliary record.
+    table.extend_from_slice(&record(b"short_fn", 0x10, 1, DTYPE_FUNCTION, 2, 1));
+    // The auxiliary record that first one declares: skipped, never decoded.
+    table.extend_from_slice(&[0xaa; 18]);
+    // A function whose name lives in the string table (`/4`-style zero word).
+    table.extend_from_slice(&record(
+        &[0, 0, 0, 0, 4, 0, 0, 0],
+        0x20,
+        1,
+        DTYPE_FUNCTION,
+        3,
+        0,
+    ));
+    // A data symbol in the same section: not a function, not a seed.
+    table.extend_from_slice(&record(b"a_datum\0", 0x30, 1, 0, 2, 0));
+    // A function in no section (`SectionNumber = 0`): undefined, no address.
+    table.extend_from_slice(&record(b"external", 0, 0, DTYPE_FUNCTION, 2, 0));
+    let symbol_count = 5u32; // four records plus the auxiliary one
+
+    let string_table_len = 4u32 + b"long_function_name\0".len() as u32;
+    let symbol_offset = u32::try_from(data.len()).expect("a small fixture");
+    data.extend_from_slice(&table);
+    data.extend_from_slice(&string_table_len.to_le_bytes());
+    data.extend_from_slice(b"long_function_name\0");
+
+    // Point the file header at it: `PE\0\0`, then the COFF header, whose
+    // `PointerToSymbolTable` and `NumberOfSymbols` are at offsets 8 and 12.
+    let nt = u32::from_le_bytes(data[0x3c..0x40].try_into().unwrap()) as usize;
+    let coff = nt + 4;
+    data[coff + 8..coff + 12].copy_from_slice(&symbol_offset.to_le_bytes());
+    data[coff + 12..coff + 16].copy_from_slice(&symbol_count.to_le_bytes());
+
+    let p = container::parse(&data).expect("still a PE");
+    let symbols: Vec<(&str, u64)> = p.symbols.iter().map(|s| (s.name.as_str(), s.va)).collect();
+    assert_eq!(
+        symbols,
+        vec![
+            ("short_fn", text.va + 0x10),
+            ("long_function_name", text.va + 0x20)
+        ],
+        "only defined function symbols, with the auxiliary record skipped"
+    );
+    assert!(p.symbols.iter().all(|s| s.source == SymbolSource::SymTab));
+    assert!(p.has_symbols);
 }

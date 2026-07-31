@@ -95,6 +95,16 @@ pub(crate) fn value_curve_of(bytes: &[u8]) -> ValueCurve {
     ValueCurve::for_bytes(bytes)
 }
 
+/// A value curve with the right window geometry and **no signal in it**: every
+/// window carries the same mean and a zero deviation.
+///
+/// The control for §7.3.6's band — a plate that draws the same picture with
+/// this curve as with the real one is not reading the field.
+pub(crate) fn flat_value_curve(file_size: u64) -> ValueCurve {
+    let bytes = vec![0x80_u8; usize::try_from(file_size).unwrap_or(0)];
+    ValueCurve::for_bytes(&bytes)
+}
+
 fn trigram_of(bytes: &[u8]) -> TrigramCloud {
     let stride = TrigramCloud::stride_for(bytes.len() as u64);
     let points: Vec<[u8; 3]> = (0..bytes.len().saturating_sub(2))

@@ -114,7 +114,7 @@ fn plates_lists_the_registry() {
         );
         assert!(!fields[5].is_empty(), "empty description");
     }
-    assert!(text.contains("tapestry\t1\tbytes\tband\tfast\t"), "{text}");
+    assert!(text.contains("tapestry\t2\tbytes\tband\tfast\t"), "{text}");
     assert!(output.stderr.is_empty(), "plates wrote to stderr");
 }
 

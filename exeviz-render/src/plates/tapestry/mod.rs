@@ -1,27 +1,83 @@
-//! Plate B — the Hilbert tapestry (design §7.3), `PLATE_VERSION` 1.
+//! Plate A — the Hilbert tapestry (design §7.3), `PLATE_VERSION` **2**.
 //!
 //! The whole file, byte by byte, folded onto a square so that file locality
 //! becomes 2-D locality: the classic byteplot made truthful to structure. This
 //! is the plate that addresses **file offsets** (§7.3.2) — the map is total and
-//! gap-free, because every byte of the file exists at exactly one offset —
-//! while the mandala (PR 11) is the VA-space view. Everything VA-native the
-//! tapestry draws (function outlines, thunk glyphs, the entry marker) arrives
-//! through §4.8's translation, and everything with no file backing (BSS) is
-//! simply not drawn.
+//! gap-free, because every byte of the file exists at exactly one offset — so
+//! it is the registry head, the default plate, and the only one guaranteed to
+//! render anything on any input. Everything VA-native it draws (the entry
+//! marker, the function seams) arrives through §4.8's translation, and
+//! everything with no file backing (BSS) is simply not drawn.
+//!
+//! # This is the rescue, not a refactor
+//!
+//! v1 was built, rejected and rescued. It was rejected for one measurement and
+//! one geometry bug:
+//!
+//! * **the geometry.** `4^k` is the next power of four *above* the file size,
+//!   so v1's `B = ⌈file_size/4^k⌉` map ran out partway along the curve and the
+//!   tail rendered as background — on a Hilbert curve a tail is not a margin,
+//!   it is a solid L-shaped void with a staircase edge, measured at 25.5% of
+//!   the canvas for `ls` and **57.1% for `kernel32.dll`**. §7.3.1's
+//!   proportional map fixes it in nine lines and it is the single largest
+//!   improvement in the plate (`cells::CellGeometry::range`).
+//! * **the colour.** One flat anchor per class modulated by entropy: the median
+//!   16×16-pixel block of the `kernel32` render had *zero* luminance variance
+//!   (§7.2.1). v2 gives every class a two-stop ramp and takes the position on
+//!   it from §7.3.3's driver record (`color`, `drivers`).
+//!
+//! Measured, luminance over the content region in 16 px blocks at 2048²
+//! (§11.11.1's metric), rejected v1 → the rescue prototype → **this
+//! implementation**:
+//!
+//! | subject | v1 (rejected) | prototype | prototype + `value_curve` | shipped |
+//! |---|---|---|---|---|
+//! | `ls` | 1.96 / 61.2% | 10.29 / 5.9% | 13.44 | **13.38 / 9.7%** |
+//! | `kernel32.dll` | 0.00 / 68.3% | 19.09 / 5.8% | 21.63 | **20.99 / 8.8%** |
+//! | `bat` | 0.85 / 63.8% | 18.82 / 1.6% | — | **17.78 / 7.9%** |
+//!
+//! The `value_curve` column is §3.4.1's own measurement of the field PR 12
+//! landed, taken on the prototype with the field wired in behind an
+//! experiment flag; this plate reproduces it within half a point on both
+//! subjects it was measured on. The residual flat fraction is almost all
+//! `ZeroRun`, which is flat because the bytes are — and it is a few points
+//! higher here than in the prototype for a reason §7.3.4 chose deliberately:
+//! cell entropy is the *exact coverage-weighted mean* rather than the
+//! prototype's interpolation, so a padding region inside one entropy window is
+//! genuinely constant.
 //!
 //! # What is on the page
 //!
 //! | Layer | Source | Section |
 //! |---|---|---|
-//! | cell field | `ClassMap` majority × opclass tint × hash grain × entropy | §7.3.3–§7.3.5 |
-//! | function outlines | `Function::ranges` → offsets, boundary segments | §7.3.6 |
-//! | entry marker | `InputInfo::entry_va`, gated on `format != Raw` | §7.3.7 |
-//! | constellations | `Thunk::va` per `Import` | §7.3.7 |
-//! | labels | top 24 imports by call volume | §7.3.7 |
+//! | cell field | the driver record → a per-class ramp, σ-standardised | §7.3.3–§7.3.6 |
+//! | function seams | `Function::ranges` → offsets, a one-cell darkening | §7.3.7 |
+//! | entry marker | `InputInfo::entry_va`, gated twice | §7.3.7 |
+//! | furniture band | the shared band (§7.4.5) | §7.4.5 |
 //!
 //! Compositing order is §7.3.9's, and it is normative: background → cell field
-//! → outlines → entry marker → glyphs → labels → furniture band. Reordering is
-//! a `PLATE_VERSION` bump, not a refactor.
+//! → function seams → entry marker → furniture band. Reordering is a
+//! `PLATE_VERSION` bump, not a refactor. The seams are applied to the driver
+//! field *before* resampling rather than stroked over the finished pixels,
+//! which is what §7.3.7 means by drawing them "in the field": "the leading in a
+//! stained-glass window rather than a pen line over a painting".
+//!
+//! Three overlays v1 drew are **off** (§7.3.7): 512 function outlines, which
+//! read as scratches over the code region; the import constellations; and their
+//! labels, which were "the second-loudest piece of noise on the plate".
+//!
+//! # What this plate takes from the foundation
+//!
+//! PR 11 extracted `field/` and `tone/` and could not re-point v1 at either,
+//! because v1 had no blur, no standardisation and no noise field to re-point.
+//! v2 has all three, and this plate is their first consumer:
+//!
+//! | foundation | used for |
+//! |---|---|
+//! | [`tone::standardize`](crate::tone::standardize) | §7.3.5's per-class σ-standardisation, its span floor and its population floor |
+//! | [`tone::box_blur`](crate::tone::box_blur) | §7.3.5's grid-space smoothing at two radii, and the long curve-space term |
+//! | [`field::Noise`](crate::field::Noise) | §7.3.6's resampling dither and the ±3% pixel grain |
+//! | [`seed::LayerNoise`](crate::seed::LayerNoise) | §6.3's indexed noise, for the per-cell grain |
 //!
 //! # Invariant B1, concretely
 //!
@@ -34,116 +90,167 @@
 //! [`EntropyCurve::mean_q`](exeviz_core::features::EntropyCurve::mean_q) by a
 //! property test.
 //!
-//! # Output-defining decisions this plate froze, and where they live
+//! # No environment knobs
 //!
-//! Four things decide pixels that §7.3 does not fix, and all four are now in
-//! committed golden hashes. They are listed here because a reader looking for
-//! "why does it draw *that*" arrives at this module, and because §2.4 exists so
-//! that a deviation is met where the rule lives — an index is the closest a
-//! plate can get to that from inside the code.
-//!
-//! | Decision | Design text | Where it is specified |
-//! |---|---|---|
-//! | grain is a nine-rung ladder | §7.3.5 says continuous `±(0.006 × level)` | `color::GRAIN_LADDER_HALF` |
-//! | entropy keys the colour at `e_q >> 4` | §7.3.5 does not quantize | `color::ENTROPY_SHIFT` |
-//! | cell → pixel is an exact integer box filter | §7.3.1 says only "nearest-edge alignment" | `GridRegion`, `Coverage`, below |
-//!
-//! A fourth row stood here until PR 11 and is now **resolved rather than
-//! deviating**: the entry marker is drawn only when `format != Raw` *and*
-//! `entry_va != 0`, and PR 10 recorded that as a contradiction because §7.3.7
-//! then required only the first condition. The design rewrite adopted the
-//! code's gate verbatim — "Drawn only when `format != Raw` **and**
-//! `entry_va != 0`; a shared object has `e_entry = 0`" — so `draw_entry_marker`
-//! now implements the specification instead of arguing with it, and §4.10
-//! states the same rule for raw salvage. Nothing in the code changed; the row
-//! is gone because the disagreement is.
+//! The rescue prototype read twenty-eight `EXEVIZ_*` tuning variables so that an
+//! iteration cost a render instead of a rebuild. Every one of them is a
+//! `const` here — §10's determinism rules forbid ambient input, the lint wall
+//! rejects `std::env::var` outright, and a constant is the only honest home for
+//! a number that decides pixels.
 
 mod cells;
 mod color;
+mod drivers;
 mod hilbert;
-mod outlines;
 mod overlay;
 
-use exeviz_core::features::{BinaryFormat, ByteClass, Features, Function, Import, OpClass, Thunk};
-use tiny_skia::{PathBuilder, Pixmap, Rect};
+use exeviz_core::features::{BinaryFormat, Features};
+use tiny_skia::Pixmap;
 
 use crate::address::AddressMap;
 use crate::canvas::{polyline_path, Canvas, Layout, Point};
-use crate::font;
+use crate::field::Noise;
 use crate::palette::Palette;
 use crate::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
 use crate::seed::{PlateSeeds, SketchParams};
+use crate::tone::standardize::{Distribution, Standardization};
 
-use cells::{CellGeometry, ClassCursor, EntropyCursor, OwnerSweep};
+use cells::{CellGeometry, EntropyCursor, OwnerSweep};
 use color::CellPalette;
-use outlines::NO_SLOT;
+use drivers::{Drivers, EntropyStretch, RelocField, RunField, TextureField, ValueField};
 
 /// This plate's `PLATE_VERSION` (§2.5, §14.3).
 ///
-/// Bumped whenever the tapestry's output changes for the same `Features`;
-/// stamped into `exeviz:plate_version` (§7.4.4) and coupled to the image
-/// goldens by the §11.9 CI rule (`scripts/golden-version-rule.sh`).
-pub const PLATE_VERSION: u32 = 1;
+/// **2**: every pixel moved. Bumped whenever the tapestry's output changes for
+/// the same `Features`; stamped into `exeviz:plate_version` (§7.4.4) and coupled
+/// to the image goldens by the §11.9 CI rule
+/// (`scripts/golden-version-rule.sh`).
+pub const PLATE_VERSION: u32 = 2;
 
 /// `Plate::id` — also the plate half of every layer-seed context (§6.1).
 pub const ID: &str = "tapestry";
 
 /// `Plate::description`, as `exeviz plates` prints it.
+///
+/// It names the plate a **map** rather than a summary, which §7.2.4 asks every
+/// plate's description to do: every byte of the file reaches the page.
 pub const DESCRIPTION: &str =
-    "Hilbert tapestry: file offsets folded onto a square, cells colored by byte class, \
-     functions outlined, imports as constellations";
+    "Hilbert tapestry: every byte of the file folded onto a square, byte class choosing a ramp \
+     and measurement choosing the position on it (map)";
 
-/// The tapestry's own layer name for the per-cell lightness jitter (§6.1,
-/// §7.3.5).
+/// The tapestry's own layer name for the ground grain and the resampling
+/// dither (§6.1, §7.3.6, §7.3.9).
 pub const LAYER_GRAIN: &str = "grain";
 
-/// The tapestry's own layer name for constellation placement (§6.1, §7.3.7).
-pub const LAYER_GLYPHS: &str = "glyphs";
+// ---------------------------------------------------------------------------
+// The plate's constants (§7.3.5, §7.3.6, §7.3.7) — every one of them a knob the
+// prototype read from the environment.
+// ---------------------------------------------------------------------------
 
-/// §7.3.6's outline cap: 512 functions, selected by (instr_count desc,
-/// entry_va asc).
-pub const MAX_OUTLINED_FUNCTIONS: usize = 512;
+/// Radius, in **cells of the curve**, of the long low-weight smoothing term.
+///
+/// A box blur along the curve index is a trap at large weight — a 1-D curve
+/// neighbourhood is a union of Hilbert sub-squares, so a long blur paints
+/// power-of-two-aligned blocks that look like a corrupted JPEG (§7.3.5 item 5).
+/// At [`WEIGHT_CURVE`] it contributes the file-order continuity the grid blurs
+/// cannot see, and nothing structural.
+const CURVE_RADIUS: usize = 260;
 
-/// §7.3.7 and §12.3's label cap.
-pub const MAX_LABELS: usize = 24;
+/// Radius, in grid cells, of the sharp isotropic blur.
+///
+/// **1 rather than the prototype's 2, and that is the extraction's price, not a
+/// re-tune by eye.** The prototype's private blur was a *single* separable box
+/// pass, whose variance at half-width `r` is `r(r+1)/3`; the foundation's
+/// [`tone::box_blur`](crate::tone::box_blur) is three passes, at `r(r+1)`. So
+/// radius 1 here is variance 2, which is exactly radius 2 there, and radius 4
+/// is variance 20 against radius 7's 18.7. Measured, the substitution
+/// reproduces the rescue's own numbers: `ls` median σ 13.38 against the
+/// prototype's 13.44 with the same value curve, `kernel32` 20.99 against 21.63.
+/// At the prototype's literal radii through the shared kernel the plate blurs
+/// too far and drops to 10.92 and 18.54.
+const SOFT_RADIUS: usize = 1;
 
-/// Longest label, in characters, before middle truncation (§7.2.7's shape,
-/// shared).
-const LABEL_MAX_CHARS: usize = 18;
+/// Radius, in grid cells, of the broad isotropic blur — see [`SOFT_RADIUS`] for
+/// why it is 4 and not the prototype's 7.
+const MID_RADIUS: usize = 4;
 
-/// Outline stroke width at the 2048² reference canvas (§7.3.6).
-const OUTLINE_WIDTH_PX: f64 = 1.0;
+/// Weight of the curve-space term in the recombination.
+const WEIGHT_CURVE: f64 = 0.16;
 
-/// Alpha for phase-2 (prologue-scan) functions — visible uncertainty
-/// (§4.4.3, §7.3.6).
-const PHASE2_ALPHA: f64 = 0.45;
+/// Weight of the broad grid blur.
+const WEIGHT_MID: f64 = 0.18;
 
-/// Constellation glyph radius at the reference canvas (§7.3.7).
-const GLYPH_RADIUS_PX: f64 = 7.0;
+/// Weight of the sharp grid blur.
+const WEIGHT_SOFT: f64 = 0.26;
 
-/// Constellation glyph stroke width at the reference canvas.
-const GLYPH_WIDTH_PX: f64 = 1.4;
+/// Strength of the unsharp mask taken **between the two blur radii**.
+///
+/// The multi-scale mix is what stops the plate shattering; this is what stops
+/// it going to mush. Taking the high-pass against a 2-D blur rather than
+/// against the raw curve signal is what restores acutance without restoring the
+/// salt-and-pepper.
+const SHARPEN: f64 = 0.55;
 
-/// Entry-marker ring radius at the reference canvas (§7.3.7).
+/// Half-width, in cells of the curve, of the window §7.3.5 item 4 takes the
+/// enclosing class over.
+const ENCLOSING_RADIUS: usize = 90;
+
+/// Per-cell ground grain at the strongest [`SketchParams::grain_level`], in
+/// tone units (§7.3.5, §7.3.9's "grain intensity lane 5").
+///
+/// Uniform by construction and carrying no spatial claim, so it is §7.2.1
+/// corollary 1's exempt *material* rather than a structural band. Lane 5 scales
+/// it: level 0 is a grainless surface, level 3 the full ±2.2%.
+const CELL_GRAIN: f64 = 0.022;
+
+/// Levels lane 5 spans (§6.4: `sketch[5] % 4`).
+const GRAIN_LEVELS: f64 = 3.0;
+
+/// §7.3.6's ±3% aperiodic pixel grain, as a fraction of each channel.
+///
+/// Fixed rather than lane-scaled: §7.2.1's exemption for it turns on its being
+/// uniform by construction, and §7.3.6 states the amplitude outright.
+const PIXEL_GRAIN: f64 = 0.030;
+
+/// Spatial frequency of the pixel grain, in cycles per pixel — deliberately not
+/// a round fraction, so the grain's own lattice cannot beat against the cell
+/// lattice at any zoom.
+const PIXEL_GRAIN_FREQUENCY: f64 = 0.83;
+
+/// §7.3.6's resampling dither, in cells.
+const DITHER_CELLS: f64 = 0.30;
+
+/// Floor on the cell-per-pixel scale the dither is quoted against, so an
+/// upsampled render still ragged-edges its cells.
+const DITHER_SCALE_FLOOR: f64 = 0.85;
+
+/// Spatial frequency of the dither field, in cycles per pixel: a joint that
+/// wanders over ~3 px reads as woven, where per-pixel jitter reads as fringe.
+const DITHER_FREQUENCY: f64 = 0.37;
+
+/// Decorrelating offsets into the one noise field, so the dither's two axes and
+/// the grain are three independent draws of one seed rather than three views of
+/// one draw. The same device as
+/// [`Noise::warp`](crate::field::Noise::warp)'s.
+const NOISE_OFFSETS: [(f64, f64); 3] = [(0.0, 0.0), (137.31, 61.79), (911.17, 503.41)];
+
+/// §7.3.7's function seam: how much a boundary cell is darkened.
+const SEAM_WEIGHT: f64 = 0.22;
+
+/// Entry-marker ring radius at the 2048² reference canvas (§7.3.7).
 const ENTRY_RADIUS_PX: f64 = 11.0;
 
 /// Entry-marker stroke width at the reference canvas.
 const ENTRY_WIDTH_PX: f64 = 1.8;
 
-/// Label cap height at the reference canvas.
-const LABEL_CAP_PX: f64 = 15.0;
-
-/// Gap between a glyph and its label, at the reference canvas.
-const LABEL_GAP_PX: f64 = 5.0;
-
-/// Padding added around a label's bounding box for the collision test.
-const LABEL_PADDING_PX: f64 = 3.0;
-
 /// Width of the hairline rule separating content from the furniture band
 /// (§7.4.5).
 const BAND_RULE_PX: f64 = 2.0;
 
-/// Plate B (§7.3).
+/// Sentinel for "no function owns this cell" in the ownership grid.
+const NO_OWNER: u32 = u32::MAX;
+
+/// Plate A (§7.3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tapestry;
 
@@ -198,10 +305,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
 
     let geometry = CellGeometry::for_file(features.input.file_size);
     let address = AddressMap::from_sections(&features.container.sections);
-    let outlined = select_outlined(&features.code.functions);
-    let field = build_field(
-        features, &palette, &seeds, params, geometry, &address, &outlined,
-    )?;
+    let field = build_field(features, &palette, &seeds, params, geometry, &address)?;
 
     let Some(region) = GridRegion::new(layout, geometry.side, opts.size) else {
         // A content square that rounds to nothing: unreachable while `--size`
@@ -211,11 +315,8 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
         return Ok(canvas.into_pixmap());
     };
 
-    // 2. Cell field.
-    paint_field(&mut canvas, region, &field, geometry.side);
-
-    // 3. Function outlines.
-    draw_outlines(&mut canvas, region, &field, &outlined, &palette, *opts);
+    // 2 and 3. The cell field, with the function seams already in it.
+    paint_field(&mut canvas, region, &field, &palette, &seeds);
 
     // 4. Entry marker.
     draw_entry_marker(
@@ -228,19 +329,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
         *opts,
     );
 
-    // 5 and 6. Constellation glyphs, then their labels.
-    let constellations = constellations(features, &address, geometry, region);
-    draw_glyphs(&mut canvas, &constellations, params, &palette, *opts);
-    draw_labels(
-        &mut canvas,
-        features,
-        &constellations,
-        region,
-        &palette,
-        *opts,
-    );
-
-    // 7. Furniture band (contents are PR 12; the rule is §7.4.5's).
+    // 5. Furniture band.
     draw_band_rule(&mut canvas, layout, &palette, *opts);
 
     Ok(canvas.into_pixmap())
@@ -262,13 +351,12 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
 /// * the region is a whole number of pixels on both axes, so cells stay square
 ///   even though `0.90 · size` and `0.97 · size` are not integers;
 /// * flooring rather than rounding the side keeps the square strictly above the
-///   furniture band, which §7.3.1 requires ("flush above the band, never
-///   overlapping it") — at 512² the band starts at y = 460.8 and the square
-///   ends at y = 460;
+///   furniture band, which §7.3.1 requires — at 512² the band starts at
+///   y = 460.8 and the square ends at y = 460;
 /// * the grid is *not* snapped to whole pixels per cell, because it cannot be:
 ///   at `k = 11` on a 2048² canvas a cell is 0.9 px. Cell edges therefore fall
-///   between pixels, and [`paint_field`] resolves that with exact integer area
-///   coverage rather than by point sampling.
+///   between pixels, and [`paint_field`] resolves that by sampling the driver
+///   field rather than by averaging finished colours (§7.3.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GridRegion {
     /// Left edge, in canvas pixels.
@@ -328,74 +416,59 @@ impl GridRegion {
             self.grid_y(f64::from(y) + 0.5),
         )
     }
+}
 
-    /// Right edge of the region, in canvas pixels.
-    fn right(self) -> f64 {
-        f64::from(self.x0) + f64::from(self.pixels)
+// ---------------------------------------------------------------------------
+// The driver field (§7.3.3 – §7.3.5)
+// ---------------------------------------------------------------------------
+
+/// The rendered grid: the **drivers**, in row-major grid order, not colours.
+///
+/// §7.3.6 is why: the renderer does not average finished colours over a cell's
+/// pixels, it interpolates the continuous quantities and takes the regions
+/// nearest-neighbour. At `k = 9` a cell is 3.6 px, and a nearest-neighbour
+/// colour field at that size reads as blocky rubble whatever the palette; a
+/// bilinear one over finished colours smears the class boundaries that are the
+/// plate's actual content. Storing drivers is what lets the two be different.
+#[derive(Debug)]
+struct Field {
+    /// Cells per axis.
+    side: usize,
+    /// Standardised tone, `[0, 1]`.
+    tone: Vec<f32>,
+    /// Chroma driver, `0..=255`.
+    chroma: Vec<u8>,
+    /// Per-function hue drift in half-degrees (§7.4.2's opclass tint).
+    drift: Vec<i8>,
+    /// Majority byte class.
+    class: Vec<u8>,
+    /// How much of its class's identity the cell earned, `0..=255`.
+    identity: Vec<u8>,
+    /// The locally enclosing class — what a small feature is an inflection of.
+    enclosing: Vec<u8>,
+    /// False when the file has no bytes at all, in which case the field is not
+    /// painted and the background stands (§7.3.8).
+    painted: bool,
+}
+
+impl Field {
+    /// An unpainted field of the right shape.
+    fn blank(side: usize) -> Self {
+        Field {
+            side,
+            tone: vec![0.0; side * side],
+            chroma: vec![0; side * side],
+            drift: vec![0; side * side],
+            class: vec![0; side * side],
+            identity: vec![255; side * side],
+            enclosing: vec![0; side * side],
+            painted: false,
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// The cell field (§7.3.3 – §7.3.5)
-// ---------------------------------------------------------------------------
-
-/// One outlined function: its position in `Features.code.functions` and
-/// whether it is canonical (§4.4.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Outlined {
-    function: u32,
-    phase1: bool,
-}
-
-/// §7.3.6's selection: 512 functions by (instr_count desc, entry_va asc).
-fn select_outlined(functions: &[Function]) -> Vec<Outlined> {
-    let mut order: Vec<(u32, u64, u32)> = functions
-        .iter()
-        .enumerate()
-        .filter_map(|(position, function)| {
-            u32::try_from(position)
-                .ok()
-                .map(|index| (function.instr_count, function.entry_va, index))
-        })
-        .collect();
-    // (instr_count desc, entry_va asc, position asc) — total, so the selection
-    // is a function of the sidecar's content and not of sort stability.
-    order.sort_unstable_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    order.truncate(MAX_OUTLINED_FUNCTIONS);
-    order
-        .into_iter()
-        .map(|(_, _, function)| Outlined {
-            function,
-            phase1: functions[function as usize].fingerprint_member,
-        })
-        .collect()
-}
-
-/// The rendered grid: one sRGB triple and one outline slot per cell, both in
-/// row-major grid order.
-#[derive(Debug)]
-struct Field {
-    colors: Vec<[u8; 3]>,
-    owner: Vec<u16>,
-}
-
-/// Every function's dominant opclass, decoded once (§7.3.5's tint).
-fn dominant_opclasses(functions: &[Function]) -> Result<Vec<Option<OpClass>>, RenderError> {
-    functions
-        .iter()
-        .map(|function| {
-            function.dominant_opclass().map_err(|error| {
-                RenderError::malformed("code.functions[].opclass_mix_b64", format!("{error}"))
-            })
-        })
-        .collect()
-}
-
-/// Walk the curve once, filling the colour and ownership grids (§7.3.3).
+/// Walk the curve once, then smooth, standardise and seam (§7.3.3 – §7.3.7).
+#[allow(clippy::too_many_lines)]
 fn build_field(
     features: &Features,
     palette: &Palette,
@@ -403,252 +476,392 @@ fn build_field(
     params: SketchParams,
     geometry: CellGeometry,
     address: &AddressMap,
-    outlined: &[Outlined],
 ) -> Result<Field, RenderError> {
     let side = geometry.side as usize;
-    let mut cell_palette = CellPalette::new(palette, params.grain_level);
-    let background = cell_palette.background();
-    let mut field = Field {
-        colors: vec![background; side * side],
-        owner: vec![NO_SLOT; side * side],
-    };
-
-    let mut class_cursor = ClassCursor::new(&features.bytes.class_map)
+    let count = geometry.count as usize;
+    let mut field = Field::blank(side);
+    // Every packed field is decoded before the early return, so a hand-edited
+    // sidecar is an input error on an empty file too (§9.6).
+    let mut runs = RunField::new(&features.bytes.class_map, geometry.bytes_per_cell())
         .map_err(|error| RenderError::malformed("bytes.class_map.runs_b64", format!("{error}")))?;
-    let mut entropy_cursor = EntropyCursor::new(&features.bytes.entropy, features.input.file_size);
-    let mut owner_sweep =
-        OwnerSweep::new(&features.code.functions, address, features.input.file_size);
-    let dominant = dominant_opclasses(&features.code.functions)?;
-    let grain = seeds.noise(LAYER_GRAIN);
-    // An empty code tier (§7.3.8), an unsupported ISA (§9.2) or raw salvage
-    // (§4.10) claims no bytes at all: no tint, no outlines, pure Tier 1 — and
-    // no reason to ask the sweep four million times.
-    let owned = !owner_sweep.is_empty();
+    let values = ValueField::new(&features.bytes.value_curve).map_err(|error| {
+        RenderError::malformed("bytes.value_curve.values_b64", format!("{error}"))
+    })?;
+    let tones = drivers::function_tones(features, address, palette)?;
+    if geometry.file_size == 0 || count == 0 {
+        return Ok(field);
+    }
 
-    // Function position → outline slot, for the grid the outline extractor
-    // reads. Functions outside the 512 cap carry NO_SLOT and are invisible to
-    // §7.3.6 while still owning their cells for §7.3.5's tint.
-    let mut slot_of = vec![NO_SLOT; features.code.functions.len()];
-    for (slot, entry) in outlined.iter().enumerate() {
-        if let (Some(target), Ok(slot)) = (
-            slot_of.get_mut(entry.function as usize),
-            u16::try_from(slot),
-        ) {
-            *target = slot;
+    let stretch = EntropyStretch::new(&features.bytes.entropy);
+    let mut entropy = EntropyCursor::new(&features.bytes.entropy, geometry.file_size);
+    let mut texture = TextureField::new(features, address);
+    let mut relocs = RelocField::new(features, address);
+    let mut owners = OwnerSweep::new(&features.code.functions, address, geometry.file_size);
+    // An empty code tier (§7.3.8), an unsupported ISA (§9.2) or raw salvage
+    // (§4.10) claims no bytes at all: no seams, no per-function drivers, a pure
+    // Tier 1 tapestry — and no reason to ask the sweep four million times.
+    let owned = !owners.is_empty();
+
+    // §7.3.9's "grain intensity lane 5", as a per-cell tone jitter drawn from
+    // §6.3's indexed noise — order-independent by construction.
+    let grain_noise = seeds.noise(LAYER_GRAIN);
+    let grain_amplitude = CELL_GRAIN * f64::from(params.grain_level) / GRAIN_LEVELS;
+
+    // Pass 1: the driver sweep, in curve order.
+    let mut class = vec![0_u8; count];
+    let mut tone = vec![0_f32; count];
+    let mut chroma = vec![0_u8; count];
+    let mut drift = vec![0_i8; count];
+    let mut identity = vec![255_u8; count];
+    let mut owner = vec![NO_OWNER; count];
+    // Curve index → grid cell, computed once: `d2xy` is cheap but it is not
+    // free at four million cells, and the recombination walks the curve again.
+    let mut grid_cell = vec![0_u32; count];
+
+    for index in 0..geometry.count {
+        let slot = index as usize;
+        let range = geometry.range(index);
+        let (x, y) = hilbert::d2xy(geometry.order, index);
+        grid_cell[slot] = y * geometry.side + x;
+
+        let mut record = Drivers::blank();
+        runs.sample(range, &mut record);
+        record.entropy = stretch.normalize(entropy.mean_q(range));
+        let (mean, deviation) = values.at(range.start + range.len() / 2);
+        record.value_mean = mean;
+        record.value_deviation = deviation;
+        texture.sample(range, &mut record);
+        relocs.sample(range, &mut record);
+        record.owner = owned.then(|| owners.owner(range)).flatten();
+
+        let function = record.owner.and_then(|index| tones.get(index as usize));
+        if let Some(function) = function {
+            if function.end > function.start {
+                #[allow(clippy::cast_precision_loss)]
+                let span = (function.end - function.start) as f64;
+                #[allow(clippy::cast_precision_loss)]
+                let at = range.start.saturating_sub(function.start) as f64;
+                record.function_phase = (at / span).clamp(0.0, 1.0);
+            }
+        }
+
+        let (cell_tone, cell_chroma) = color::drive(
+            &record,
+            function,
+            grain_noise.signed(index) * grain_amplitude,
+        );
+        class[slot] = u8::try_from(record.class.index()).unwrap_or(0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            tone[slot] = cell_tone as f32;
+            chroma[slot] = (cell_chroma * 255.0 + 0.5) as u8;
+            identity[slot] = (color::identity(record.run_scale) * 255.0 + 0.5) as u8;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            // Half-degrees, so the whole reachable drift fits an `i8`.
+            drift[slot] = (function
+                .map_or(0.0, |function| function.hue_deg * color::FUNCTION_HUE_GAIN)
+                * 2.0)
+                .clamp(-127.0, 127.0) as i8;
+        }
+        if let Some(function) = record.owner {
+            owner[slot] = function;
         }
     }
 
-    for index in 0..geometry.count {
-        let range = geometry.range(index);
-        let (x, y) = hilbert::d2xy(geometry.order, index);
-        let cell = y as usize * side + x as usize;
-        if range.is_empty() {
-            // Past EOF: background (§7.3.1). The cursors are monotone and this
-            // cell has no bytes, so there is nothing for them to advance over.
-            continue;
+    // Pass 2: the enclosing class, a sliding majority over ±90 cells of the
+    // curve (§7.3.5 item 4).
+    //
+    // A first attempt blended small features toward a single *global* neutral,
+    // which fixed the code field and wrecked the string block: a 4-byte run
+    // inside a teal string region got a warm neutral and became a white speck.
+    // What a small feature should be an inflection *of* is its own
+    // surroundings, so the blend target is the local majority.
+    let enclosing = enclosing_classes(&class);
+
+    // Pass 3: multi-scale recombination — **grid** space for the two structural
+    // radii, curve space only for the long low-weight term (§7.3.5 item 5).
+    let curve_wide = crate::tone::box_blur(&tone, count, 1, CURVE_RADIUS);
+    let mut grid = vec![0.0_f32; side * side];
+    for slot in 0..count {
+        grid[grid_cell[slot] as usize] = tone[slot];
+    }
+    let soft = crate::tone::box_blur(&grid, side, side, SOFT_RADIUS);
+    let mid = crate::tone::box_blur(&grid, side, side, MID_RADIUS);
+    let weight_raw = (1.0 - WEIGHT_CURVE - WEIGHT_MID - WEIGHT_SOFT).max(0.0);
+
+    // Pass 4: per-class σ-standardisation (§7.3.5 item 3), through the
+    // foundation's own implementation and its two floors.
+    let mut distribution = vec![Distribution::new(); drivers::CLASS_COUNT];
+    for slot in 0..count {
+        let cell = grid_cell[slot] as usize;
+        let base = WEIGHT_CURVE * f64::from(curve_wide[slot])
+            + WEIGHT_MID * f64::from(mid[cell])
+            + WEIGHT_SOFT * f64::from(soft[cell])
+            + weight_raw * f64::from(tone[slot]);
+        let recombined =
+            (base + SHARPEN * (f64::from(soft[cell]) - f64::from(mid[cell]))).clamp(0.0, 1.0);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            tone[slot] = recombined as f32;
         }
-        // A cell inside the file that the class map does not reach can only
-        // come from a sidecar `Features::verify` would reject (§3.4's gap-free
-        // rule); `Data` — "the default for mapped, unclassified bytes" (§3.6) —
-        // is the truthful fallback, because the bytes do exist.
-        let class = class_cursor.majority(range).unwrap_or(ByteClass::Data);
-        let entropy_q = entropy_cursor.mean_q(range).unwrap_or(0);
-        let owner = owned.then(|| owner_sweep.owner(range)).flatten();
-        let tint = owner.and_then(|function| dominant.get(function as usize).copied().flatten());
-        let grain_step = cell_palette.grain_step(grain, index);
-        field.colors[cell] = cell_palette.color(class, tint, grain_step, entropy_q);
-        if let Some(function) = owner {
-            field.owner[cell] = slot_of.get(function as usize).copied().unwrap_or(NO_SLOT);
+        distribution[usize::from(class[slot]).min(drivers::CLASS_COUNT - 1)].add(recombined);
+    }
+    let parameters = Standardization::tapestry();
+    let stretches: Vec<_> = distribution
+        .iter()
+        .map(|distribution| distribution.stretch(parameters))
+        .collect();
+
+    for slot in 0..count {
+        let cell = grid_cell[slot] as usize;
+        let class_slot = usize::from(class[slot]).min(drivers::CLASS_COUNT - 1);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            field.tone[cell] = stretches[class_slot].apply(f64::from(tone[slot])) as f32;
         }
+        field.chroma[cell] = chroma[slot];
+        field.drift[cell] = drift[slot];
+        field.class[cell] = class[slot];
+        field.identity[cell] = identity[slot];
+        field.enclosing[cell] = enclosing[slot];
+    }
+    field.painted = true;
+
+    // Pass 5: §7.3.7's function seams, in the field rather than on top of it.
+    if owned {
+        let mut owner_grid = vec![NO_OWNER; side * side];
+        for slot in 0..count {
+            owner_grid[grid_cell[slot] as usize] = owner[slot];
+        }
+        draw_seams(&mut field, &owner_grid);
     }
 
     Ok(field)
 }
 
-// ---------------------------------------------------------------------------
-// Painting the field (§7.3.9 step 2)
-// ---------------------------------------------------------------------------
-
-/// Per-axis area coverage between the pixel grid and the cell grid.
-///
-/// Both grids are uniform over the same span, so coverage is exact in
-/// integers: working in units of `1/(pixels · cells)` of the side, pixel `i`
-/// spans `[i·cells, (i+1)·cells)` and cell `j` spans `[j·pixels, (j+1)·pixels)`.
-/// Every weight is an integer and each pixel's weights sum to exactly `cells`,
-/// so the resampling below has no floating point in it at all — the field is
-/// bit-identical across the three golden triples before tiny-skia is involved.
-#[derive(Debug)]
-struct Coverage {
-    /// First cell each pixel overlaps.
-    first: Vec<u32>,
-    /// Start of each pixel's weights in `weights`.
-    offsets: Vec<u32>,
-    /// Flattened weights.
-    weights: Vec<u32>,
-}
-
-impl Coverage {
-    fn new(pixels: u32, cells: u32) -> Self {
-        let p = u64::from(pixels);
-        let n = u64::from(cells);
-        let mut first = Vec::with_capacity(pixels as usize);
-        let mut offsets = Vec::with_capacity(pixels as usize + 1);
-        let mut weights = Vec::new();
-        for pixel in 0..p {
-            let lo = pixel * n;
-            let hi = lo + n;
-            let start = lo / p;
-            first.push(u32::try_from(start).unwrap_or(0));
-            offsets.push(u32::try_from(weights.len()).unwrap_or(u32::MAX));
-            let mut cell = start;
-            while cell < n && cell * p < hi {
-                let overlap = ((cell + 1) * p).min(hi) - (cell * p).max(lo);
-                weights.push(u32::try_from(overlap).unwrap_or(u32::MAX));
-                cell += 1;
+/// §7.3.5 item 4's enclosing class: the majority over ±[`ENCLOSING_RADIUS`]
+/// cells of the curve, as one sliding window.
+fn enclosing_classes(class: &[u8]) -> Vec<u8> {
+    let count = class.len();
+    let mut enclosing = vec![0_u8; count];
+    let mut window = [0_u32; drivers::CLASS_COUNT];
+    let (mut low, mut high) = (0_usize, 0_usize);
+    for (slot, majority) in enclosing.iter_mut().enumerate() {
+        let want_high = (slot + ENCLOSING_RADIUS + 1).min(count);
+        let want_low = slot.saturating_sub(ENCLOSING_RADIUS);
+        while high < want_high {
+            window[usize::from(class[high]).min(drivers::CLASS_COUNT - 1)] += 1;
+            high += 1;
+        }
+        while low < want_low {
+            window[usize::from(class[low]).min(drivers::CLASS_COUNT - 1)] -= 1;
+            low += 1;
+        }
+        // Argmax with a strict `>` in class order — §7.3.3's tie rule again.
+        let (mut best, mut best_count) = (0_usize, 0_u32);
+        for (index, count) in window.iter().copied().enumerate() {
+            if count > best_count {
+                best = index;
+                best_count = count;
             }
         }
-        offsets.push(u32::try_from(weights.len()).unwrap_or(u32::MAX));
-        Coverage {
-            first,
-            offsets,
-            weights,
-        }
+        *majority = u8::try_from(best).unwrap_or(0);
     }
-
-    /// `(first cell, weights)` for one pixel.
-    fn entry(&self, pixel: usize) -> (usize, &[u32]) {
-        let from = self.offsets[pixel] as usize;
-        let to = self.offsets[pixel + 1] as usize;
-        (self.first[pixel] as usize, &self.weights[from..to])
-    }
+    enclosing
 }
 
-/// Round half up, in `u64` — the same rule as
-/// [`round_half_up_div`](exeviz_core::features::quant::round_half_up_div),
-/// which `the_channel_rounding_is_the_schemas_rule` holds it to.
-fn round_channel(weighted: u64, total: u64) -> u8 {
-    if total == 0 {
-        return 0;
-    }
-    let value = (2 * weighted + total) / (2 * total);
-    u8::try_from(value.min(255)).unwrap_or(255)
-}
-
-/// Resample the cell grid onto the pixel grid and write it into the canvas
-/// (§7.3.9 step 2).
+/// §7.3.7's function seams: a one-cell darkening at every ownership boundary.
 ///
-/// The field is written straight into the pixmap rather than drawn as four
-/// million rectangles: at `k = 11` the cells are sub-pixel, so a path per cell
-/// would be both far slower and *less* faithful — an exact area average is the
-/// picture a byteplot means, at every ratio of cells to pixels. Cells are
-/// opaque, so premultiplied and straight alpha coincide and no compositing is
-/// skipped by writing directly.
-fn paint_field(canvas: &mut Canvas, region: GridRegion, field: &Field, cells: u32) {
-    let n = cells as usize;
-    let coverage = Coverage::new(region.pixels, cells);
-    let total = u64::from(cells) * u64::from(cells);
-    let canvas_size = canvas.size() as usize;
-    let pixmap = canvas.pixmap_mut();
-    let pixels = pixmap.pixels_mut();
-
-    for py in 0..region.pixels as usize {
-        let (cell_y, weights_y) = coverage.entry(py);
-        let row = (region.y0 as usize + py) * canvas_size + region.x0 as usize;
-        for px in 0..region.pixels as usize {
-            let (cell_x, weights_x) = coverage.entry(px);
-            let rgb = if weights_x.len() == 1 && weights_y.len() == 1 {
-                // The common case while upsampling: the pixel is inside one
-                // cell, so the average is that cell.
-                field.colors[cell_y * n + cell_x]
-            } else {
-                let mut acc = [0_u64; 3];
-                for (dy, &wy) in weights_y.iter().enumerate() {
-                    let base = (cell_y + dy) * n + cell_x;
-                    for (dx, &wx) in weights_x.iter().enumerate() {
-                        let color = field.colors[base + dx];
-                        let weight = u64::from(wy) * u64::from(wx);
-                        acc[0] += weight * u64::from(color[0]);
-                        acc[1] += weight * u64::from(color[1]);
-                        acc[2] += weight * u64::from(color[2]);
-                    }
-                }
-                [
-                    round_channel(acc[0], total),
-                    round_channel(acc[1], total),
-                    round_channel(acc[2], total),
-                ]
-            };
-            pixels[row + px] =
-                tiny_skia::ColorU8::from_rgba(rgb[0], rgb[1], rgb[2], 255).premultiply();
+/// > 512 white 1 px accent hairlines over the code region read as scratches.
+/// > What they carried is drawn *in* the field instead […] the leading in a
+/// > stained-glass window rather than a pen line over a painting. It reads as
+/// > cellular structure and it is what makes the code region legible as "where
+/// > things are".
+///
+/// Marked first and applied second, so a seam is a property of the *original*
+/// ownership and a run of boundaries cannot darken itself twice.
+fn draw_seams(field: &mut Field, owner: &[u32]) {
+    let side = field.side;
+    let mut seam = vec![false; side * side];
+    for y in 0..side {
+        for x in 0..side {
+            let here = y * side + x;
+            let owns = owner[here];
+            let across = x + 1 < side && owner[here + 1] != owns;
+            let below = y + 1 < side && owner[here + side] != owns;
+            seam[here] = across || below;
+        }
+    }
+    for (cell, marked) in seam.iter().copied().enumerate() {
+        if marked {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                field.tone[cell] = (f64::from(field.tone[cell]) * (1.0 - SEAM_WEIGHT)) as f32;
+            }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Outlines (§7.3.6)
+// Painting the field (§7.3.6, §7.3.9 step 2)
 // ---------------------------------------------------------------------------
 
-/// Stroke every outlined function's boundary (§7.3.9 step 3).
-fn draw_outlines(
+/// Resample the driver field onto the pixel grid and write it into the canvas.
+///
+/// §7.3.6, in full:
+///
+/// > The renderer does not average finished colours over a cell's pixels. It
+/// > stores the driver record per cell and, **per pixel**, takes **tone and
+/// > chroma bilinearly** between cell centres while taking **class
+/// > nearest-neighbour**, with the sample position dithered by ~0.3 of a cell
+/// > from the plate's `"grain"` layer noise. Continuous quantities are
+/// > interpolated because they are continuous; region borders stay crisp
+/// > because they are borders; and every cell edge — including the Hilbert
+/// > quadrant seams, which v1 rendered as visible rectangles — is ragged rather
+/// > than ruled. A ±3% aperiodic pixel grain over the top unifies the surface;
+/// > its period is unrelated to the cell lattice so it cannot beat against it.
+///
+/// The dither and the grain are three draws of the foundation's value noise
+/// ([`field::Noise`](crate::field::Noise)) at decorrelating offsets, seeded from
+/// the plate's `"grain"` layer (§6.1). Cells are opaque, so premultiplied and
+/// straight alpha coincide and writing straight into the pixmap skips no
+/// compositing.
+fn paint_field(
     canvas: &mut Canvas,
     region: GridRegion,
     field: &Field,
-    outlined: &[Outlined],
     palette: &Palette,
-    opts: RenderOpts,
+    seeds: &PlateSeeds,
 ) {
-    if outlined.is_empty() {
+    if !field.painted {
         return;
     }
-    let extracted = outlines::extract(&field.owner, region.cells, outlined.len());
-    let width = opts.px(OUTLINE_WIDTH_PX);
-    for (slot, entry) in outlined.iter().enumerate() {
-        let mut builder = PathBuilder::new();
-        for run in &extracted.vertical[slot] {
-            let x = region.grid_x(f64::from(run.axis));
-            builder.move_to(x as f32, region.grid_y(f64::from(run.from)) as f32);
-            builder.line_to(x as f32, region.grid_y(f64::from(run.to)) as f32);
+    let cells = field.side;
+    let mut cell_palette = CellPalette::new(palette);
+    let noise = Noise::from_seed(&seeds.layer_seed(LAYER_GRAIN));
+    let scale = f64::from(region.cells) / f64::from(region.pixels);
+    let dither = DITHER_CELLS * scale.max(DITHER_SCALE_FLOOR);
+    let canvas_size = canvas.size() as usize;
+    let last = cells.saturating_sub(1);
+    let clamp_cell = |value: isize| -> usize {
+        #[allow(clippy::cast_possible_wrap)]
+        {
+            value.clamp(0, last as isize) as usize
         }
-        for run in &extracted.horizontal[slot] {
-            let y = region.grid_y(f64::from(run.axis));
-            builder.move_to(region.grid_x(f64::from(run.from)) as f32, y as f32);
-            builder.line_to(region.grid_x(f64::from(run.to)) as f32, y as f32);
+    };
+
+    let pixmap = canvas.pixmap_mut();
+    let pixels = pixmap.pixels_mut();
+    for py in 0..region.pixels as usize {
+        let row = (region.y0 as usize + py) * canvas_size + region.x0 as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let pixel_y = py as f64;
+        let grid_y = (pixel_y + 0.5) * scale;
+        for px in 0..region.pixels as usize {
+            #[allow(clippy::cast_precision_loss)]
+            let pixel_x = px as f64;
+            let grid_x = (pixel_x + 0.5) * scale;
+
+            let sample = |offset: (f64, f64), frequency: f64| -> f64 {
+                noise.signed(
+                    pixel_x * frequency + offset.0,
+                    pixel_y * frequency + offset.1,
+                )
+            };
+            let sx = grid_x + sample(NOISE_OFFSETS[0], DITHER_FREQUENCY) * dither;
+            let sy = grid_y + sample(NOISE_OFFSETS[1], DITHER_FREQUENCY) * dither;
+
+            // Class, identity and hue drift: nearest cell, so a region border
+            // stays a border; the dither is what makes it ragged rather than
+            // ruled.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let here = (sy.max(0.0) as usize).min(last) * cells + (sx.max(0.0) as usize).min(last);
+
+            // Tone and chroma: bilinear between cell centres.
+            let (fx, fy) = (sx - 0.5, sy - 0.5);
+            let (x0, y0) = (libm::floor(fx), libm::floor(fy));
+            let (tx, ty) = (fx - x0, fy - y0);
+            #[allow(clippy::cast_possible_truncation)]
+            let (x0, y0) = (x0 as isize, y0 as isize);
+            let (ax, bx) = (clamp_cell(x0), clamp_cell(x0 + 1));
+            let (ay, by) = (clamp_cell(y0), clamp_cell(y0 + 1));
+            let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+            let bilinear = |at: &dyn Fn(usize) -> f64| {
+                lerp(
+                    lerp(at(ay * cells + ax), at(ay * cells + bx), tx),
+                    lerp(at(by * cells + ax), at(by * cells + bx), tx),
+                    ty,
+                )
+            };
+            let tone = bilinear(&|cell| f64::from(field.tone[cell]));
+            let chroma = bilinear(&|cell| f64::from(field.chroma[cell])) / 255.0;
+
+            // §7.3.5 item 4: blend between the enclosing class's ramp and this
+            // cell's own by the identity its feature size earned.
+            let drift = f64::from(field.drift[here]) / 2.0;
+            let own = cell_palette.color(usize::from(field.class[here]), tone, chroma, drift);
+            let earned = u32::from(field.identity[here]);
+            let rgb = if earned == 255 {
+                own
+            } else {
+                let base =
+                    cell_palette.color(usize::from(field.enclosing[here]), tone, chroma, drift);
+                let mix = |a: u8, b: u8| -> u8 {
+                    // Round-half-up over the 0..255 weight, the same rounding
+                    // rule the schema uses (§4.3).
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        ((u32::from(a) * (255 - earned) + u32::from(b) * earned + 127) / 255) as u8
+                    }
+                };
+                [
+                    mix(base[0], own[0]),
+                    mix(base[1], own[1]),
+                    mix(base[2], own[2]),
+                ]
+            };
+
+            // The ground grain: the one thing on the plate that is not data. It
+            // unifies the surface the way paper does in a print, and §7.2.1
+            // corollary 1 exempts it by name.
+            let grain = 1.0 + sample(NOISE_OFFSETS[2], PIXEL_GRAIN_FREQUENCY) * PIXEL_GRAIN;
+            let shade = |value: u8| -> u8 {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                {
+                    (f64::from(value) * grain + 0.5).clamp(0.0, 255.0) as u8
+                }
+            };
+            pixels[row + px] =
+                tiny_skia::ColorU8::from_rgba(shade(rgb[0]), shade(rgb[1]), shade(rgb[2]), 255)
+                    .premultiply();
         }
-        let Some(path) = builder.finish() else {
-            continue;
-        };
-        // §4.4.3: phase-2 finds draw at 45% alpha, so uncertainty is visible in
-        // the artwork rather than only in the sidecar.
-        let alpha = if entry.phase1 { 1.0 } else { PHASE2_ALPHA };
-        canvas.stroke_path(&path, palette.accent().to_color_alpha(alpha), width);
     }
 }
 
 // ---------------------------------------------------------------------------
-// Entry marker and constellations (§7.3.7)
+// Entry marker (§7.3.7) and the band rule (§7.4.5)
 // ---------------------------------------------------------------------------
 
-/// The grid cell holding a file offset.
+/// The grid cell holding a file offset — the inverse of §7.3.1's cell map.
 fn cell_at_offset(geometry: CellGeometry, offset: u64) -> Option<(u32, u32)> {
-    if offset >= geometry.file_size {
-        return None;
-    }
-    let index = offset / geometry.bytes_per_cell;
-    (index < geometry.count).then(|| hilbert::d2xy(geometry.order, index))
+    geometry
+        .index_of(offset)
+        .map(|index| hilbert::d2xy(geometry.order, index))
 }
 
-/// The entry point's marker (§7.3.9 step 4).
+/// The entry point's marker (§7.3.9 step 4) — the only mark on the plate that
+/// points at a single byte.
 ///
-/// Drawn only when the input **has** an entry point, which is two conditions
-/// rather than §7.3.7's one.
+/// Drawn only when the input **has** an entry point, which §7.3.7 states as two
+/// conditions and both are normative:
 ///
-/// * `format != Raw`, as §7.3.7 states: a raw-salvage input (§4.10) has no
-///   container and hence no entry.
-/// * `entry_va != 0`. §7.3.7 gives the Raw gate its reason — "`entry_va = 0`
-///   must not paint a false marker" — and that reason is not particular to raw salvage:
-///   **a shared object with `e_entry = 0` is the ordinary case**, and a PE DLL
-///   with `AddressOfEntryPoint = 0` is too. Neither VA is an address; zero is
-///   how both formats spell "there is no entry point".
+/// * `format != Raw`: a raw-salvage input (§4.10) has no container and hence no
+///   entry.
+/// * `entry_va != 0`. **A shared object with `e_entry = 0` is the ordinary
+///   case**, and a PE DLL with `AddressOfEntryPoint = 0` is too. Neither VA is
+///   an address; zero is how both formats spell "there is no entry point".
 ///
 ///   Left ungated this is worse than a marker at cell 0, because §4.8's map is
 ///   built from *every* section and non-allocated sections (`.comment`,
@@ -658,7 +871,7 @@ fn cell_at_offset(geometry: CellGeometry, offset: u64) -> Option<(u32, u32)> {
 ///   zero — so the gate cannot suppress a true marker.
 ///
 /// A VA that translates to no file byte — a hand-edited sidecar, or an entry in
-/// BSS — draws nothing either, for the same reason §7.3.2 does not outline BSS.
+/// BSS — draws nothing either, for the same reason §7.3.2 does not draw BSS.
 fn draw_entry_marker(
     canvas: &mut Canvas,
     features: &Features,
@@ -683,174 +896,8 @@ fn draw_entry_marker(
     }
 }
 
-/// One import's constellation: where its glyph landed.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Constellation {
-    import: u32,
-    center: Point,
-}
-
-/// Place one glyph per import that has a thunk (§7.3.7).
-///
-/// An import with several thunks uses its **lowest VA** one, matching §7.2.7's
-/// "first thunk VA"; `thunks` is sorted by VA (§3.9), so that is the first
-/// record naming the import.
-fn constellations(
-    features: &Features,
-    address: &AddressMap,
-    geometry: CellGeometry,
-    region: GridRegion,
-) -> Vec<Constellation> {
-    let imports = &features.container.imports;
-    if imports.is_empty() {
-        return Vec::new();
-    }
-    let mut first_thunk: Vec<Option<u64>> = vec![None; imports.len()];
-    for thunk in &features.code.thunks {
-        let Thunk { va, import, .. } = *thunk;
-        if let Some(slot) = first_thunk.get_mut(import as usize) {
-            if slot.is_none() {
-                *slot = Some(va);
-            }
-        }
-    }
-    let mut placed = Vec::new();
-    for (index, va) in first_thunk.iter().enumerate() {
-        let Some(va) = *va else { continue };
-        let Some(offset) = address.file_off(va) else {
-            continue;
-        };
-        let Some((x, y)) = cell_at_offset(geometry, offset) else {
-            continue;
-        };
-        let Ok(import) = u32::try_from(index) else {
-            continue;
-        };
-        placed.push(Constellation {
-            import,
-            center: region.cell_center(x, y),
-        });
-    }
-    placed
-}
-
-/// Stroke the constellation glyphs (§7.3.9 step 5).
-fn draw_glyphs(
-    canvas: &mut Canvas,
-    constellations: &[Constellation],
-    params: SketchParams,
-    palette: &Palette,
-    opts: RenderOpts,
-) {
-    if constellations.is_empty() {
-        return;
-    }
-    let radius = opts.px(GLYPH_RADIUS_PX);
-    let width = opts.px(GLYPH_WIDTH_PX);
-    let color = palette.accent().to_color_alpha(0.85);
-    let mut builder = PathBuilder::new();
-    for constellation in constellations {
-        if let Some(path) = overlay::glyph_path(params.glyph_set, constellation.center, radius) {
-            builder.push_path(&path);
-        }
-    }
-    if let Some(path) = builder.finish() {
-        canvas.stroke_path(&path, color, width);
-    }
-}
-
-/// Label the top imports, greedily, skipping any that would collide
-/// (§7.3.9 step 6).
-fn draw_labels(
-    canvas: &mut Canvas,
-    features: &Features,
-    constellations: &[Constellation],
-    region: GridRegion,
-    palette: &Palette,
-    opts: RenderOpts,
-) {
-    let imports = &features.container.imports;
-    // §7.3.7's order: (call_count desc, library asc, symbol asc). Total on
-    // values, so the label set is a function of the sidecar.
-    let mut candidates: Vec<&Constellation> = constellations.iter().collect();
-    candidates.sort_by(|a, b| {
-        let left = imports.get(a.import as usize);
-        let right = imports.get(b.import as usize);
-        let key = |import: Option<&Import>| {
-            import.map(|import| {
-                (
-                    core::cmp::Reverse(import.call_count),
-                    import.library.clone(),
-                    import.symbol.clone(),
-                )
-            })
-        };
-        key(left)
-            .cmp(&key(right))
-            .then_with(|| a.import.cmp(&b.import))
-    });
-    candidates.truncate(MAX_LABELS);
-
-    let cap = opts.px(LABEL_CAP_PX);
-    let gap = opts.px(LABEL_GAP_PX);
-    let radius = opts.px(GLYPH_RADIUS_PX);
-    let padding = opts.px(LABEL_PADDING_PX);
-    let color = palette.accent().to_color_alpha(0.9);
-    let width = font::stroke_width_px(cap);
-    let mut placed: Vec<Rect> = Vec::with_capacity(MAX_LABELS);
-
-    for constellation in candidates {
-        let Some(import) = imports.get(constellation.import as usize) else {
-            continue;
-        };
-        let text = font::middle_truncate(&import.qualified_name(), LABEL_MAX_CHARS);
-        if text.is_empty() {
-            continue;
-        }
-        let baseline = constellation.center.y + cap * 0.4;
-        // Right of the glyph by default; mirrored to the left when the label
-        // would run out of the content square. Both choices are functions of
-        // the geometry, so the layout is reproducible.
-        let width_px = font::text_width_px(&text, cap);
-        let right_origin = Point::new(constellation.center.x + radius + gap, baseline);
-        let origin = if right_origin.x + width_px <= region.right() {
-            right_origin
-        } else {
-            Point::new(constellation.center.x - radius - gap - width_px, baseline)
-        };
-        let Some(bounds) = font::text_bounds(&text, origin, cap) else {
-            continue;
-        };
-        let padded = Rect::from_ltrb(
-            bounds.left() - padding as f32,
-            bounds.top() - padding as f32,
-            bounds.right() + padding as f32,
-            bounds.bottom() + padding as f32,
-        )
-        .unwrap_or(bounds);
-        if placed.iter().any(|other| overlaps(*other, padded)) {
-            // §7.3.7's greedy rule: the tick — here, the glyph — remains and
-            // the label is dropped.
-            continue;
-        }
-        if let Some(path) = font::text_path(&text, origin, cap) {
-            canvas.stroke_path(&path, color, width);
-            placed.push(padded);
-        }
-    }
-}
-
-/// Do two rectangles overlap? Touching edges do not.
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.left() < b.right() && b.left() < a.right() && a.top() < b.bottom() && b.top() < a.bottom()
-}
-
 /// The hairline rule that separates the content from the furniture band
-/// (§7.4.5, §7.3.9 step 7).
-///
-/// The band's *contents* are PR 12; what the tapestry owes today is the
-/// separation §7.4.5 describes, so the plate's geometry reads as a poster
-/// rather than as a square that happens to stop early.
+/// (§7.4.5, §7.3.9 step 5).
 fn draw_band_rule(canvas: &mut Canvas, layout: Layout, palette: &Palette, opts: RenderOpts) {
     let Some(top) = layout.band_top() else {
         return;
@@ -867,7 +914,7 @@ fn draw_band_rule(canvas: &mut Canvas, layout: Layout, palette: &Palette, opts: 
 
 #[cfg(test)]
 mod tests {
-    use exeviz_core::features::quant::round_half_up_div;
+    use exeviz_core::features::ByteClass;
 
     use super::*;
     use crate::plate::MIN_SIZE;
@@ -880,17 +927,11 @@ mod tests {
     fn plate_identity_is_the_documented_one() {
         let plate = Tapestry;
         assert_eq!(plate.id(), "tapestry");
-        assert_eq!(plate.version(), 1);
+        assert_eq!(plate.version(), 2, "§14.3 fixes the tapestry at 2");
         assert_eq!(plate.version(), PLATE_VERSION);
-        assert!(!plate.description().is_empty());
-    }
-
-    #[test]
-    fn the_caps_are_the_ones_the_design_fixes() {
-        // §7.3.6, §7.3.7 and §12.3; each bounds a dimension that would
-        // otherwise scale with the input.
-        assert_eq!(MAX_OUTLINED_FUNCTIONS, 512);
-        assert_eq!(MAX_LABELS, 24);
+        assert!(plate.description().contains("Hilbert"));
+        // §7.2.4: a plate's description says whether it is a map or a summary.
+        assert!(plate.description().contains("map"));
     }
 
     #[test]
@@ -928,125 +969,126 @@ mod tests {
         }
     }
 
+    /// §7.3.5 item 4's blend target is the *local* majority, and the sliding
+    /// window is what makes it one.
     #[test]
-    fn coverage_weights_are_exact_and_sum_to_the_cell_count() {
-        for (pixels, cells) in [
-            (460_u32, 64_u32),
-            (1_843, 2_048),
-            (7_372, 2_048),
-            (512, 512),
-            (100, 7),
-            (7, 100),
-        ] {
-            let coverage = Coverage::new(pixels, cells);
-            for pixel in 0..pixels as usize {
-                let (first, weights) = coverage.entry(pixel);
-                let sum: u64 = weights.iter().map(|&w| u64::from(w)).sum();
+    fn the_enclosing_class_is_the_local_majority() {
+        let code = u8::try_from(ByteClass::Code.index()).expect("13 classes");
+        let data = u8::try_from(ByteClass::Data.index()).expect("13 classes");
+        let string = u8::try_from(ByteClass::AsciiString.index()).expect("13 classes");
+
+        // A single `Data` cell inside a long code run is enclosed by code…
+        let mut class = vec![code; 1_000];
+        class[500] = data;
+        let enclosing = enclosing_classes(&class);
+        assert_eq!(enclosing[500], code);
+
+        // …and the same cell inside a string block is enclosed by strings,
+        // which is the case that killed the global-neutral first attempt.
+        let mut class = vec![string; 1_000];
+        class[500] = data;
+        assert_eq!(enclosing_classes(&class)[500], string);
+
+        // A window straddling a boundary follows the side it is on.
+        let mut class = vec![code; 1_000];
+        class[500..].fill(string);
+        let enclosing = enclosing_classes(&class);
+        assert_eq!(enclosing[100], code);
+        assert_eq!(enclosing[900], string);
+
+        // Degenerate inputs are answers, not panics.
+        assert!(enclosing_classes(&[]).is_empty());
+        assert_eq!(enclosing_classes(&[data]), vec![data]);
+        // A class index no schema can produce is clamped rather than indexed.
+        assert_eq!(enclosing_classes(&[250, 250]).len(), 2);
+    }
+
+    /// A seam is a property of the ownership grid, one cell wide, on the
+    /// boundary side.
+    #[test]
+    fn seams_darken_exactly_the_boundary_cells() {
+        let side = 4;
+        let mut field = Field::blank(side);
+        field.tone.fill(1.0);
+        field.painted = true;
+        // Left half owned by function 0, right half by function 1.
+        let mut owner = vec![0_u32; side * side];
+        for y in 0..side {
+            for x in 2..side {
+                owner[y * side + x] = 1;
+            }
+        }
+        draw_seams(&mut field, &owner);
+        for y in 0..side {
+            for x in 0..side {
+                let darkened = field.tone[y * side + x] < 1.0;
                 assert_eq!(
-                    sum,
-                    u64::from(cells),
-                    "pixels={pixels} cells={cells} pixel={pixel}"
+                    darkened,
+                    x == 1,
+                    "cell ({x}, {y}) is {}",
+                    field.tone[y * side + x]
                 );
-                assert!(
-                    first + weights.len() <= cells as usize,
-                    "coverage ran past the grid"
-                );
-                assert!(weights.iter().all(|&w| w > 0), "empty weight");
             }
         }
+        // One cell, one darkening: the seam is not applied twice.
+        assert!((f64::from(field.tone[1]) - (1.0 - SEAM_WEIGHT)).abs() < 1e-6);
+
+        // A field with one owner has no seams at all.
+        let mut field = Field::blank(side);
+        field.tone.fill(1.0);
+        draw_seams(&mut field, &vec![7_u32; side * side]);
+        assert!(field.tone.iter().all(|tone| (*tone - 1.0).abs() < 1e-9));
     }
 
+    /// The recombination weights are a partition: the raw signal keeps whatever
+    /// the three smoothed terms do not take, so the mix cannot brighten or
+    /// darken the plate as a whole.
     #[test]
-    fn coverage_is_a_partition_of_every_cell_too() {
-        // The transpose of the property above: summed over pixels, each cell
-        // contributes exactly `pixels` units, so no cell is dropped or
-        // double-counted while downsampling.
-        let (pixels, cells) = (1_843_u32, 2_048_u32);
-        let coverage = Coverage::new(pixels, cells);
-        let mut per_cell = vec![0_u64; cells as usize];
-        for pixel in 0..pixels as usize {
-            let (first, weights) = coverage.entry(pixel);
-            for (offset, &weight) in weights.iter().enumerate() {
-                per_cell[first + offset] += u64::from(weight);
-            }
-        }
-        assert!(per_cell.iter().all(|&total| total == u64::from(pixels)));
-    }
-
-    #[test]
-    fn the_channel_rounding_is_the_schemas_rule() {
-        // §4.3's round-half-up, in u64 rather than u128 because the field's
-        // accumulator cannot overflow one. The schema's version is the
-        // definition; this is the same arithmetic.
-        for (weighted, total) in [
-            (0_u64, 1_u64),
-            (1, 2),
-            (3, 2),
-            (255 * 4_194_304, 4_194_304),
-            (127 * 9 + 4, 9),
-        ] {
-            let expected = round_half_up_div(u128::from(weighted), u128::from(total))
-                .expect("non-zero denominator");
-            assert_eq!(
-                u128::from(round_channel(weighted, total)),
-                expected.min(255)
-            );
-        }
-        assert_eq!(round_channel(1, 0), 0, "a zero denominator must not divide");
-    }
-
-    #[test]
-    fn outline_selection_is_the_documented_total_order() {
-        let mut functions = Vec::new();
-        for (entry_va, instr_count) in [(0x30, 10_u32), (0x10, 10), (0x20, 99), (0x40, 1)] {
-            let mut function = sample_function(entry_va);
-            function.instr_count = instr_count;
-            functions.push(function);
-        }
-        let selected = select_outlined(&functions);
-        // (instr_count desc, entry_va asc): 0x20 (99), then 0x10 and 0x30 (10
-        // each, lower VA first), then 0x40.
-        assert_eq!(
-            selected.iter().map(|s| s.function).collect::<Vec<_>>(),
-            vec![2, 1, 0, 3]
+    fn the_recombination_weights_sum_to_one() {
+        let raw = 1.0 - WEIGHT_CURVE - WEIGHT_MID - WEIGHT_SOFT;
+        assert!(raw > 0.0, "the smoothed terms have taken the whole mix");
+        assert!(
+            (WEIGHT_CURVE + WEIGHT_MID + WEIGHT_SOFT + raw - 1.0).abs() < 1e-12,
+            "the weights are not a partition"
         );
-    }
-
-    #[test]
-    fn the_outline_cap_binds_at_512() {
-        let functions: Vec<Function> = (0..600_u64).map(|i| sample_function(i * 16)).collect();
-        assert_eq!(select_outlined(&functions).len(), MAX_OUTLINED_FUNCTIONS);
-    }
-
-    fn sample_function(entry_va: u64) -> Function {
-        Function {
-            index: 0,
-            entry_va,
-            ranges: vec![(entry_va, 16)],
-            claimed_len: 16,
-            name: None,
-            discovery: exeviz_core::features::Discovery::Symbol,
-            fingerprint_member: true,
-            norm_hash: "0".repeat(32),
-            instr_count: 4,
-            basic_blocks: 1,
-            cfg_edges: 0,
-            cyclomatic: 1,
-            loop_depth_max: 0,
-            branch_count: 0,
-            opclass_mix_b64: Function::encode_opclass_mix(&[0; 16]),
-            len_hist: [0; 15],
-            callees_out: 0,
-            callers_in: 0,
+        // The structural smoothing is in *grid* space and the curve-space term
+        // is the small one — §7.3.5 item 5's whole point.
+        const {
+            assert!(WEIGHT_CURVE < WEIGHT_SOFT && WEIGHT_CURVE < WEIGHT_MID);
+            assert!(SOFT_RADIUS < MID_RADIUS);
         }
     }
 
+    /// The constants that decide pixels, pinned by value. Every one was an
+    /// `EXEVIZ_*` environment variable in the rescue prototype.
     #[test]
-    fn rectangles_that_merely_touch_do_not_collide() {
-        let a = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0).unwrap();
-        let b = Rect::from_ltrb(10.0, 0.0, 20.0, 10.0).unwrap();
-        let c = Rect::from_ltrb(9.0, 9.0, 20.0, 20.0).unwrap();
-        assert!(!overlaps(a, b));
-        assert!(overlaps(a, c));
+    fn the_output_defining_constants_are_the_prototypes() {
+        assert_eq!(CURVE_RADIUS, 260);
+        // The two grid radii are the prototype's *scales* through the shared
+        // three-pass kernel, not the prototype's literal numbers: see
+        // `SOFT_RADIUS`. `r(r+1)` here against `r(r+1)/3` there.
+        assert_eq!(SOFT_RADIUS, 1);
+        assert_eq!(MID_RADIUS, 4);
+        assert_eq!(SOFT_RADIUS * (SOFT_RADIUS + 1), 2 * (2 + 1) / 3);
+        assert_eq!(ENCLOSING_RADIUS, 90);
+        assert_eq!(WEIGHT_CURVE.to_bits(), 0.16_f64.to_bits());
+        assert_eq!(WEIGHT_MID.to_bits(), 0.18_f64.to_bits());
+        assert_eq!(WEIGHT_SOFT.to_bits(), 0.26_f64.to_bits());
+        assert_eq!(SHARPEN.to_bits(), 0.55_f64.to_bits());
+        assert_eq!(SEAM_WEIGHT.to_bits(), 0.22_f64.to_bits());
+        assert_eq!(CELL_GRAIN.to_bits(), 0.022_f64.to_bits());
+        assert_eq!(PIXEL_GRAIN.to_bits(), 0.030_f64.to_bits());
+        assert_eq!(DITHER_CELLS.to_bits(), 0.30_f64.to_bits());
+    }
+
+    /// §7.3.5 item 3's parameters are the foundation's, by name — the plate
+    /// does not keep a second copy of the numbers `tone/` was extracted with.
+    #[test]
+    fn the_standardization_is_the_shared_one() {
+        let parameters = Standardization::tapestry();
+        assert_eq!(parameters.sigma.to_bits(), 1.85_f64.to_bits());
+        assert_eq!(parameters.span_floor.to_bits(), 0.34_f64.to_bits());
+        assert_eq!(parameters.midpoint.to_bits(), 0.39_f64.to_bits());
+        assert_eq!(parameters.minimum_population, 512);
     }
 }

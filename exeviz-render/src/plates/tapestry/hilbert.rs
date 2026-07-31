@@ -8,9 +8,10 @@
 //!
 //! * **Order** `k = clamp(⌈log2(max(file_size, 1)) / 2⌉, 6, 11)`
 //!   ([`order_for`]) — a `2^k × 2^k` grid of `4^k` cells, 4,096 … 4,194,304.
-//! * **Bytes per cell** `B = ceil(file_size / 4^k)` ([`bytes_per_cell`]);
-//!   cell `c` covers file offsets `[c·B, (c+1)·B)` and trailing cells past EOF
-//!   render as background.
+//! * **Cell ranges**, which are *not* here: §7.3.1's proportional map lives in
+//!   [`CellGeometry::range`](super::cells::CellGeometry::range), because it is
+//!   a property of the file rather than of the curve. v1's `B = ⌈file_size /
+//!   4^k⌉` was a curve constant and is gone with the void it produced.
 //! * **[`d2xy`]** — §7.3.1's iterative form, transcribed rather than
 //!   re-derived, because two implementations that disagree draw different
 //!   pictures.
@@ -56,17 +57,6 @@ pub(super) fn side(order: u32) -> u32 {
 pub(super) fn cell_count(order: u32) -> u64 {
     let side = u64::from(side(order));
     side * side
-}
-
-/// §7.3.1's `B = ceil(file_size / 4^k)`, floored at 1.
-///
-/// The floor matters for the empty file: `ceil(0 / 4^k)` is 0, and a zero-width
-/// cell would make every cell start at offset 0. One byte per cell with no
-/// bytes to show renders the whole grid as background, which is the honest
-/// picture of an empty input.
-#[must_use]
-pub(super) fn bytes_per_cell(file_size: u64, order: u32) -> u64 {
-    file_size.div_ceil(cell_count(order)).max(1)
 }
 
 /// §7.3.1's `d2xy`: curve index → grid coordinates, standard iterative form.
@@ -128,32 +118,15 @@ mod tests {
     /// The reading matters: `⌈log2(n)/2⌉`, not `⌈log2(n)⌉/2`.
     ///
     /// At 5 MiB the two differ by a factor of two in cells per axis, and the
-    /// design fixes the first: §7.3.5 quotes `B = 2` for "any ~5 MiB file",
-    /// which is only true at `k = 11`.
+    /// design fixes the first: §7.3.5 quotes "one byte per cell — any file over
+    /// ~4 MiB", which is only true at `k = 11`.
     #[test]
     fn the_order_rule_reproduces_the_designs_own_worked_example() {
         let five_mib = 5 * 1_024 * 1_024;
         assert_eq!(order_for(five_mib), 11);
-        assert_eq!(bytes_per_cell(five_mib, order_for(five_mib)), 2);
-    }
-
-    #[test]
-    fn cell_geometry_covers_the_file() {
-        for file_size in [0_u64, 1, 4_095, 4_096, 65_537, 5 << 20, 137 << 20] {
-            let order = order_for(file_size);
-            let b = bytes_per_cell(file_size, order);
-            assert!(b >= 1);
-            let covered = b * cell_count(order);
-            assert!(
-                covered >= file_size,
-                "{file_size} bytes: {} cells × {b} = {covered}",
-                cell_count(order)
-            );
-            // …and not wastefully: one fewer byte per cell would not reach.
-            if b > 1 {
-                assert!((b - 1) * cell_count(order) < file_size);
-            }
-        }
+        // 5 MiB over 4^11 cells is 1.25 bytes each — §7.3's "1 byte for files
+        // under 4 MiB, 35 for a 144 MB library", by the proportional map.
+        assert_eq!(cell_count(order_for(five_mib)), 4_194_304);
     }
 
     /// §7.3.1's first property test: `d2xy` is a bijection onto the grid.

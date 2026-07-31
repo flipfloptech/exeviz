@@ -42,6 +42,12 @@ fn encoded(features: &Features, opts: RenderOpts) -> Vec<u8> {
     png::encode(&pixmap, &PngMetadata::new(features, &Tapestry)).expect("it encodes")
 }
 
+/// The encoded plate as a hash, so a failing comparison prints a line rather
+/// than four million bytes.
+fn digest(features: &Features, opts: RenderOpts) -> String {
+    blake3::hash(&encoded(features, opts)).to_hex().to_string()
+}
+
 /// How many distinct colours a pixmap contains — a cheap "something was drawn"
 /// probe that a flat fill cannot pass.
 fn distinct_colors(pixmap: &Pixmap) -> usize {
@@ -112,7 +118,11 @@ fn tiny_features(file_size: u64, class: ByteClass) -> Features {
 fn the_plate_is_registered_with_its_documented_identity() {
     let plate = plates::find("tapestry").expect("the tapestry is registered");
     assert_eq!(plate.id(), "tapestry");
-    assert_eq!(plate.version(), 1, "§14.3 fixes the initial PLATE_VERSION");
+    assert_eq!(
+        plate.version(),
+        2,
+        "§14.3 fixes the tapestry at PLATE_VERSION 2"
+    );
     assert!(plate.description().contains("Hilbert"));
 }
 
@@ -233,8 +243,8 @@ fn a_tier_one_only_sidecar_still_renders_a_full_field() {
         distinct_colors(&pixmap) > 64,
         "the byte-class field carries the picture on its own (§9.2, §7.3.8)"
     );
-    // …and it differs from the Tier 2 render, because the outlines and the
-    // opclass tint are genuinely gone.
+    // …and it differs from the Tier 2 render, because the seams and the
+    // per-function drivers are genuinely gone.
     assert_ne!(
         encoded(&finalized, opts(512, true)),
         encoded(&sample_features(), opts(512, true))
@@ -307,80 +317,124 @@ fn an_undecodable_packed_field_is_a_render_error() {
 }
 
 /// The layers of §7.3.9 are each visible: removing one changes the picture.
+///
+/// This is the v2 list. Three of v1's are gone (§7.3.7) and two are new: the
+/// function *seams* replace the outlines, and `bytes.value_curve` is a band the
+/// plate did not have before `FEATURES_FORMAT_VERSION` 2.
 #[test]
 fn each_composited_layer_is_actually_drawn() {
     let base = sample_features();
-    let baseline = encoded(&base, opts(1_024, true));
+    let baseline = digest(&base, opts(1_024, true));
 
-    // Outlines and the opclass tint (§7.3.5, §7.3.6) — drop the functions.
+    // The per-function drivers and the seams (§7.3.5, §7.3.7) — drop the
+    // functions and the plate loses both.
     let mut no_functions = base.clone();
     no_functions.code.functions.clear();
     no_functions.code.call_edges.clear();
     no_functions.finalized = false;
     no_functions.finalize();
-    assert_ne!(baseline, encoded(&no_functions, opts(1_024, true)));
+    assert_ne!(baseline, digest(&no_functions, opts(1_024, true)));
 
-    // The entropy modulation (§7.3.5) — flatten the curve.
+    // The entropy driver (§7.3.4) — flatten the curve.
     let mut flat = base.clone();
     for value in &mut flat.bytes.entropy.values_q {
         *value = 0;
     }
-    assert_ne!(baseline, encoded(&flat, opts(1_024, true)));
+    assert_ne!(baseline, digest(&flat, opts(1_024, true)));
 
-    // The grain (§7.3.5). The shared sample's lane 5 lands on level **0** —
-    // `0xfedc_ba98_7654_3210 % 4 == 0` — so the baseline carries no jitter at
-    // all, and the interesting direction is turning it on. Both are asserted,
-    // because "level 0 draws no grain" is as much a promise as "level 3 does".
+    // **The value-curve band** (§3.4.1, §7.3.6), which is the finest measured
+    // frequency on the plate and the term that retired the alignment ripple.
+    // Flattening it to one neutral window must move pixels, or the plate is
+    // quoting that band to nothing again.
+    let mut flat = base.clone();
+    flat.bytes.value_curve = support::flat_value_curve(base.input.file_size);
+    assert_ne!(
+        baseline,
+        digest(&flat, opts(1_024, true)),
+        "the value curve reaches no pixel"
+    );
+
+    // The class map, which chooses every cell's ramp (§7.3.5).
+    let mut one_class = base.clone();
+    let mut builder = exeviz_core::features::ClassMapBuilder::new();
+    builder.push(ByteClass::Data, base.input.file_size);
+    one_class.bytes.class_map = builder.finish();
+    assert_ne!(baseline, digest(&one_class, opts(1_024, true)));
+
+    // The grain (§7.3.5, §7.3.9's "grain intensity lane 5"). The shared
+    // sample's lane 5 lands on level **0** — `0xfedc_ba98_7654_3210 % 4 == 0` —
+    // so the baseline carries no per-cell jitter at all, and the interesting
+    // direction is turning it on. Both are asserted, because "level 0 draws no
+    // grain" is as much a promise as "level 3 does".
     assert_eq!(base.identity.sketch[5] % 4, 0);
     let mut ungrained = base.clone();
     ungrained.identity.sketch[5] = 8; // also level 0
-    assert_eq!(baseline, encoded(&ungrained, opts(1_024, true)));
+    assert_eq!(baseline, digest(&ungrained, opts(1_024, true)));
     for level in 1..4_u64 {
         let mut grained = base.clone();
         grained.identity.sketch[5] = level;
         assert_ne!(
             baseline,
-            encoded(&grained, opts(1_024, true)),
+            digest(&grained, opts(1_024, true)),
             "grain level {level} must be visible"
         );
     }
+}
 
-    // The constellations (§7.3.7) — imports with no thunk place no glyph.
+/// §7.3.7's three retired overlays: the plate must **not** react to the data
+/// that used to place them.
+///
+/// > Import constellation glyphs: off, and import labels: off — one finding,
+/// > not two. Twenty-four stroked labels and their glyphs scattered over the
+/// > field were the second-loudest piece of noise on the plate, after the
+/// > outlines.
+///
+/// A thunk still reaches the page as `ImportStub` class bytes; what it no
+/// longer does is place a mark, and a plate that quietly kept the glyphs would
+/// pass every other test in this file.
+#[test]
+fn the_retired_overlays_leave_no_mark() {
+    let base = sample_features();
+    let baseline = digest(&base, opts(1_024, true));
+
+    // Constellations were placed one per import that has a thunk; the thunk
+    // list feeds nothing the v2 plate draws.
     let mut thunkless = base.clone();
     thunkless.code.thunks.clear();
     thunkless.finalized = false;
     thunkless.finalize();
-    let with_thunks = {
-        let mut features = base.clone();
-        features.code.thunks = vec![exeviz_core::features::Thunk {
-            va: 0x1080,
-            import: 0,
-            kind: exeviz_core::features::ThunkKind::Plt,
-        }];
-        features.finalized = false;
-        features.finalize();
-        features
-    };
-    assert_ne!(
-        encoded(&thunkless, opts(1_024, true)),
-        encoded(&with_thunks, opts(1_024, true)),
-        "a thunk must place a constellation glyph"
+    assert_eq!(
+        baseline,
+        digest(&thunkless, opts(1_024, true)),
+        "a thunk still places a constellation glyph"
     );
-}
 
-/// §4.4.3: phase-2 functions outline at reduced alpha, so uncertainty is
-/// visible in the artwork rather than only in the sidecar.
-#[test]
-fn phase_two_functions_outline_more_faintly() {
-    let base = sample_features();
+    // Labels were the top 24 imports by call volume, drawn with the stroke
+    // font; renaming every import must not move a pixel.
+    let mut renamed = base.clone();
+    for import in &mut renamed.container.imports {
+        import.symbol = format!("z{}", import.symbol);
+    }
+    renamed.finalized = false;
+    renamed.finalize();
+    assert_eq!(
+        baseline,
+        digest(&renamed, opts(1_024, true)),
+        "an import name still reaches the page"
+    );
+
+    // Outlines drew phase-2 finds at 45% alpha, which was §4.4.3's "visible
+    // uncertainty". With the outlines gone the distinction is no longer drawn —
+    // recorded here as a test rather than left as an absence, because it is a
+    // capability the plate lost with `PLATE_VERSION` 2.
     let mut all_canonical = base.clone();
     for function in &mut all_canonical.code.functions {
         function.fingerprint_member = true;
     }
-    assert_ne!(
-        encoded(&base, opts(1_024, true)),
-        encoded(&all_canonical, opts(1_024, true)),
-        "promoting a prologue-scan find to canonical must change the outline"
+    assert_eq!(
+        baseline,
+        digest(&all_canonical, opts(1_024, true)),
+        "the plate still distinguishes a phase-2 find"
     );
 }
 
@@ -398,7 +452,7 @@ fn the_encoded_plate_stamps_its_version_and_identity() {
             .unwrap_or_default()
     };
     assert_eq!(value("exeviz:plate"), "tapestry");
-    assert_eq!(value("exeviz:plate_version"), "1");
+    assert_eq!(value("exeviz:plate_version"), "2");
     assert_eq!(value("exeviz:fingerprint"), features.identity.fingerprint);
     assert!(
         !chunks.iter().any(|(key, _)| key == "exeviz:chords_capped"),

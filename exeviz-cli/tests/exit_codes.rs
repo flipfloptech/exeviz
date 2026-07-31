@@ -87,7 +87,7 @@ fn row_0_success() {
     let output = assert_exit(&["plates"], 0);
     let listing = String::from_utf8_lossy(&output.stdout);
     assert!(
-        listing.contains("tapestry\t1\tbytes\tband\tfast\t"),
+        listing.contains("tapestry\t2\tbytes\tband\tfast\t"),
         "{listing}"
     );
     assert!(output.stderr.is_empty());

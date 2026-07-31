@@ -1,25 +1,26 @@
-//! The streaming per-cell merge (design §7.3.3), the Features-only cell
-//! entropy (§7.3.4), and the normative cell-ownership rule (§7.3.5).
+//! Cell geometry (design §7.3.1), the Features-only cell entropy (§7.3.4), and
+//! the normative cell-ownership rule (§7.3.5).
 //!
-//! Cells in Hilbert-index order are cells in file-offset order, so the three
-//! things a cell needs — its majority byte class, its entropy, and which
-//! function owns it — are each one coordinated sweep with **O(1) state per
-//! cell**. Nothing here materializes a per-cell histogram, and nothing here
-//! reads a byte of the input file: the class map, the entropy curve and the
-//! function ranges are all sidecar fields (invariant B1, §2.2).
+//! Cells in Hilbert-index order are cells in file-offset order, so everything a
+//! cell needs is a coordinated sweep with **O(1) state per cell**. Nothing here
+//! materializes a per-cell histogram, and nothing here reads a byte of the
+//! input file: the class map, the entropy curve and the function ranges are all
+//! sidecar fields (invariant B1, §2.2).
 //!
-//! Three cursors, one per sweep, each `pub(super)` and each advanced by the
-//! same monotone cell walk:
+//! Two cursors live here; the class-run field that used to be a third is
+//! [`drivers::RunField`](super::drivers::RunField), because §7.3.3's driver
+//! record wants far more from the class map than a majority.
 //!
-//! * [`ClassCursor`] — a 13-counter tally over the [`ClassMap`] runs; majority
-//!   is argmax, ties to the **lower class index** (§7.3.3).
 //! * [`EntropyCursor`] — §7.3.4's exact integer coverage-weighted mean over
 //!   `EntropyCurve` windows, round-half-up, in `u128`. It is the streaming form
 //!   of [`EntropyCurve::mean_q`], and
 //!   `the_streaming_mean_agrees_with_the_schemas_own` holds the two equal on
 //!   random geometry — the schema's is the definition (`Section::entropy_q` is
 //!   the same function over a section's range, §3.3), this one is the fast
-//!   walk.
+//!   walk. §7.3.4 is explicit that this is the *mean* and that the value curve
+//!   is read by interpolation instead: two rules for two jobs, and the entropy
+//!   half is a mean because `finalize()` verifies it against
+//!   `Section::entropy_q`.
 //! * [`OwnerSweep`] — §7.3.5's cell-ownership rule, an interval sweep over
 //!   every function's ranges translated VA→offset (§4.8).
 //!
@@ -29,21 +30,25 @@
 //! bytes, **plus a synthetic no-owner candidate** accruing every byte covered
 //! by no function. Most bytes wins; a tie *among functions* goes to the lower
 //! function index; a tie *between a function and no-owner* goes to the
-//! function. The last clause is load-bearing rather than decorative: at `B = 2`
-//! — any file around 5 MiB — a function ending mid-cell against padding
-//! produces a 1-vs-1 split at roughly half of all function boundaries, and
-//! resolving those to no-owner would erase half of every outline.
+//! function. The last clause is load-bearing rather than decorative: at one
+//! byte per cell — any file over ~4 MiB — a function ending mid-cell against
+//! padding produces such a tie at roughly half of all function boundaries, and
+//! resolving those to no-owner would erase half of every function seam
+//! (§7.3.7).
 //!
-//! Ownership is a total partition, which is what lets §7.3.6 talk about a grid
-//! edge having a well-defined boundary status.
+//! Ownership is a total partition, which is what gives every grid edge a
+//! well-defined boundary status — the property the seams are extracted from.
 
 use exeviz_core::features::quant::round_half_up_div;
-use exeviz_core::features::{ByteClass, ClassMap, ClassRun, CodecError, EntropyCurve};
+use exeviz_core::features::EntropyCurve;
 
 use crate::address::AddressMap;
 
-/// Number of byte classes (§3.6) — the width of the per-cell tally.
-const CLASS_COUNT: usize = 13;
+/// Fixed step budget for [`CellGeometry::index_of`]'s walk.
+///
+/// Two steps is what the arithmetic can need; four is the margin, and a *fixed*
+/// bound is what §10 mechanism 4 asks for in place of a convergence test.
+const OFFSET_LOOKUP_STEPS: u32 = 4;
 
 /// Where one cell sits in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,10 +79,8 @@ pub(super) struct CellGeometry {
     pub(super) order: u32,
     /// Grid side `2^k`.
     pub(super) side: u32,
-    /// Cell count `4^k`.
+    /// Cell count `N = 4^k`.
     pub(super) count: u64,
-    /// Bytes per cell `B`.
-    pub(super) bytes_per_cell: u64,
     /// The file this grid addresses.
     pub(super) file_size: u64,
 }
@@ -90,101 +93,87 @@ impl CellGeometry {
             order,
             side: super::hilbert::side(order),
             count: super::hilbert::cell_count(order),
-            bytes_per_cell: super::hilbert::bytes_per_cell(file_size, order),
             file_size,
         }
     }
 
-    /// File offsets cell `index` covers, clipped to the file (§7.3.1).
+    /// File offsets cell `index` covers — §7.3.1's **proportional** map, and
+    /// the single largest improvement in `PLATE_VERSION` 2.
+    ///
+    /// ```text
+    /// start(c) = min(file_size − 1, ⌊c · file_size / N⌋)          // u128 intermediate
+    /// end(c)   = max(start(c) + 1, ⌊(c+1) · file_size / N⌋)       // clamped to file_size
+    /// ```
+    ///
+    /// v1 used `B = ⌈file_size / N⌉` and `[c·B, (c+1)·B)`. Because `4^k` is the
+    /// next power of four *above* the file size, the file ran out partway along
+    /// the curve and the tail rendered as background — and on a Hilbert curve a
+    /// tail is not a margin, it is a solid L-shaped void with a staircase edge,
+    /// measured at **25.5% of the canvas for `ls`, 27.6% for `bat` and 57.1%
+    /// for `kernel32.dll`**. No colour model survives that.
+    ///
+    /// The proportional map is the same byteplot, nearest-neighbour resampled
+    /// instead of truncated: still monotone, still gap-free, still exact, and
+    /// every cell holds bytes on every input. The one input with empty cells is
+    /// the empty file, which has no bytes to hold.
     pub(super) fn range(self, index: u64) -> CellRange {
-        let start = index.saturating_mul(self.bytes_per_cell);
-        if start >= self.file_size {
-            return CellRange {
-                start: self.file_size,
-                end: self.file_size,
-            };
+        if self.file_size == 0 || self.count == 0 {
+            return CellRange { start: 0, end: 0 };
         }
-        let end = start
-            .saturating_add(self.bytes_per_cell)
-            .min(self.file_size);
-        CellRange { start, end }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Majority class (§7.3.3)
-// ---------------------------------------------------------------------------
-
-/// A monotone cursor over the class map's runs.
-#[derive(Debug)]
-pub(super) struct ClassCursor {
-    runs: Vec<ClassRun>,
-    /// Index of the first run that may still overlap the current cell.
-    index: usize,
-    /// File offset that run starts at.
-    offset: u64,
-}
-
-impl ClassCursor {
-    /// Decode the class map once, up front.
-    ///
-    /// # Errors
-    /// [`CodecError`] when `runs_b64` is not base64 of whole 5-byte records —
-    /// a hand-edited sidecar, which is an input error (§8.3 exit 3), never a
-    /// panic (§9.6).
-    pub(super) fn new(map: &ClassMap) -> Result<Self, CodecError> {
-        Ok(ClassCursor {
-            runs: map.runs()?,
-            index: 0,
-            offset: 0,
-        })
+        let size = u128::from(self.file_size);
+        let n = u128::from(self.count);
+        // Both products are ≤ 4^11 · 2^64, which is why the intermediates are
+        // `u128`; both quotients are < file_size, so both casts are exact.
+        #[allow(clippy::cast_possible_truncation)]
+        let start = ((u128::from(index) * size / n) as u64).min(self.file_size - 1);
+        #[allow(clippy::cast_possible_truncation)]
+        let end = ((u128::from(index) + 1) * size / n) as u64;
+        CellRange {
+            start,
+            end: end.max(start + 1).min(self.file_size),
+        }
     }
 
-    /// Majority class of `[range.start, range.end)`: argmax of the byte tally,
-    /// ties to the lower class index (§7.3.3).
+    /// The curve index of the first cell covering a file offset — the inverse
+    /// of [`CellGeometry::range`], for the entry marker (§7.3.7).
     ///
-    /// `None` when the range holds no classified bytes — a cell past EOF, or
-    /// one the class map does not reach (which `Features::verify` forbids and
-    /// a hand-edited sidecar can still produce).
-    pub(super) fn majority(&mut self, range: CellRange) -> Option<ByteClass> {
-        if range.is_empty() {
+    /// `⌊offset · N / file_size⌋` is the estimate and it is not always the
+    /// answer: both maps are floors of the same monotone rational, so they
+    /// disagree by at most one cell, and the one-byte widening that keeps every
+    /// cell non-empty lets several cells share a byte when the file is smaller
+    /// than the grid. So the estimate is **walked** onto the true cell, over a
+    /// fixed step budget rather than to convergence (§10 mechanism 4) — two
+    /// steps is the proven need and [`OFFSET_LOOKUP_STEPS`] is the budget.
+    pub(super) fn index_of(self, offset: u64) -> Option<u64> {
+        if self.file_size == 0 || self.count == 0 || offset >= self.file_size {
             return None;
         }
-        while let Some(run) = self.runs.get(self.index) {
-            let end = self.offset.saturating_add(u64::from(run.len));
-            if end > range.start {
+        #[allow(clippy::cast_possible_truncation)]
+        let mut index = ((u128::from(offset) * u128::from(self.count) / u128::from(self.file_size))
+            as u64)
+            .min(self.count - 1);
+        for _ in 0..OFFSET_LOOKUP_STEPS {
+            let range = self.range(index);
+            if range.end <= offset && index + 1 < self.count {
+                index += 1;
+            } else if range.start > offset && index > 0 {
+                index -= 1;
+            } else {
                 break;
             }
-            self.offset = end;
-            self.index += 1;
         }
+        Some(index)
+    }
 
-        let mut tally = [0_u64; CLASS_COUNT];
-        let mut index = self.index;
-        let mut offset = self.offset;
-        while let Some(run) = self.runs.get(index) {
-            if offset >= range.end {
-                break;
-            }
-            let end = offset.saturating_add(u64::from(run.len));
-            let lo = offset.max(range.start);
-            let hi = end.min(range.end);
-            if hi > lo {
-                tally[run.class.index()] += hi - lo;
-            }
-            offset = end;
-            index += 1;
+    /// Mean bytes per cell, `file_size / N` — the *nominal* cell width the
+    /// driver sweep quotes its kernels in (§7.3.3). Never zero, so it is safe
+    /// as a divisor.
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn bytes_per_cell(self) -> f64 {
+        if self.count == 0 {
+            return 1.0;
         }
-
-        let mut best: Option<(usize, u64)> = None;
-        for (class, bytes) in tally.iter().copied().enumerate() {
-            // Strict `>` scanning in index order is the tie rule: the lower
-            // class index keeps the cell (§7.3.3).
-            if bytes > 0 && best.is_none_or(|(_, most)| bytes > most) {
-                best = Some((class, bytes));
-            }
-        }
-        best.and_then(|(class, _)| ByteClass::ALL.get(class).copied())
+        (self.file_size as f64 / self.count as f64).max(f64::MIN_POSITIVE)
     }
 }
 
@@ -284,10 +273,10 @@ struct Claim {
 ///
 /// The cap is therefore a cap in the design's own sense (§10 mechanism 10:
 /// "every unbounded dimension has a cap with a documented total-order selection
-/// rule"), and it is modelled on §7.3.6's outline cap rather than §7.2.5's
+/// rule"), and it is modelled on v1's outline cap rather than on the mandala's
 /// chord cap: a documented selection order, and **no new PNG `tEXt` key** —
-/// §7.4.4 fixes that list, and §7.3.6 sets the precedent that a tapestry-side
-/// cap is not reported there.
+/// §7.4.4 fixes that list, and the plate's own caps have never been reported
+/// there (§7.3's "Caps: cells ≤ 4^11").
 ///
 /// **Selection rule.** Claims are considered strictly in sweep order —
 /// `(start asc, end asc, function asc)`, the total order [`OwnerSweep::new`]
@@ -336,8 +325,7 @@ pub(super) struct OwnerSweep {
     /// `O(|active|)` and not `O(functions)`.
     touched: Vec<u32>,
     /// Did [`MAX_CELL_CANDIDATE_CLAIMS`] ever bind? Observable by tests; the
-    /// plate draws nothing differently, exactly as §7.3.6's outline cap does
-    /// not.
+    /// plate draws nothing differently when it does.
     capped: bool,
 }
 
@@ -398,8 +386,7 @@ impl OwnerSweep {
 
     /// Did [`MAX_CELL_CANDIDATE_CLAIMS`] bind anywhere in this sweep?
     ///
-    /// Test-only: nothing the plate draws depends on it, exactly as nothing
-    /// depends on §7.3.6's outline cap binding.
+    /// Test-only: nothing the plate draws depends on it.
     #[cfg(test)]
     pub(super) fn capped(&self) -> bool {
         self.capped
@@ -508,9 +495,7 @@ impl OwnerSweep {
 
 #[cfg(test)]
 mod tests {
-    use exeviz_core::features::{
-        ClassMapBuilder, Discovery, Function, SectionKind, PERM_R, PERM_X,
-    };
+    use exeviz_core::features::{Discovery, Function, SectionKind, PERM_R, PERM_X};
 
     use super::*;
 
@@ -560,104 +545,94 @@ mod tests {
         }])
     }
 
+    /// §7.3.1's proportional map: the whole file, spread over the whole
+    /// curve, with no tail of empty cells.
     #[test]
-    fn cell_geometry_clips_the_last_cell_and_empties_the_rest() {
-        let geometry = CellGeometry::for_file(4_100);
-        assert_eq!(geometry.order, 7);
-        assert_eq!(geometry.side, 128);
-        assert_eq!(geometry.count, 16_384);
-        assert_eq!(geometry.bytes_per_cell, 1);
+    fn cell_ranges_are_proportional_and_cover_the_file_exactly() {
+        for file_size in [1_u64, 2, 17, 4_095, 4_100, 9_000, 195_888, 5 << 20] {
+            let geometry = CellGeometry::for_file(file_size);
+            let mut previous_end = 0_u64;
+            let mut covered = 0_u64;
+            for index in 0..geometry.count {
+                let range = geometry.range(index);
+                assert!(!range.is_empty(), "{file_size}: cell {index} is empty");
+                assert!(
+                    range.start >= previous_end.saturating_sub(1),
+                    "{file_size}: cell {index} went backwards"
+                );
+                assert!(range.end <= file_size, "{file_size}: cell {index} past EOF");
+                // Gap-free: consecutive cells abut, except where a cell was
+                // widened to its one-byte floor and repeats its predecessor's
+                // last byte (a file smaller than the grid).
+                if index > 0 && file_size >= geometry.count {
+                    assert_eq!(range.start, previous_end, "{file_size}: cell {index}");
+                }
+                covered += range.len();
+                previous_end = range.end;
+            }
+            assert_eq!(previous_end, file_size, "{file_size}: the last cell");
+            if file_size >= geometry.count {
+                assert_eq!(covered, file_size, "{file_size}: coverage is exact");
+            }
+        }
+    }
+
+    /// The void, gone: v1 left `1 − file_size/(B·4^k)` of the grid empty, which
+    /// was 25.5% of `ls` and 57.1% of `kernel32.dll` (§7.3.1).
+    #[test]
+    fn no_cell_falls_past_the_end_of_the_file() {
+        // `ls`-shaped: 195,888 bytes at k = 9 is 262,144 cells, so v1's
+        // `B = 1` left 25.3% of the curve past EOF.
+        let geometry = CellGeometry::for_file(195_888);
+        assert_eq!(geometry.count, 262_144);
+        let empty = (0..geometry.count)
+            .filter(|index| geometry.range(*index).is_empty())
+            .count();
+        assert_eq!(empty, 0, "{empty} cells still render as void");
+        assert_eq!(geometry.range(geometry.count - 1).end, 195_888);
+    }
+
+    /// A file smaller than the grid repeats bytes rather than leaving holes
+    /// (§7.3.8): every cell still has one, and the map is still monotone.
+    #[test]
+    fn a_file_smaller_than_the_grid_repeats_bytes() {
+        let geometry = CellGeometry::for_file(17);
+        assert_eq!(geometry.count, 4_096);
         assert_eq!(geometry.range(0), CellRange { start: 0, end: 1 });
         assert_eq!(
-            geometry.range(4_099),
-            CellRange {
-                start: 4_099,
-                end: 4_100
-            }
+            geometry.range(geometry.count - 1),
+            CellRange { start: 16, end: 17 }
         );
-        assert!(geometry.range(4_100).is_empty(), "past EOF is background");
-
-        // A file whose last cell is partial.
-        let geometry = CellGeometry::for_file(4_097);
-        assert_eq!(geometry.bytes_per_cell, 1);
-        let geometry = CellGeometry::for_file(9_000);
-        assert_eq!(geometry.order, 7);
-        assert_eq!(geometry.bytes_per_cell, 1);
-        assert_eq!(geometry.range(8_999).len(), 1);
+        for index in 0..geometry.count {
+            assert_eq!(geometry.range(index).len(), 1);
+        }
     }
 
     #[test]
     fn empty_file_has_no_cells_with_bytes() {
         let geometry = CellGeometry::for_file(0);
-        assert_eq!(geometry.bytes_per_cell, 1);
         for index in [0, 1, geometry.count - 1] {
             assert!(geometry.range(index).is_empty());
         }
+        assert_eq!(geometry.index_of(0), None);
     }
 
+    /// The entry marker's lookup is the inverse of the cell map, so the marker
+    /// lands on the cell that actually holds its byte (§7.3.7).
     #[test]
-    fn majority_class_breaks_ties_to_the_lower_index() {
-        let mut builder = ClassMapBuilder::new();
-        builder.push(ByteClass::Code, 8);
-        builder.push(ByteClass::Data, 8);
-        let map = builder.finish();
-        let mut cursor = ClassCursor::new(&map).unwrap();
-        // 8 vs 8: Code (1) beats Data (11).
-        assert_eq!(
-            cursor.majority(CellRange { start: 0, end: 16 }),
-            Some(ByteClass::Code)
-        );
-
-        let mut builder = ClassMapBuilder::new();
-        builder.push(ByteClass::Code, 4);
-        builder.push(ByteClass::Data, 12);
-        let map = builder.finish();
-        let mut cursor = ClassCursor::new(&map).unwrap();
-        assert_eq!(
-            cursor.majority(CellRange { start: 0, end: 16 }),
-            Some(ByteClass::Data)
-        );
-    }
-
-    #[test]
-    fn the_class_cursor_walks_cells_without_rewinding() {
-        let mut builder = ClassMapBuilder::new();
-        for _ in 0..64 {
-            builder.push(ByteClass::Header, 3);
-            builder.push(ByteClass::Code, 5);
+    fn the_offset_lookup_inverts_the_cell_map() {
+        for file_size in [1_u64, 4_100, 195_888, 6_070_000] {
+            let geometry = CellGeometry::for_file(file_size);
+            for offset in [0, file_size / 3, file_size / 2, file_size - 1] {
+                let index = geometry.index_of(offset).expect("inside the file");
+                let range = geometry.range(index);
+                assert!(
+                    range.start <= offset && offset < range.end,
+                    "{file_size}: offset {offset} is not in cell {index} ({range:?})"
+                );
+            }
+            assert_eq!(geometry.index_of(file_size), None);
         }
-        let map = builder.finish();
-        let mut cursor = ClassCursor::new(&map).unwrap();
-        let mut seen = Vec::new();
-        for cell in 0..64_u64 {
-            seen.push(cursor.majority(CellRange {
-                start: cell * 8,
-                end: cell * 8 + 8,
-            }));
-        }
-        assert!(seen.iter().all(|c| *c == Some(ByteClass::Code)));
-
-        // A fresh cursor asked the same questions gives the same answers, so
-        // the cursor state is an optimization and not part of the definition.
-        for cell in 0..64_u64 {
-            let mut fresh = ClassCursor::new(&map).unwrap();
-            assert_eq!(
-                fresh.majority(CellRange {
-                    start: cell * 8,
-                    end: cell * 8 + 8
-                }),
-                seen[cell as usize]
-            );
-        }
-    }
-
-    #[test]
-    fn class_map_that_does_not_reach_a_cell_yields_no_majority() {
-        let mut builder = ClassMapBuilder::new();
-        builder.push(ByteClass::Data, 16);
-        let map = builder.finish();
-        let mut cursor = ClassCursor::new(&map).unwrap();
-        assert_eq!(cursor.majority(CellRange { start: 32, end: 48 }), None);
     }
 
     /// §7.3.4 is defined as the same function `Section::entropy_q` is (§3.3),
@@ -740,9 +715,9 @@ mod tests {
         assert_eq!(sweep.owner(CellRange { start: 0, end: 16 }), Some(0));
     }
 
-    /// The clause §7.3.5 calls load-bearing: at `B = 2`, a function ending
-    /// mid-cell against padding is a 1-vs-1 split, and the function must keep
-    /// the cell or half of every outline disappears.
+    /// The clause §7.3.5 calls load-bearing: at one byte per cell, a function
+    /// ending mid-cell against padding is a 1-vs-1 split, and the function must
+    /// keep the cell or half of every seam disappears.
     #[test]
     fn a_function_ties_with_no_owner_to_the_function() {
         let map = identity_map(4_096);

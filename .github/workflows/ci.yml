@@ -17,7 +17,10 @@ on:
     - cron: "17 4 * * *"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The nightly full-golden run gets its own group: it shares `main`'s ref, so
+  # a merge landing mid-run would otherwise cancel the only leg that renders
+  # the full pixel set (§11.3). Pushes and PRs still supersede their own kind.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
   cancel-in-progress: true
 
 env:

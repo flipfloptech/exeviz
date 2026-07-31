@@ -46,10 +46,10 @@ orrery       elf/elf64-x86_64-dyn.elf                        5.919   47.09  1537
 orrery       elf/elf64-x86_64-codegen.elf                    6.773   45.36  15376  MF
 orrery       elf/elf64-x86_64-sparse.elf                     8.245   39.92  15376  MF
 orrery       pe/pe64-x86_64.exe                              2.271   54.03  15376  MF
-cartography  elf/elf64-x86_64-dyn.elf                        1.700   59.94  15376  MF
-cartography  elf/elf64-x86_64-codegen.elf                    1.905   58.05  15376  MF
-cartography  elf/elf64-x86_64-sparse.elf                     1.429   61.32  15376  MF
-cartography  pe/pe64-x86_64.exe                              1.340   64.51  15376  MF
+cartography  elf/elf64-x86_64-dyn.elf                        1.652   60.72  15376  MF
+cartography  elf/elf64-x86_64-codegen.elf                    1.640   60.30  15376  MF
+cartography  elf/elf64-x86_64-sparse.elf                     1.405   61.40  15376  MF
+cartography  pe/pe64-x86_64.exe                              1.343   64.52  15376  MF
 girih        elf/elf64-x86_64-dyn.elf                       41.988   31.86  15376  MF
 girih        elf/elf64-x86_64-codegen.elf                   35.784   36.45  15376  MF
 girih        elf/elf64-x86_64-sparse.elf                    53.615   30.08  15376  MF

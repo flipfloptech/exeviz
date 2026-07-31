@@ -595,7 +595,13 @@ pub struct SurveyStats {
     pub tarns: usize,
     /// Closed contour loops over all thirteen levels plus the coast.
     pub closed_contours: usize,
-    /// Open contour arcs — the ones that run off the sheet's edge.
+    /// Open contour arcs — curves that reach the edge of the field's own grid.
+    ///
+    /// **Ordinarily zero, and that is the fall into the ocean working**: the
+    /// drop past the superellipse is deep enough that no contour survives to
+    /// the boundary, so every traced curve closes. The open runs the plate
+    /// actually strokes come from the *cut* at unsurveyed ground, which
+    /// happens after tracing (`surveyed_runs`).
     pub open_contours: usize,
     /// Sea level, in normalised height.
     pub sea_level: f64,

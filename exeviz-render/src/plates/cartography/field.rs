@@ -119,8 +119,40 @@ pub(super) const COAST_CRINKLE: f64 = 0.055;
 /// there.
 pub(super) const COAST_BAND: f64 = 0.035;
 
-/// How deep the ocean beyond the survey is pushed.
+/// How deep the ocean beyond the survey is pushed — §7.10's "gentle fall",
+/// left at the prototype's value because that is what the composition was
+/// proofed at.
 pub(super) const EDGE_DROP: f64 = 0.62;
+
+/// A second, deeper fall that begins **outside the address square** and is not
+/// gentle.
+///
+/// §7.10's slope is about the *transition*: "a slope of the same order as the
+/// country's own relief, not a wall, so high ground still reaches the shore as
+/// headlands and islands". That is the shore's business and [`EDGE_DROP`]
+/// keeps it. Past the square there is a different sentence in the same
+/// paragraph — "everything beyond it is ocean containing **no bytes at all**"
+/// — and a hard floor out there is not an artefact of the page, because there
+/// is no data out there for it to be an artefact *of*.
+///
+/// It exists because the warp reaches: the realised peak displacement is
+/// 0.0785 of the sheet against the 0.08 of ocean margin `DOMAIN` leaves, so a
+/// plateau the warp carries over the boundary can survive the gentle fall and
+/// land on the border rule. That is §7.10's "the coast must not be the frame"
+/// arriving by a route the design does not describe — not the normalisation,
+/// which is read off the interior exactly as §7.10 says, but the warp's own
+/// reach. Measured on `kernel32`, the biggest of the three countries: **7.2%
+/// of the sheet's top and bottom border band is land without this and 1.4%
+/// with it**, while `ls` — the sparse subject, which has canvas to spare and
+/// must not be shrunk (§7.2.3) — is unmoved at 0.7% and keeps its land, which
+/// a deeper *gentle* fall would have taken from it (0.78 costs `ls` its
+/// median block σ, 1.12 → 0.82, for no containment it needed).
+pub(super) const OCEAN_FLOOR: f64 = 0.90;
+
+/// Where that second fall begins and ends, in units of the address square's
+/// half-width. It starts *at* the square's own edge, so nothing inside the
+/// surveyed region is touched by it.
+pub(super) const OCEAN_BAND: (f64, f64) = (1.00, 1.34);
 
 /// Width of the drowned margin, in units of the address square.
 pub(super) const EDGE_BAND: f64 = 0.10;
@@ -972,6 +1004,7 @@ pub(super) fn edge_drop(noise: Noise, x: f64, y: f64) -> f64 {
         0.15 * noise.fbm(x + 21.0, y - 13.0, 2.2, 3) + 0.07 * noise.fbm(x - 4.0, y + 7.0, 5.3, 2);
     let shore = EDGE_SHORE * (1.0 + wobble);
     EDGE_DROP * smoothstep(shore - 0.30, shore + EDGE_BAND, radius)
+        + OCEAN_FLOOR * smoothstep(OCEAN_BAND.0 + wobble, OCEAN_BAND.1 + wobble, radius)
 }
 
 /// Separable 3-tap binomial blur, `passes` times.

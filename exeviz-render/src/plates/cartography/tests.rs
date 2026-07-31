@@ -1577,15 +1577,43 @@ fn no_settlement_stands_in_the_sea() {
 fn a_closed_contour_is_stroked_closed_and_an_open_arc_is_not() {
     let stats = stats();
     assert!(
-        stats.closed_contours > 0 && stats.open_contours > 0,
-        "the field traced {} closed and {} open curves, so one of the two paths is untested",
-        stats.closed_contours,
-        stats.open_contours
+        stats.closed_contours > 0,
+        "the field traced no closed contour at all, so the ring path is untested"
     );
+
+    // The open arcs come from the **cut**, not from the sheet's edge: with the
+    // fall into the ocean at its shipped depth nothing reaches the boundary of
+    // the grid, so every traced curve closes. A contour that crosses
+    // unsurveyed ground is cut into open runs (§7.10), and that is the subject
+    // this half needs — which is also the honest version of the claim, since
+    // cutting is the mechanism rather than the grid's edge.
+    let blank = features_for(Subject {
+        unsurveyed: true,
+        ..Subject::default()
+    });
+    let cut = Survey::build_with(&blank, probe(Tuning::SHIPPED)).expect("a survey");
+    let mut open = 0;
+    let mut closed = 0;
+    for curve in cut.contours.iter().flat_map(|(_, curves)| curves) {
+        for (_, is_closed) in surveyed_runs(curve, &cut.unsurveyed) {
+            if is_closed {
+                closed += 1;
+            } else {
+                open += 1;
+            }
+        }
+    }
     eprintln!(
-        "contours: {} closed loops, {} open arcs",
-        stats.closed_contours, stats.open_contours
+        "contours: {} closed loops on the sample; on a subject with unsurveyed ground, the cut \
+         leaves {open} open runs and {closed} whole rings",
+        stats.closed_contours
     );
+    assert!(
+        open > 0,
+        "nothing was cut, so the open path is untested — the unsurveyed subject produced no \
+         blank ground"
+    );
+    assert!(closed > 0, "the cut swallowed every ring");
     // The render is the assertion: every `debug_assert!` in `canvas` fires
     // during it, in a test build.
     let pixmap = render_at(sample(), 512, true);

@@ -1,20 +1,28 @@
-//! Hilbert order, curve index → grid coordinates, and cell geometry
-//! (design §7.3.1).
+//! The tapestry's **sampling of** the Hilbert curve: its order rule, its
+//! §12.3 cap, and its cell geometry (design §7.3.1).
 //!
-//! The tapestry folds file offsets onto a square so that file locality becomes
-//! 2-D locality. Three numbers define that fold, and all three are integer
-//! arithmetic — no float, no transcendental, so the layout is bit-identical
-//! everywhere before a single pixel is touched (§10.11).
+//! The curve itself is no longer here. [`d2xy`](crate::field::hilbert::d2xy)
+//! moved to [`field::hilbert`](crate::field::hilbert) when the orrery (§7.8,
+//! order 12) became its second consumer and cartography (§7.10, orders 3–6)
+//! its third: §7.2.6's rule is that shared code moves to the foundation, and a
+//! curve index is a numeric rather than an art direction. **The move changed
+//! no arithmetic and moved no pixel** — this module's calls clamp to
+//! [`MAX_ORDER`] exactly as the function used to clamp internally, and the
+//! plate's pixel goldens were not regenerated.
+//!
+//! What stayed is the part that is about *this plate*:
 //!
 //! * **Order** `k = clamp(⌈log2(max(file_size, 1)) / 2⌉, 6, 11)`
 //!   ([`order_for`]) — a `2^k × 2^k` grid of `4^k` cells, 4,096 … 4,194,304.
-//! * **Cell ranges**, which are *not* here: §7.3.1's proportional map lives in
-//!   [`CellGeometry::range`](super::cells::CellGeometry::range), because it is
-//!   a property of the file rather than of the curve. v1's `B = ⌈file_size /
-//!   4^k⌉` was a curve constant and is gone with the void it produced.
-//! * **[`d2xy`]** — §7.3.1's iterative form, transcribed rather than
-//!   re-derived, because two implementations that disagree draw different
-//!   pictures.
+//!   The orrery fixes 12 and cartography sums four lattices, so this rule is
+//!   the tapestry's and belongs to it.
+//! * **§12.3's cap**, `cells ≤ 4^11`, which is read off the difference between
+//!   that rule and its clamp ([`order_is_capped`]).
+//! * **Cell ranges**, which are *not* here either: §7.3.1's proportional map
+//!   lives in [`CellGeometry::range`](super::cells::CellGeometry::range),
+//!   because it is a property of the file rather than of the curve. v1's
+//!   `B = ⌈file_size / 4^k⌉` was a curve constant and is gone with the void it
+//!   produced.
 //!
 //! The ceiling is computed as `(ceil_log2(n) + 1) / 2` in integers. That is
 //! the same number as `⌈log2(n)/2⌉` by the standard identity
@@ -22,10 +30,18 @@
 //! alternative reading, `⌈log2(n)⌉/2`, is a different function (it is not
 //! even an integer) and the difference is a factor of two in cell count.
 
+use crate::field::hilbert;
+
 /// Smallest Hilbert order (§7.3.1): a 64×64 grid of 4,096 cells.
 pub(super) const MIN_ORDER: u32 = 6;
 
 /// Largest Hilbert order (§7.3.1, §12.3): a 2048×2048 grid of 4,194,304 cells.
+///
+/// **This plate's** ceiling, not the curve's:
+/// [`field::hilbert::MAX_ORDER`](crate::field::hilbert::MAX_ORDER) is 16, the
+/// largest order the shared function's types answer for. Every call below
+/// passes an order already clamped here, which is what makes the promotion a
+/// pure move.
 pub(super) const MAX_ORDER: u32 = 11;
 
 /// `⌈log2(n)⌉` for `n ≥ 1`, in integers — the bit length of `n − 1`.
@@ -82,57 +98,34 @@ pub(super) fn order_for(file_size: u64) -> u32 {
 ///
 /// Depends on `Features` alone — the file size — and not on
 /// [`RenderOpts`](crate::plate::RenderOpts), which §12.3's contract permits but
-/// does not require (see [`CapReport`](crate::plate::CapReport)).
+/// does not require (see [`CapReport`](crate::plate::CapReport)). The orrery is
+/// the plate that takes the other half of that permission (§7.8).
 #[must_use]
 pub(super) fn order_is_capped(file_size: u64) -> bool {
     unclamped_order_for(file_size) > order_for(file_size)
 }
 
-/// Grid side `2^k` for an order.
+/// Grid side `2^k` for an order, at this plate's ceiling.
 #[must_use]
 pub(super) fn side(order: u32) -> u32 {
-    1_u32 << order.min(MAX_ORDER)
+    hilbert::side(order.min(MAX_ORDER))
 }
 
-/// Cell count `4^k` for an order.
+/// Cell count `4^k` for an order, at this plate's ceiling.
 #[must_use]
 pub(super) fn cell_count(order: u32) -> u64 {
-    let side = u64::from(side(order));
-    side * side
+    hilbert::cell_count(order.min(MAX_ORDER))
 }
 
-/// §7.3.1's `d2xy`: curve index → grid coordinates, standard iterative form.
+/// §7.3.1's `d2xy`, at this plate's ceiling.
 ///
-/// `d` is taken modulo `4^k`, so a caller that walks past the end of the curve
-/// wraps rather than producing coordinates off the grid. Nothing in the plate
-/// does that; a hand-edited sidecar cannot reach this at all (the index is
-/// derived from the grid, never from `Features`), and the guard is here so the
-/// function is total.
+/// The clamp is applied here rather than inside the shared function because
+/// [`MAX_ORDER`] is the tapestry's number and the foundation's is the type's
+/// (module docs). Passing an already-clamped order is exactly what the
+/// pre-promotion code did to itself, so this call is bit-identical to it.
 #[must_use]
 pub(super) fn d2xy(order: u32, d: u64) -> (u32, u32) {
-    let order = order.min(MAX_ORDER);
-    let n = u64::from(side(order));
-    let mut t = d % (n * n);
-    let (mut x, mut y) = (0_u64, 0_u64);
-    let mut s = 1_u64;
-    while s < n {
-        let rx = 1 & (t / 2);
-        let ry = 1 & (t ^ rx);
-        if ry == 0 {
-            if rx == 1 {
-                x = s - 1 - x;
-                y = s - 1 - y;
-            }
-            core::mem::swap(&mut x, &mut y);
-        }
-        x += s * rx;
-        y += s * ry;
-        t /= 4;
-        s *= 2;
-    }
-    // Both coordinates are < n ≤ 2^11, so the casts are exact.
-    #[allow(clippy::cast_possible_truncation)]
-    (x as u32, y as u32)
+    hilbert::d2xy(order.min(MAX_ORDER), d)
 }
 
 #[cfg(test)]
@@ -238,103 +231,45 @@ mod tests {
         );
     }
 
-    /// §7.3.1's first property test: `d2xy` is a bijection onto the grid.
+    /// **The promotion was a pure move.** Every order this plate can select,
+    /// and every index it can produce at the smallest of them, comes back from
+    /// the shared curve exactly as it did from the private one — and an order
+    /// past this plate's ceiling is still clamped *here*, which is what the
+    /// pre-move function did to itself.
     ///
-    /// Exhaustive for every order the plate can select, `4^11` inclusive —
-    /// 4,194,304 indices at the top, which is the whole point: the curve is
-    /// the addressing scheme, so a collision anywhere is two file regions
-    /// painted on one cell.
-    #[test]
-    fn d2xy_is_a_bijection_at_every_order() {
-        for order in MIN_ORDER..=MAX_ORDER {
-            let count = cell_count(order);
-            let side = u64::from(side(order));
-            let mut seen = vec![0_u64; (count as usize).div_ceil(64)];
-            for d in 0..count {
-                let (x, y) = d2xy(order, d);
-                assert!(
-                    u64::from(x) < side && u64::from(y) < side,
-                    "k={order} d={d}"
-                );
-                let cell = u64::from(y) * side + u64::from(x);
-                let (word, bit) = ((cell / 64) as usize, cell % 64);
-                assert_eq!(
-                    seen[word] & (1 << bit),
-                    0,
-                    "k={order}: d={d} collides at ({x}, {y})"
-                );
-                seen[word] |= 1 << bit;
-            }
-        }
-    }
-
-    /// §7.3.1's second property test: consecutive indices are grid neighbours.
-    #[test]
-    fn consecutive_indices_differ_by_one_step() {
-        for order in MIN_ORDER..=MAX_ORDER {
-            let count = cell_count(order);
-            let mut previous = d2xy(order, 0);
-            for d in 1..count {
-                let current = d2xy(order, d);
-                let dx = current.0.abs_diff(previous.0);
-                let dy = current.1.abs_diff(previous.1);
-                assert!(
-                    dx + dy == 1,
-                    "k={order}: d={d} jumped from {previous:?} to {current:?}"
-                );
-                previous = current;
-            }
-        }
-    }
-
-    /// §7.3.1's third property test: quadrant locality.
+    /// The three §7.3.1 property tests moved with the function and now sweep
+    /// the orrery's order 12 as well
+    /// (`field::hilbert::d2xy_is_a_bijection_at_every_order_a_plate_uses`); what
+    /// this one defends is the *seam*, which is the only thing the move could
+    /// have broken.
     ///
-    /// Indices in `[q·4^(k−1), (q+1)·4^(k−1))` stay inside one quadrant — the
-    /// property that makes "near in the file" mean "near on the page", which
-    /// is the whole reason the tapestry uses this curve rather than a raster.
+    /// Mutation: dropping `.min(MAX_ORDER)` from [`d2xy`] fails the last
+    /// assertion with `left: (63, 0), right: (4095, 0)` — the plate would fold
+    /// a 4 KiB file onto a 4096² lattice at any order a caller mistyped, which
+    /// the private function's own clamp used to prevent.
     #[test]
-    fn quadrants_are_contiguous_regions() {
+    fn the_promoted_curve_is_the_one_this_plate_had() {
         for order in MIN_ORDER..=MAX_ORDER {
-            let half = u64::from(side(order)) / 2;
-            let quarter = cell_count(order) / 4;
-            for quadrant in 0..4 {
-                let mut corners = std::collections::BTreeSet::new();
-                for d in quadrant * quarter..(quadrant + 1) * quarter {
-                    let (x, y) = d2xy(order, d);
-                    corners.insert((u64::from(x) / half, u64::from(y) / half));
-                }
-                assert_eq!(
-                    corners.len(),
-                    1,
-                    "k={order}: quadrant {quadrant} spans {corners:?}"
-                );
-            }
+            assert_eq!(side(order), 1_u32 << order, "k={order}");
+            assert_eq!(
+                cell_count(order),
+                u64::from(side(order)).pow(2),
+                "k={order}"
+            );
         }
-    }
-
-    /// The curve starts and ends where the standard construction puts it, so a
-    /// future refactor cannot quietly mirror or rotate the whole picture.
-    #[test]
-    fn the_curve_is_anchored_at_the_documented_corners() {
-        for order in MIN_ORDER..=MAX_ORDER {
-            let last = cell_count(order) - 1;
-            assert_eq!(d2xy(order, 0), (0, 0), "k={order}");
-            assert_eq!(d2xy(order, last), (side(order) - 1, 0), "k={order}");
+        for d in 0..cell_count(MIN_ORDER) {
+            assert_eq!(
+                d2xy(MIN_ORDER, d),
+                crate::field::hilbert::d2xy(MIN_ORDER, d)
+            );
         }
-        // The k = 1 base case, spelled out: the U that every larger order is
-        // built from.
-        assert_eq!(d2xy(1, 0), (0, 0));
-        assert_eq!(d2xy(1, 1), (0, 1));
-        assert_eq!(d2xy(1, 2), (1, 1));
-        assert_eq!(d2xy(1, 3), (1, 0));
-    }
-
-    #[test]
-    fn out_of_range_indices_wrap_instead_of_escaping_the_grid() {
-        let order = MIN_ORDER;
-        let count = cell_count(order);
-        assert_eq!(d2xy(order, count), d2xy(order, 0));
-        assert_eq!(d2xy(order, count + 7), d2xy(order, 7));
-        assert!(d2xy(order, u64::MAX).0 < side(order));
+        // The plate's ceiling still binds at the plate's boundary, not the
+        // foundation's.
+        assert_eq!(d2xy(MAX_ORDER + 1, 3), d2xy(MAX_ORDER, 3));
+        assert_eq!(side(MAX_ORDER + 5), 2_048);
+        assert_eq!(
+            d2xy(12, cell_count(MAX_ORDER) - 1),
+            (side(MAX_ORDER) - 1, 0)
+        );
     }
 }

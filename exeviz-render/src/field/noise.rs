@@ -222,6 +222,58 @@ impl Noise {
     }
 }
 
+/// Reflect a coordinate into `[0, 1]` — the [`Noise::warp`] companion §7.8
+/// asks for by name.
+///
+/// [`Noise::warp`] leaves the domain to its caller on purpose ("a shared
+/// function has no domain to clamp to"), and for a caller whose domain is the
+/// unit square there are three ways to answer. §7.8 measured all three and
+/// only one of them is a picture:
+///
+/// > Attenuating the warp near the square's edge to stop points piling on the
+/// > limb brings the straight seams back in the outermost 11%, which is the
+/// > most conspicuous band on the plate; folding with a 2% window leaves a
+/// > soft textured edge that reads as the rim of a Milky Way.
+///
+/// So: not **clamped**, which piles every displaced point onto one line and
+/// makes a hard rim of exactly the kind §7.2.1 corollary 2 calls a defect; not
+/// **attenuated**, which un-warps the band a viewer's eye reaches first and
+/// restores the lattice seams the warp exists to dissolve; **folded** — the
+/// displaced coordinate is reflected back across the boundary, so the material
+/// that would have left the square lands on top of the material already there
+/// and the edge gains density instead of losing structure.
+///
+/// The fold is a triangle wave of period 2, so it is total on every finite
+/// coordinate however far outside the domain it started, and it is
+/// measure-preserving: no interval is compressed, so a uniform density stays
+/// uniform except where two preimages overlap, which is the rim.
+///
+/// **The 2% is a measurement, not a parameter of this function.** It is the
+/// width of the band that receives folded material, which is set by the
+/// caller's warp amplitude; §7.8's own figure is quoted against its ±6% warp,
+/// and a plate that changes its amplitude re-measures it
+/// (`orrery::the_fold_leaves_the_two_percent_rim_the_design_measured`).
+///
+/// A non-finite coordinate comes back as `0.5` rather than propagating a NaN
+/// into a lattice index.
+#[must_use]
+pub fn fold_unit(t: f64) -> f64 {
+    if t > 0.0 && t < 1.0 {
+        // The identity, **to the bit**. The reflection below is the identity
+        // here mathematically and not in IEEE — `(0.01 · ½ mod 1) · 2 − 1` then
+        // `1 − |·|` returns 0.010000000000000009 — and the coordinate this
+        // folds is a lattice index's, so a caller is entitled to `fold` being
+        // a no-op on the 94% of points the warp never pushed out.
+        return t;
+    }
+    if !t.is_finite() {
+        return 0.5;
+    }
+    // `t` and `−t` fold to the same place, and so do `t` and `2k ± t`.
+    let phase = (t * 0.5).rem_euclid(1.0) * 2.0 - 1.0;
+    (1.0 - phase.abs()).clamp(0.0, 1.0)
+}
+
 /// The quintic interpolant `t³(t(6t − 15) + 10)`, clamped to `[0, 1]`.
 ///
 /// C² at both ends, which is why the value noise uses it: a C¹ interpolant
@@ -422,6 +474,55 @@ mod tests {
         // zero: hostile `Features` can reach an octave count.
         assert_eq!(noise.fbm(1.0, 1.0, 1.0, 0).to_bits(), 0.0_f64.to_bits());
         assert_eq!(noise.ridged(1.0, 1.0, 1.0, 0).to_bits(), 0.0_f64.to_bits());
+    }
+
+    /// The fold is a reflection, not a clamp: it is total, it is idempotent on
+    /// the domain, and it moves no measure onto the boundary.
+    ///
+    /// Mutation: replacing the body with `t.clamp(0.0, 1.0)` — the answer
+    /// §7.8 rejected — fails the last assertion with `1000 of 1000 samples
+    /// landed on the boundary`, because every one of the out-of-range draws
+    /// piles onto 0.0 or 1.0 instead of folding back inside.
+    #[test]
+    fn the_fold_reflects_rather_than_clamping() {
+        // Identity on the domain, to the bit.
+        for step in 0..=100 {
+            let t = f64::from(step) / 100.0;
+            assert_eq!(fold_unit(t).to_bits(), t.to_bits(), "fold_unit({t})");
+        }
+        // Reflection about each boundary, worked by hand.
+        assert!((fold_unit(1.1) - 0.9).abs() < 1e-12);
+        assert!((fold_unit(-0.1) - 0.1).abs() < 1e-12);
+        assert!((fold_unit(1.97) - 0.03).abs() < 1e-12);
+        assert!((fold_unit(-1.25) - 0.75).abs() < 1e-12);
+        // Period 2, so a coordinate arbitrarily far out still lands inside.
+        for t in [-97.3, 512.5, 1e9 + 0.25, -1e9 - 0.25] {
+            let folded = fold_unit(t);
+            assert!((0.0..=1.0).contains(&folded), "fold_unit({t}) = {folded}");
+        }
+        assert!(fold_unit(f64::NAN).is_finite());
+        assert!(fold_unit(f64::INFINITY).is_finite());
+
+        // The property a clamp does not have: displaced points spread back
+        // into the domain instead of accumulating on its edge.
+        let mut on_the_boundary = 0;
+        for step in 0..1_000 {
+            // Every sample is outside [0, 1] by up to 6% — the warp amplitude
+            // §7.8 quotes.
+            let t = if step % 2 == 0 {
+                1.0 + 0.06 * f64::from(step) / 1_000.0
+            } else {
+                -0.06 * f64::from(step) / 1_000.0
+            };
+            let folded = fold_unit(t);
+            if folded <= 0.0 || folded >= 1.0 {
+                on_the_boundary += 1;
+            }
+        }
+        assert!(
+            on_the_boundary <= 2,
+            "{on_the_boundary} of 1000 samples landed on the boundary"
+        );
     }
 
     #[test]

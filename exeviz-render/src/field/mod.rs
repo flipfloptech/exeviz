@@ -7,8 +7,9 @@
 //!
 //! | module | what it owns | ported from |
 //! |---|---|---|
-//! | [`noise`] | seeded value noise, fractal and ridged sums, domain warp, the two interpolants | cartography — **the design's named base implementation** |
+//! | [`noise`] | seeded value noise, fractal and ridged sums, domain warp, the unit-square fold, the two interpolants | cartography — **the design's named base implementation** — plus orrery's fold (PR 15) |
 //! | [`contour`] | marching squares, edge-exact stitching, Chaikin smoothing | cartography |
+//! | [`hilbert`] | the curve: index → grid coordinates | the tapestry, promoted unchanged when the orrery became its second consumer (PR 15) |
 //! | [`ink`] | bilinear splatting, the additive coverage buffer, the distance-estimated polyline | orrery (splat) and murmuration (streak) |
 //! | [`light`] | linear-light colour, the sRGB transfer, the encode LUT | loom |
 //!
@@ -30,10 +31,17 @@
 //! goldens and 4 flatness rows as well as by the committed vectors, and a
 //! change to the lattice hash or the interpolant moves every one of them.
 //!
-//! [`contour`], [`ink`] and [`light`] are still unconsumed — the unit vectors
-//! below are the entire coverage of those three, because nothing renders
-//! through them yet; orrery (PR 15) is the first consumer of [`ink`]'s splat,
-//! cartography (PR 16) of [`contour`], and loom (PR 19) of [`light`].
+//! **The orrery (§7.8) is the second, since PR 15**, and it consumes far more
+//! of this module than the tapestry does: [`noise`]'s warp and [`fold_unit`]
+//! are its projection stage 3, [`hilbert`] its stage 2, [`ink::splat_pixmap`]
+//! every one of its ~1.1 M stipple dots, and [`noise`]'s value noise its
+//! paper. So [`hilbert`] and the splat are covered by that plate's goldens as
+//! well as by their vectors.
+//!
+//! [`contour`] and [`light`] are still unconsumed — the unit vectors below are
+//! the entire coverage of those two, because nothing renders through them yet;
+//! cartography (PR 16) is the first consumer of [`contour`] and loom (PR 19)
+//! of [`light`].
 //!
 //! The `FOUNDATION_VERSION` price is therefore no longer zero: a change to
 //! [`noise`] today regenerates the tapestry's pixel goldens and may move its
@@ -42,13 +50,22 @@
 //! # What is deliberately *not* here yet
 //!
 //! Anything with no consumer and no near-term one moves with the plate that
-//! first needs it, not with this PR (PR plan, Phase A). Named cases:
-//! cartography's chamfer distance transform (PR 16), its Hilbert fold and
-//! D8 drainage (plate-specific by construction), sediment's CIE/Michel-Lévy
-//! integration (PR 21, with its own regeneration test), and interference's
-//! cos/sin tables (PR 22).
+//! first needs it, not with the PR that created this module (PR plan, Phase
+//! A). Named cases: cartography's chamfer distance transform and D8 drainage
+//! (PR 16), sediment's CIE/Michel-Lévy integration (PR 21, with its own
+//! regeneration test), and interference's cos/sin tables (PR 22).
+//!
+//! Two things the orrery deliberately kept as plate code, because they are art
+//! rather than numerics and no second plate needs them: its **weighted offset
+//! axis** (a byte of code is worth 1.0 of sky and a byte of table 0.34 — that
+//! ratio is a composition decision, and §11.9 prices a shared one at 132
+//! goldens instead of 11) and its **Shirley–Chiu square→disc**, which only a
+//! round plate can use. The Hilbert *order rule* stayed in the tapestry for
+//! the same reason: three plates share the curve and none of them shares a
+//! sampling of it.
 
 pub mod contour;
+pub mod hilbert;
 pub mod ink;
 pub mod light;
 pub mod noise;
@@ -56,4 +73,4 @@ pub mod noise;
 pub use contour::{smooth, trace, traced_and_smoothed, Curve};
 pub use ink::{bilinear_taps, splat_pixmap, Coverage};
 pub use light::{linear_to_srgb, srgb_to_linear, Rgb, SrgbEncoder};
-pub use noise::{quintic, smoothstep, Noise};
+pub use noise::{fold_unit, quintic, smoothstep, Noise};

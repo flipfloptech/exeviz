@@ -1,7 +1,9 @@
 //! The [`Plate`] trait and its render options (design §7.1).
 //!
 //! A plate is one composition: it takes a finished [`Features`] value and a
-//! [`RenderOpts`], and returns a pixmap. Nothing else. In particular a plate
+//! [`RenderOpts`], and returns a [`RenderOutput`] — a pixmap, plus the §12.3
+//! caps that bound while it drew ([`CapReport`], the channel `exeviz:caps` is
+//! written from). Nothing else. In particular a plate
 //! never sees the input file (invariant B1, §2.2) and never reads the clock,
 //! the environment, or the working directory (§10 mechanisms 2 and 11) — the
 //! render is a pure function of `(Features, RenderOpts, versions)`.
@@ -292,6 +294,171 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// Which of a plate's §12.3 render caps **bound** during one render — the
+/// channel `exeviz:caps` (§7.4.4) is written from.
+///
+/// §12.3 gives every plate a row of caps and a selection order, and says each
+/// one "is reported in the PNG's `exeviz:caps` key when it binds". A plate is
+/// the only thing that knows whether one did, so a plate has to be able to say
+/// so; before this type existed it could not, and §11.8.1 rule 3 stood in for
+/// the missing channel by making a plate *prove* its caps could not bind.
+///
+/// # Order is the specification, so this never sorts
+///
+/// §7.4.4: "a comma-separated list of the cap names from §12.3, **in that
+/// table's order**". The order is per plate, so alphabetical would be
+/// coincidence rather than compliance — a plate records its caps in its own
+/// row's order and this preserves that order exactly. Insertion order, a
+/// `Vec`, a linear de-duplication: no hash container anywhere on the path
+/// (§10 mechanism 3, and `clippy.toml` bans `HashMap`/`HashSet` tree-wide).
+///
+/// # Why `&'static str`
+///
+/// Every cap name in §12.3 is a compile-time constant, and keeping the type
+/// that way has two consequences worth more than the flexibility it costs: a
+/// report costs no allocation until a cap actually binds (`Vec::new` does not
+/// allocate), and a name cannot be built at run time from a count — which
+/// would put a data-dependent string into a `tEXt` key that §7.4.4 specifies
+/// as a fixed vocabulary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapReport {
+    /// Cap names in the order the plate recorded them, de-duplicated.
+    bound: Vec<&'static str>,
+}
+
+impl CapReport {
+    /// No cap bound — the common case, and the one that must cost nothing.
+    #[must_use]
+    pub const fn none() -> Self {
+        CapReport { bound: Vec::new() }
+    }
+
+    /// Record a cap that bound, keeping the plate's own order.
+    ///
+    /// Recording the same name twice is a no-op rather than a duplicate: a
+    /// plate that checks one cap in two places must not produce
+    /// `exeviz:caps=girih_tiles,girih_tiles`.
+    pub fn record(&mut self, cap: &'static str) {
+        if !self.bound.contains(&cap) {
+            self.bound.push(cap);
+        }
+    }
+
+    /// [`record`](Self::record) the cap when `bound` — the form a plate writes,
+    /// so the predicate and the name it reports sit on one line and cannot
+    /// drift apart.
+    pub fn record_if(&mut self, bound: bool, cap: &'static str) {
+        if bound {
+            self.record(cap);
+        }
+    }
+
+    /// The caps that bound, in the plate's order — what
+    /// [`PngMetadata::with_caps`](crate::png::PngMetadata::with_caps) consumes.
+    #[must_use]
+    pub fn names(&self) -> &[&'static str] {
+        &self.bound
+    }
+
+    /// Did no cap bind? Then §7.4.4 omits the key entirely.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bound.is_empty()
+    }
+
+    /// How many caps bound.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bound.len()
+    }
+
+    /// Did this cap bind?
+    #[must_use]
+    pub fn contains(&self, cap: &str) -> bool {
+        self.bound.contains(&cap)
+    }
+}
+
+impl FromIterator<&'static str> for CapReport {
+    fn from_iter<I: IntoIterator<Item = &'static str>>(names: I) -> Self {
+        let mut report = CapReport::none();
+        for name in names {
+            report.record(name);
+        }
+        report
+    }
+}
+
+/// What one render produced: the picture, and what the plate has to say about
+/// it (§7.4.4, §12.3).
+///
+/// # Why a struct and not a caps out-parameter
+///
+/// §12.3 floats both shapes. This one is chosen against how the *remaining ten*
+/// plates will use it rather than against the two that exist:
+///
+/// * **The common case says nothing and allocates nothing.** Three of the
+///   twelve §12.3 rows report nothing ever — interference's 3,000 emitters and
+///   marbling's 2,000 drops are fixed counts rather than data caps, and the
+///   score's staves are bounded by the page — and the other nine report only on
+///   the renders where a cap actually bound, which for most subjects is none of
+///   them. Every one of those renders is `Ok(pixmap.into())`: nothing said, no
+///   allocation (`Vec::new` makes none). An out-parameter would instead put
+///   `_caps: &mut CapReport` in all twelve signatures, three of which can never
+///   have anything to put in it.
+/// * **A caller cannot reuse a dirty buffer.** `--plate all` renders twelve
+///   plates in one loop (§8.2); with an out-parameter, one forgotten reset
+///   leaks the orrery's caps into the loom's PNG, and the bug is a wrong `tEXt`
+///   value rather than a compile error. A returned value has no previous
+///   contents to leak.
+/// * **Growing it later costs one file, not twelve.** The `Pixmap`-only return
+///   is exactly what had to be widened here; the next datum a plate needs to
+///   hand back (a plate's own stats, a degraded-tier note) extends this struct
+///   instead of every implementation's parameter list.
+///
+/// What the out-parameter would have bought — callers that ignore caps needing
+/// no change — is worth little here: `exeviz render` is the only shipping
+/// caller, the golden harness and the tests are the rest, and all of them were
+/// updated once, in this change.
+#[derive(Debug, Clone)]
+pub struct RenderOutput {
+    /// The picture.
+    pub pixmap: Pixmap,
+    /// The §12.3 caps that bound, in this plate's own order (§7.4.4).
+    pub caps: CapReport,
+}
+
+impl RenderOutput {
+    /// A render no cap bound on.
+    #[must_use]
+    pub fn new(pixmap: Pixmap) -> Self {
+        RenderOutput {
+            pixmap,
+            caps: CapReport::none(),
+        }
+    }
+
+    /// The same render, reporting these caps.
+    #[must_use]
+    pub fn with_caps(mut self, caps: CapReport) -> Self {
+        self.caps = caps;
+        self
+    }
+
+    /// The picture alone, for a caller with no interest in the caps — the
+    /// tests and the flatness gate.
+    #[must_use]
+    pub fn into_pixmap(self) -> Pixmap {
+        self.pixmap
+    }
+}
+
+impl From<Pixmap> for RenderOutput {
+    fn from(pixmap: Pixmap) -> Self {
+        RenderOutput::new(pixmap)
+    }
+}
+
 /// One composition (§7.1).
 ///
 /// Implementors are zero-sized and registered in the static, ordered list of
@@ -332,12 +499,16 @@ pub trait Plate {
 
     /// Render this plate.
     ///
+    /// Returns the pixmap and the [`CapReport`] §7.4.4 writes `exeviz:caps`
+    /// from. A plate whose §12.3 caps did not bind — the common case — returns
+    /// `Ok(pixmap.into())` and says nothing.
+    ///
     /// # Errors
     /// [`RenderError::Canvas`] when the pixmap cannot be allocated, and
     /// [`RenderError::MalformedFeatures`] when a sidecar field is present but
     /// unusable. Degenerate-but-valid inputs — zero functions, one section, an
     /// empty class map — are not errors: they render.
-    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>;
+    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError>;
 }
 
 #[cfg(test)]
@@ -406,6 +577,99 @@ mod tests {
             "size/2048 must be a single exact division"
         );
         assert!(RenderOpts::default().with_size(512).px(8.0).to_bits() == 2.0_f64.to_bits());
+    }
+
+    /// The channel's ordering contract: §7.4.4's list is the plate's §12.3
+    /// row order, so recording never sorts and never reorders.
+    ///
+    /// Mutation: `record` pushing into a sorted position (or the field being a
+    /// `BTreeSet`) turns the second assertion into
+    /// `["murmuration_birds", "murmuration_springs"] != ["murmuration_springs",
+    /// "murmuration_birds"]` — the two orders are *both* legal §12.3 rows for
+    /// some plate, which is exactly why alphabetical is not compliance.
+    #[test]
+    fn a_cap_report_keeps_the_plates_own_order() {
+        let mut report = CapReport::none();
+        report.record("murmuration_birds");
+        report.record("murmuration_springs");
+        assert_eq!(report.names(), ["murmuration_birds", "murmuration_springs"]);
+
+        // The same two names in the other order stay in the other order: a
+        // sort would make these two reports equal, and they are not.
+        let mut reversed = CapReport::none();
+        reversed.record("murmuration_springs");
+        reversed.record("murmuration_birds");
+        assert_eq!(
+            reversed.names(),
+            ["murmuration_springs", "murmuration_birds"]
+        );
+        assert_ne!(report, reversed);
+    }
+
+    /// Recording is idempotent, and `record_if` is the predicate form.
+    ///
+    /// Mutation: dropping the `contains` guard in `record` fails the first
+    /// assertion with `left: ["girih_tiles", "girih_tiles"]`, which would
+    /// encode as `exeviz:caps=girih_tiles,girih_tiles`. Dropping `record_if`'s
+    /// condition — the always-reporting channel, the vacuous version of this
+    /// feature — fails the `mixed` assertion with
+    /// `left: ["carto_towns", "carto_roads"], right: ["carto_towns"]`.
+    #[test]
+    fn recording_deduplicates_and_the_predicate_form_can_say_no() {
+        let mut twice = CapReport::none();
+        twice.record("girih_tiles");
+        twice.record("girih_tiles");
+        assert_eq!(twice.names(), ["girih_tiles"]);
+        assert_eq!(twice.len(), 1);
+        assert!(twice.contains("girih_tiles"));
+        assert!(!twice.contains("girih_crossings"));
+
+        let mut mixed = CapReport::none();
+        mixed.record_if(true, "carto_towns");
+        mixed.record_if(false, "carto_roads");
+        assert_eq!(mixed.names(), ["carto_towns"]);
+
+        let mut silent = CapReport::none();
+        silent.record_if(false, "carto_towns");
+        assert!(silent.is_empty());
+        assert_eq!(silent, CapReport::none());
+        assert_eq!(CapReport::none(), CapReport::default());
+        assert_eq!(
+            ["orrery_labels", "orrery_labels"]
+                .into_iter()
+                .collect::<CapReport>()
+                .names(),
+            ["orrery_labels"]
+        );
+    }
+
+    /// A plate that binds no cap says nothing — including through the
+    /// `From<Pixmap>` shorthand ten plates will use.
+    ///
+    /// Mutation: giving `CapReport::none` a one-element `Vec` (or making
+    /// `RenderOutput::new` record a placeholder) fails here with
+    /// `assertion failed: output.caps.is_empty()` and, downstream, writes an
+    /// `exeviz:caps` key into every PNG in the tree.
+    #[test]
+    fn the_common_case_is_an_empty_report() {
+        let output = RenderOutput::new(Pixmap::new(4, 4).expect("a canvas"));
+        assert!(output.caps.is_empty());
+        assert_eq!(output.caps.len(), 0);
+        assert_eq!(output.caps.names(), [] as [&str; 0]);
+
+        let from = RenderOutput::from(Pixmap::new(4, 4).expect("a canvas"));
+        assert!(from.caps.is_empty());
+        assert_eq!(from.into_pixmap().width(), 4);
+    }
+
+    /// …and a plate that binds one carries it through `with_caps`.
+    #[test]
+    fn a_reported_cap_survives_into_the_output() {
+        let caps: CapReport = ["tapestry_cells"].into_iter().collect();
+        let output = RenderOutput::new(Pixmap::new(2, 2).expect("a canvas")).with_caps(caps);
+        assert_eq!(output.caps.names(), ["tapestry_cells"]);
+        assert!(!output.caps.is_empty());
+        assert_eq!(output.pixmap.width(), 2);
     }
 
     #[test]

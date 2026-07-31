@@ -145,13 +145,14 @@ mod hilbert;
 mod overlay;
 
 use exeviz_core::features::{BinaryFormat, Features};
-use tiny_skia::Pixmap;
 
 use crate::address::AddressMap;
 use crate::canvas::{polyline_path, Canvas, Layout, Point};
 use crate::field::Noise;
 use crate::palette::Palette;
-use crate::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
+use crate::plate::{
+    CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
+};
 use crate::seed::{PlateSeeds, SketchParams};
 use crate::tone::standardize::{Distribution, Standardization};
 
@@ -181,6 +182,16 @@ pub const DESCRIPTION: &str =
 /// The tapestry's own layer name for the ground grain and the resampling
 /// dither (§6.1, §7.3.6, §7.3.9).
 pub const LAYER_GRAIN: &str = "grain";
+
+/// The name §12.3 gives this plate's one cap in `exeviz:caps` (§7.4.4).
+///
+/// The tapestry's row is a single entry — `cells ≤ 4^11 = 4,194,304`, "curve
+/// order (geometry, not selection)" — and it binds on any file over 4 MiB,
+/// which is an ordinary binary rather than an adversarial one. That makes this
+/// the one cap in the two-plate tree that a real subject reaches, and the
+/// reason the plate reports rather than proving it cannot bind (§11.8.1 rule
+/// 3, whose stand-in test applies only to a cap that *cannot*).
+pub const CAP_CELLS: &str = "tapestry_cells";
 
 // ---------------------------------------------------------------------------
 // The plate's constants (§7.3.5, §7.3.6, §7.3.7) — every one of them a knob the
@@ -327,13 +338,13 @@ impl Plate for Tapestry {
         CostClass::Fast
     }
 
-    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {
+    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render(features, opts)
     }
 }
 
 /// The whole plate, in §7.3.9's order.
-fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {
+fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
     let seeds = PlateSeeds::from_features(ID, features)?;
     let params = SketchParams::from_features(features);
     let palette = Palette::for_plate(features, &seeds);
@@ -344,6 +355,11 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
     canvas.fill(palette.background().to_color());
 
     let geometry = CellGeometry::for_file(features.input.file_size);
+    // §12.3's one tapestry cap, decided by the geometry rather than by a
+    // count taken afterwards: the curve order *is* the selection order, so the
+    // cap has bound before a pixel is drawn (§7.4.4).
+    let mut caps = CapReport::none();
+    caps.record_if(geometry.cells_capped, CAP_CELLS);
     let address = AddressMap::from_sections(&features.container.sections);
     let field = build_field(features, &palette, &seeds, params, geometry, &address)?;
 
@@ -352,7 +368,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
         // clamps to [512, 8192] (§7.1), and a background-only plate rather than
         // an error if that ever changes.
         draw_band_rule(&mut canvas, layout, &palette, *opts);
-        return Ok(canvas.into_pixmap());
+        return Ok(RenderOutput::new(canvas.into_pixmap()).with_caps(caps));
     };
 
     // 2 and 3. The cell field, with the function seams already in it.
@@ -372,7 +388,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
     // 5. Furniture band.
     draw_band_rule(&mut canvas, layout, &palette, *opts);
 
-    Ok(canvas.into_pixmap())
+    Ok(RenderOutput::new(canvas.into_pixmap()).with_caps(caps))
 }
 
 // ---------------------------------------------------------------------------

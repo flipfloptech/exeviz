@@ -102,14 +102,16 @@ use std::collections::BTreeMap;
 use exeviz_core::features::{
     Arch, BinaryFormat, ByteClass, CallTarget, Features, FingerprintKind, OpClass,
 };
-use tiny_skia::{Color, LineCap, LineJoin, Pixmap, Rect, Stroke};
+use tiny_skia::{Color, LineCap, LineJoin, Rect, Stroke};
 
 // `ring_path` is the foundation's (§7.2.6): PR 14 found the open-stroked
 // closed shape here, PR 14b found the same defect in the stroke font, and a
 // helper two plates need is foundation code by definition.
 use crate::canvas::{polygon_path, polyline_path, ring_path, Canvas, Point, TAU};
 use crate::font;
-use crate::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
+use crate::plate::{
+    CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
+};
 use crate::png::transliterate_latin1;
 use crate::seed::{LayerNoise, PlateSeeds, SketchParams};
 
@@ -361,7 +363,7 @@ impl Plate for Girih {
         CostClass::Medium
     }
 
-    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {
+    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render(features, opts)
     }
 }
@@ -758,8 +760,8 @@ fn call_graph_centres(features: &Features, wanted: usize) -> Vec<f64> {
 /// Public because three things outside this module need it and none of them
 /// should have to read pixels for it: the plate's own tests (the symmetry order
 /// over the fixture corpus is PR 14's stated acceptance check), the gallery
-/// notes, and — when the CLI grows the wiring — `exeviz:caps` (§7.4.4), whose
-/// names are already in [`PanelStats::caps`].
+/// notes, and `exeviz:caps` (§7.4.4), which is written from the same private
+/// `Panel::caps` this struct's [`caps`](PanelStats::caps) field holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelStats {
     /// Symmetry order `m` — 4, 5 or 6, i.e. 8-, 10- or 12-fold.
@@ -781,23 +783,18 @@ pub struct PanelStats {
     pub rosettes: usize,
     /// Was the code tier present, or is this the degraded form (§9.2)?
     pub code_tier: bool,
-    /// The §12.3 caps that bound, in that table's order.
+    /// The §12.3 caps that bound, in that table's order — the same
+    /// [`CapReport`] [`Plate::render`] hands back, so the probe and the PNG
+    /// cannot disagree about what bound (one private `Panel::caps` builds
+    /// both).
     ///
-    /// **Not yet reported in the PNG, and that is a foundation gap rather than
-    /// a plate one.** §12.3 says each cap "is reported in the PNG's
-    /// `exeviz:caps` key when it binds"; the key exists in `png::TEXT_KEYS`, the
-    /// names are here, and nothing joins them, because `Plate::render` returns a
-    /// `Pixmap` and has no channel for anything else. The tapestry has the same
-    /// gap. Closing it is one `FOUNDATION_VERSION` event — a `RenderOutput`, or
-    /// a caps out-parameter — and it should land **before the plates whose caps
-    /// can actually bind**: `orrery` (65,536 stars), `murmuration` (20,000 birds,
-    /// 65,536 springs) and `cartography` (8,192 roads).
-    ///
-    /// For girih nothing can bind today, and that is checked rather than
-    /// assumed: `no_cap_can_bind_at_the_shipped_parameter_range` drives the
-    /// densest panel the parameters allow and measures 26% / 19% / 19% of the
-    /// three limits.
-    pub caps: Vec<&'static str>,
+    /// For girih nothing can bind at any parameter the plate can reach, and
+    /// that is checked rather than assumed:
+    /// `no_cap_can_bind_at_the_shipped_parameter_range` drives the densest
+    /// panel the parameters allow and measures how much headroom is left.
+    /// The report exists anyway, because "cannot bind today" is a measurement
+    /// with an expiry date and the channel is what makes its expiry visible.
+    pub caps: CapReport,
 }
 
 impl PanelStats {
@@ -862,21 +859,28 @@ impl Panel {
         }
     }
 
+    /// The §12.3 caps this panel bound, in that table's row order for girih
+    /// (§7.4.4): tiles, compartments, crossings.
+    ///
+    /// **The only place girih decides what to report.** [`Panel::stats`] and
+    /// [`Plate::render`] both call it rather than each testing the three
+    /// predicates, because two code paths that agree always eventually
+    /// disagree — and here the disagreement would be a `tEXt` chunk that
+    /// contradicts the plate's own probe.
+    fn caps(&self) -> CapReport {
+        let mut caps = CapReport::none();
+        caps.record_if(self.tiling.tiles_capped, tiling::CAP_TILES);
+        caps.record_if(self.work.compartments_capped(), strap::CAP_COMPARTMENTS);
+        caps.record_if(self.work.crossings_capped(), strap::CAP_CROSSINGS);
+        caps
+    }
+
     fn stats(&self, params: &Params) -> PanelStats {
         let mut tiles_by_order: BTreeMap<usize, usize> = BTreeMap::new();
         for tile in &self.tiling.tiles {
             *tiles_by_order.entry(tile.order).or_insert(0) += 1;
         }
-        let mut caps = Vec::new();
-        if self.tiling.tiles_capped {
-            caps.push(tiling::CAP_TILES);
-        }
-        if self.work.compartments_capped() {
-            caps.push(strap::CAP_COMPARTMENTS);
-        }
-        if self.work.crossings_capped() {
-            caps.push(strap::CAP_CROSSINGS);
-        }
+        let caps = self.caps();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let contact_angle_tenths = (params.theta * 3600.0 / TAU).round().max(0.0) as u32;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -985,7 +989,7 @@ fn stroke_with(width: f64, cap: LineCap) -> Stroke {
 }
 
 /// The whole plate.
-fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {
+fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
     let seeds = PlateSeeds::from_features(ID, features)?;
     let params = Params::derive(features, &seeds)?;
     let ink = Ink::resolve(&params.scheme);
@@ -1011,6 +1015,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
     }
 
     let panel = Panel::build(&params);
+    let caps = panel.caps();
     let cos = libm::cos(params.rotation);
     let sin = libm::sin(params.rotation);
     let xf = Xf {
@@ -1086,7 +1091,9 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
         inscribe(&mut canvas, features, size, margin, border_w, &ink);
     }
 
-    Ok(canvas.into_pixmap())
+    // §12.3's three girih caps, from the panel that was actually drawn
+    // (§7.4.4). `Panel::caps` is the one place the three predicates live.
+    Ok(RenderOutput::new(canvas.into_pixmap()).with_caps(caps))
 }
 
 /// Every length the panel is laid out from, at one canvas size.

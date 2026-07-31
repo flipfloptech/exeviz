@@ -37,13 +37,42 @@ fn ceil_log2(n: u64) -> u32 {
     }
 }
 
+/// §7.3.1's order rule *before* its clamp: `⌈log2(max(file_size, 1)) / 2⌉`.
+///
+/// Split out from [`order_for`] because the difference between the two is
+/// exactly §12.3's cap binding, and one arithmetic in two places is how the
+/// grid and the cap report come to disagree ([`order_is_capped`]).
+#[must_use]
+fn unclamped_order_for(file_size: u64) -> u32 {
+    let bits = ceil_log2(file_size.max(1));
+    // ⌈b/2⌉ for an integer b.
+    bits.div_ceil(2)
+}
+
 /// §7.3.1's order rule: `k = clamp(⌈log2(max(file_size, 1)) / 2⌉, 6, 11)`.
 #[must_use]
 pub(super) fn order_for(file_size: u64) -> u32 {
-    let bits = ceil_log2(file_size.max(1));
-    // ⌈b/2⌉ for an integer b.
-    let k = bits.div_ceil(2);
-    k.clamp(MIN_ORDER, MAX_ORDER)
+    unclamped_order_for(file_size).clamp(MIN_ORDER, MAX_ORDER)
+}
+
+/// Did §12.3's `cells ≤ 4^11 = 4,194,304` cap bind for this file size?
+///
+/// **The *upper* clamp only.** §12.3's row is a ceiling, so the cap binds when
+/// the order rule asked for a finer grid than [`MAX_ORDER`] and was held to it
+/// — resolution the picture would otherwise have had. [`MIN_ORDER`] is a floor
+/// on a small file, which grants resolution rather than removing it and is not
+/// a §12.3 cap at all.
+///
+/// The boundary is therefore `file_size > 2^22` = 4 MiB, exactly: at 4,194,304
+/// bytes the rule asks for `k = 11` and gets it, so the grid *equals* the cap's
+/// value with nothing lost and nothing to report; at 4,194,305 it asks for
+/// `k = 12` and the clamp takes 3 of every 4 cells away. Above the boundary a
+/// cell holds more than one byte and the plate is resampling the file rather
+/// than resolving it (§7.3.1's own "1 byte for files ~4 MiB"), which is the
+/// fact `exeviz:caps` exists to record.
+#[must_use]
+pub(super) fn order_is_capped(file_size: u64) -> bool {
+    unclamped_order_for(file_size) > MAX_ORDER
 }
 
 /// Grid side `2^k` for an order.
@@ -127,6 +156,68 @@ mod tests {
         // 5 MiB over 4^11 cells is 1.25 bytes each — §7.3's "1 byte for files
         // under 4 MiB, 35 for a 144 MB library", by the proportional map.
         assert_eq!(cell_count(order_for(five_mib)), 4_194_304);
+    }
+
+    /// §12.3's `cells ≤ 4^11` cap binds **exactly** above 4 MiB, swept over
+    /// the whole range a file size can take rather than at today's fixtures.
+    ///
+    /// The sweep is every power of two and its two neighbours from 0 bytes to
+    /// `u64::MAX`, plus the 4 MiB boundary itself: **190 sizes, 125 of them
+    /// above the boundary and 65 at or below it**, each checked against an
+    /// independent statement of the rule (`size > 2^22`). The largest committed
+    /// fixture is 26,184 bytes and §7.3's own worked examples run to a 144 MB
+    /// library, so the boundary sits *inside* the shipping range while no
+    /// fixture is near it — which is why a sweep, and not the point today's
+    /// corpus lands on.
+    ///
+    /// Mutation: `order_is_capped` comparing `>=` instead of `>` reports a cap
+    /// wherever the rule asked for `k = 11` and *got* it — every size from
+    /// 2^20 + 1 to 2^22 — and the sweep fails at the first of them, with
+    /// `1048577: reported true, wanted false`.
+    #[test]
+    fn the_cell_cap_binds_exactly_above_four_mebibytes() {
+        let mut sizes = vec![0_u64, 1, 2, 3, (1 << 22) - 1, 1 << 22, (1 << 22) + 1];
+        for bit in 0..64 {
+            let power = 1_u64 << bit;
+            sizes.push(power.saturating_sub(1));
+            sizes.push(power);
+            sizes.push(power.saturating_add(1));
+        }
+        sizes.push(u64::MAX);
+        sizes.sort_unstable();
+        sizes.dedup();
+        assert_eq!(sizes.len(), 190, "the sweep changed size");
+
+        let mut capped = 0;
+        for size in sizes {
+            // Independent of the implementation: the cap bound iff the file
+            // needs more cells than 4^11 to hold one byte each.
+            let wanted = size > (1 << 22);
+            assert_eq!(
+                order_is_capped(size),
+                wanted,
+                "{size}: reported {}, wanted {wanted}",
+                order_is_capped(size)
+            );
+            // …and whenever it bound, the grid really is the cap's own value.
+            if wanted {
+                assert_eq!(order_for(size), MAX_ORDER, "{size}");
+                assert_eq!(cell_count(order_for(size)), 4_194_304, "{size}");
+                capped += 1;
+            } else {
+                assert!(cell_count(order_for(size)) <= 4_194_304, "{size}");
+            }
+            // The floor is not a cap: a 1-byte file is at MIN_ORDER and
+            // reports nothing.
+            if size <= 4_096 {
+                assert_eq!(order_for(size), MIN_ORDER, "{size}");
+                assert!(!order_is_capped(size), "{size}");
+            }
+        }
+        assert_eq!(
+            capped, 125,
+            "the sweep must cover both halves: 125 sizes above the boundary, 65 at or below"
+        );
     }
 
     /// §7.3.1's first property test: `d2xy` is a bijection onto the grid.

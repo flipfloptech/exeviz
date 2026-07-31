@@ -79,16 +79,21 @@ pub(crate) fn run(args: &RenderArgs) -> Result<(), CliError> {
 
     let destination = Destination::resolve(args.out.as_deref(), all, source.stem())?;
     for plate in &selection {
-        let pixmap = plate
+        let rendered = plate
             .render(&features, &opts)
             .map_err(|error| render_error(*plate, &error))?;
-        let metadata = PngMetadata::new(&features, *plate);
+        // §7.4.4's `exeviz:caps`, from the plate that just drew: the key is
+        // written only when a §12.3 cap bound, and the names arrive already in
+        // that table's order for this plate, so nothing here sorts. A fresh
+        // `RenderOutput` per plate is also why `--plate all` cannot leak one
+        // plate's caps into the next plate's PNG.
+        let metadata = PngMetadata::new(&features, *plate, &rendered.caps);
         // `encode_owned`: the CLI is the one caller that owns its pixmap and
         // has no further use for it, and at §12.3's 8192² ceiling the borrowed
         // form's second RGBA buffer is 256 MiB of peak RSS for nothing. The
         // encoded bytes are identical either way (§7.4.4's settings live in one
         // place, and `take_demultiplied` is the same loop in place).
-        let bytes = png::encode_owned(pixmap, &metadata).map_err(|error| {
+        let bytes = png::encode_owned(rendered.pixmap, &metadata).map_err(|error| {
             CliError::Output(format!("encoding the {} plate: {error}", plate.id()))
         })?;
         let path = destination.path_for(plate.id());

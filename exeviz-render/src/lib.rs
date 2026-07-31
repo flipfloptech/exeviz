@@ -47,8 +47,10 @@
 //! # What is here (PR 9, the render foundation)
 //!
 //! * [`plate`] — the [`Plate`] trait, [`RenderOpts`], the three §7.1
-//!   self-descriptions ([`Tier`], [`FurnitureMode`], [`CostClass`]) and the
-//!   `[512, 8192]` size clamp every plate's geometry is written against.
+//!   self-descriptions ([`Tier`], [`FurnitureMode`], [`CostClass`]), the
+//!   `[512, 8192]` size clamp every plate's geometry is written against, and
+//!   [`RenderOutput`]/[`CapReport`], the channel a plate reports a bound
+//!   §12.3 cap through (§7.4.4's `exeviz:caps`).
 //! * [`seed`] — §6 in full: `derive_key` layer seeds with version-free
 //!   contexts, `ChaCha8Rng`, order-independent indexed noise, and §6.4's
 //!   normative sketch-lane → parameter table.
@@ -123,7 +125,9 @@ pub use address::AddressMap;
 pub use canvas::{Canvas, ContentRect, Layout, Point};
 pub use flatness::Flatness;
 pub use palette::{Family, Oklch, Palette};
-pub use plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
+pub use plate::{
+    CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
+};
 pub use plates::{PlateRef, Tapestry};
 pub use png::{PngError, PngMetadata};
 pub use seed::{layer_seed, LayerNoise, PlateSeeds, SketchParams};

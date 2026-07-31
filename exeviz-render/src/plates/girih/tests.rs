@@ -535,7 +535,11 @@ fn the_render_is_reproducible() {
     let opts = RenderOpts::new(512, true);
     let one = Girih.render(&features, &opts).expect("it renders");
     let two = Girih.render(&features, &opts).expect("it renders");
-    assert_eq!(one.data(), two.data());
+    assert_eq!(one.pixmap.data(), two.pixmap.data());
+    // The report is part of the render's output, so it is part of what
+    // "reproducible" has to mean (§10): two runs report the same caps, in the
+    // same order.
+    assert_eq!(one.caps, two.caps);
 }
 
 /// Furniture is the inscription, and `--no-furniture` suppresses it (§7.4.5).
@@ -544,10 +548,12 @@ fn no_furniture_suppresses_the_inscription_and_nothing_else() {
     let features = features([9, 8, 7, 6, 5, 4, 3, 2], 32);
     let with = Girih
         .render(&features, &RenderOpts::new(512, true))
-        .expect("it renders");
+        .expect("it renders")
+        .into_pixmap();
     let without = Girih
         .render(&features, &RenderOpts::new(512, false))
-        .expect("it renders");
+        .expect("it renders")
+        .into_pixmap();
     assert_ne!(with.data(), without.data(), "furniture changed nothing");
     // The field is untouched: the two differ only inside the border band.
     let size = 512_usize;
@@ -807,19 +813,39 @@ fn rosettes_are_the_largest_compartments_and_not_the_highest_class() {
     }
 }
 
-/// **Issue 8's guard rail.** No §12.3 cap can bind at the parameters this plate
-/// can actually reach — which is why the missing `exeviz:caps` wiring costs
-/// nothing *today*, and this test is what makes that a checked statement rather
-/// than an assumption.
+/// **Issue 8's guard rail — kept after the channel landed, for the half of it
+/// that was never about the channel.**
 ///
-/// The plate's own bounds decide it: `across ≤ 16.5` gives a built radius of
-/// about 26 tile edges, and the 8,192-tile cap needs about 70. If a later
-/// change raises the density, this fires — and the day it fires is the day the
-/// plate needs the foundation to grow a way of reporting a cap that bound
-/// (`Plate::render` returns a `Pixmap` and nothing else, so no plate can report
-/// one; the tapestry has the same gap). That is one `FOUNDATION_VERSION` event
-/// and it belongs before `orrery`, `murmuration` and `cartography`, whose caps
-/// *can* bind.
+/// §11.8.1 rule 3 asks a plate that *cannot report* a cap to prove the cap
+/// cannot bind. Girih can report one now ([`Panel::caps`] →
+/// [`RenderOutput::caps`](crate::plate::RenderOutput::caps) → `exeviz:caps`),
+/// so that clause has expired and this test is no longer standing in for
+/// missing wiring. Two things it does are not covered by reporting, which is
+/// why it stays rather than being deleted with the clause:
+///
+/// * **Reporting is not detection.** A cap that started binding would add a
+///   `tEXt` key to a PNG nobody is looking at: no committed fixture comes near
+///   these parameters (the densest is 26% of the tile cap, below), so no golden
+///   would move and CI would stay green. This test is the thing that goes red.
+/// * **It is girih's negative half of the reporting test.** At every parameter
+///   the plate can reach, the report is *empty* — so girih's channel is not one
+///   that reports unconditionally. The positive half is the tapestry's, whose
+///   cap binds on any file over 4 MiB
+///   (`the_cell_cap_is_reported_only_when_it_binds`), and the corpus half is
+///   `girih_corpus.rs`, which checks the render and the probe agree on all 20+
+///   fixtures.
+///
+/// The plate's own bounds decide the headroom: `across ≤ 16.5` gives a built
+/// radius of about 26 tile edges, and the 8,192-tile cap needs about 70.
+/// Measured at the densest reachable panel on this build: **26% / 19% / 19%**
+/// of the tile, compartment and crossing caps — printed on every run rather
+/// than remembered, and failing at 90%.
+///
+/// Mutation: `record_if(true, ..)` on the tile predicate in [`Panel::caps`] —
+/// the always-reporting channel — fails here at the first swept point with
+/// `a cap bound: CapReport { bound: ["girih_tiles"] }`, and fails
+/// `girih_corpus.rs` on the first fixture with
+/// `elf/elf32-i386-dyn.elf: a §12.3 cap bound: ["girih_tiles"]`.
 #[test]
 fn no_cap_can_bind_at_the_shipped_parameter_range() {
     let mut worst = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -834,6 +860,11 @@ fn no_cap_can_bind_at_the_shipped_parameter_range() {
                 let panel = Panel::build(&params);
                 let stats = panel.stats(&params);
                 assert!(stats.caps.is_empty(), "a cap bound: {:?}", stats.caps);
+                // The probe and the render report the one value: `stats.caps`
+                // *is* `Panel::caps`, which is what `Plate::render` hands back
+                // (§7.4.4). Asserted here because these parameters are the
+                // ones no fixture reaches, so `girih_corpus.rs` cannot.
+                assert_eq!(stats.caps, panel.caps());
                 #[allow(clippy::cast_precision_loss)]
                 let fraction = |value: usize, cap: usize| value as f64 / cap as f64;
                 worst = (

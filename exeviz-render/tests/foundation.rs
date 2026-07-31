@@ -14,7 +14,7 @@ mod support;
 
 use exeviz_core::features::ByteClass;
 use exeviz_render::palette::{Family, Palette};
-use exeviz_render::plate::{Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
+use exeviz_render::plate::{CapReport, Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
 use exeviz_render::png::{self, PngMetadata, TEXT_KEYS};
 use exeviz_render::seed::{PlateSeeds, SketchParams, LAYER_PALETTE};
 
@@ -219,7 +219,9 @@ fn the_encoded_surface_carries_ordered_provenance_and_no_timestamp() {
     // and the probe has none (§7.4.4).
     assert_eq!(keys, &TEXT_KEYS[..png::TEXT_KEY_CAPS]);
 
-    let expected = PngMetadata::new(&features, &ProbePlate);
+    // The probe declares no §12.3 caps, which the key list above has just
+    // asserted: ten chunks, no `exeviz:caps`.
+    let expected = PngMetadata::new(&features, &ProbePlate, &CapReport::none());
     assert_eq!(written[0].1, expected.tool_version);
     assert_eq!(written[4].1, exeviz_render::FOUNDATION_VERSION.to_string());
     assert_eq!(written[5].1, "probe");

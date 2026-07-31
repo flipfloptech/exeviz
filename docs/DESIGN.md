@@ -1058,6 +1058,13 @@ pub enum FurnitureMode {
 /// messaging and by the golden-set split (§11.3).
 pub enum CostClass { Fast, Medium, Slow }   // ≤ 15 s, ≤ 30 s, ≤ 120 s at 2048²
 
+/// What one render produced: the picture, and the §12.3 caps that bound
+/// while it was drawn (§7.4.4's `exeviz:caps`). PR 14c.
+pub struct RenderOutput {
+    pub pixmap: tiny_skia::Pixmap,
+    pub caps: CapReport,      // insertion-ordered &'static str list, never sorted
+}
+
 pub trait Plate {
     fn id(&self) -> &'static str;
     fn version(&self) -> u32;                 // PLATE_VERSION; stamped in PNG tEXt
@@ -1066,9 +1073,11 @@ pub trait Plate {
     fn furniture_mode(&self) -> FurnitureMode;
     fn cost(&self) -> CostClass;
     fn render(&self, features: &Features, opts: &RenderOpts)
-        -> Result<tiny_skia::Pixmap, RenderError>;
+        -> Result<RenderOutput, RenderError>;
 }
 ```
+
+`render` returns `RenderOutput` rather than taking a caps out-parameter, and the choice is made against the ten plates still to be written rather than the two that exist (§12.3): a plate that binds no cap writes `Ok(pixmap.into())` and neither allocates nor names a parameter it ignores; a returned value cannot carry the previous plate's caps into the next plate's PNG the way one `&mut` buffer reused across `--plate all`'s twelve renders can; and the next datum a plate needs to hand back extends one struct instead of twelve signatures. The cost — every caller changing — was three call sites in this tree, paid once.
 
 `ArcWeighting` and `--arc-weighting` are **removed**: they existed for the mandala's section arcs and nothing else reads them (Resolved Question 4 is void, and is marked so).
 
@@ -1327,7 +1336,7 @@ The third column is `bytes.value_curve` in place of the prototype's alignment ri
 
 **Authored:** none beyond the palette. The composition is the file.
 **Bandwidth:** a *map*. Every byte of the file reaches the page, at `file_size / 4^k` bytes per cell (1 byte for files under 4 MiB, 35 for a 144 MB library); every function's extent reaches it as seams; the finest measured band is 16-byte windows. Nothing is aggregated away except by the cell size the canvas can hold.
-**Caps:** cells ≤ 4^11; no other render dimension scales with input size.
+**Caps:** cells ≤ 4^11; no other render dimension scales with input size. Reported as `tapestry_cells`, which binds on any input over 4 MiB — the one cap in the tree that ordinary subjects reach.
 **Seeds:** `"grain"`, `"palette"`.
 
 ### 7.4 Shared render layers
@@ -1823,7 +1832,7 @@ The shipped rule is therefore: **`m = 4 + (lane₂ mod 3)`** — 8-, 10- or 12-f
 **Sparse subjects:** unaffected; panel density is set by tiles-across, which is a slow function of the function count.
 **Unvalidated:** `m` from lane 2 and the palette from lane 0 alone both change which panel each demo subject gets; neither has been rendered (§ Unvalidated in this revision).
 **Bandwidth:** *thin*, and it is stated in the plate's `description()`. The class map and section table barely reach the panel — colouring tiles by the semantic class of the address region they stand for was tried and makes confetti, because a tile panel that changes colour by position stops being a tile panel — so the byte data arrives only through the entropy → merge-tolerance path, and the call graph only through the rosette count. Eight scalars plus four to six grid offsets carry the whole panel. This is a defensible aesthetic call and a real reduction, and both halves of that sentence are true.
-**Caps:** tiles ≤ 8,192; compartments ≤ 32,768; crossings ≤ 32,768. Reported as `girih_tiles`.
+**Caps:** tiles ≤ 8,192; compartments ≤ 32,768; crossings ≤ 32,768. Reported as `girih_tiles`, `girih_compartments`, `girih_crossings` — three names, because §12.3 gives the row three caps and the plate can bind them independently; none binds at any reachable parameter today (§11.8.1 rule 3).
 **Seeds:** `"grid"`.
 
 ### 7.15 Plate — murmuration (`PLATE_VERSION` 1)
@@ -2242,11 +2251,18 @@ one by name.
    tiles at one centroid) and its stray-line guard is not, so the second gets a direct unit test on a
    hand-built input plus an A/B on the output it changes. A test named after a failure it cannot
    reproduce is worse than no test, because it is *credited* as coverage.
-3. **A cap you cannot report is a cap you must prove cannot bind.** §12.3's `exeviz:caps` needs a
-   channel the `Plate` trait does not have yet, so a plate that declares caps and cannot report them
-   ships a test that drives its densest reachable parameters and asserts the caps stay clear (girih:
-   26% / 19% / 19% of its three limits, failing if any reaches 90%). The day a plate can hit a cap is
-   the day CI says so, rather than the day someone reads a `tEXt` chunk that was never written.
+3. **A cap you cannot report is a cap you must prove cannot bind — and after PR 14c, so is a cap you
+   can.** The first clause is spent: `Plate::render` returns a `RenderOutput` carrying a `CapReport`
+   (§7.1, §12.3), so every plate can write `exeviz:caps`. The test stays, because reporting is not
+   detection: a cap that started binding at parameters no fixture reaches would add a `tEXt` key to a
+   PNG nobody reads and move no golden. So a plate whose caps cannot bind still ships the test that
+   drives its densest reachable parameters and asserts the caps stay clear (girih: 26% / 19% / 19% of
+   its three limits, failing if any reaches 90%), and the day a plate can hit a cap is the day CI says
+   so. A plate whose caps *can* bind owes the other pair instead, and both halves are load-bearing: a
+   render that binds one reports it, and a render that does not is missing the key entirely — a
+   channel that always reports and a channel that never does are both vacuous, and only the pair
+   distinguishes them (the tapestry's cell cap binds at 4 MiB + 1 byte and not at 4 MiB, which is the
+   sharpest available control since both render the same 4,194,304-cell grid).
 4. **A plate ported from a prototype gets a parameter-reconstruction check.** Hold *every* parameter at
    the prototype's value — including the ones the design deliberately changed, reconstructed from a
    pinned identity — run the shipped geometry over them, and assert the prototype's published figures.
@@ -2517,14 +2533,28 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 
 No render dimension scales unboundedly with input size, and every cap above has a total order, so a cap binding is a deterministic event rather than a scheduler-dependent one (§10.10).
 
-**Reporting a cap needs a channel the `Plate` trait does not have.** `Plate::render` returns a
-`Pixmap` and nothing else, so no plate can currently populate `exeviz:caps`. Girih names its three
-caps in `PanelStats::caps` and cannot write them; the tapestry does not name its cap at all, and says
-so in a comment. Closing that is one `FOUNDATION_VERSION` event —
-a `RenderOutput`, or a caps out-parameter — and it should land **before the first plate whose caps can
-actually bind**: `orrery` (65,536 stars), `murmuration` (20,000 birds, 65,536 springs) and
-`cartography` (8,192 roads). Until then, a plate that declares caps carries §11.8.1 rule 3's test
-instead: prove the cap cannot bind at any reachable parameter, and fail when that stops being true.
+**Reporting a cap needs a channel the `Plate` trait did not have, and PR 14c is that channel.**
+`Plate::render` returned a `Pixmap` and nothing else, so no plate could populate `exeviz:caps`: girih
+named its three caps in `PanelStats::caps` and could not write them, and the tapestry did not name
+its cap at all. `render` now returns a `RenderOutput` — the pixmap plus a `CapReport`, an
+insertion-ordered `&'static str` list that is never sorted, because §7.4.4's order is §12.3's row
+order and alphabetical would be coincidence (§7.1 states why that shape beat the out-parameter). It
+landed **before the first plate whose caps can actually bind**: `orrery` (65,536 stars),
+`murmuration` (20,000 birds, 65,536 springs) and `cartography` (8,192 roads).
+
+**It was not a `FOUNDATION_VERSION` event, and the phrase "one `FOUNDATION_VERSION` event" above was
+about batching rather than an instruction to bump.** §2.5 bumps the constant for a shared change
+"that can move a pixel in more than one plate"; a reporting channel writes a `tEXt` key and moves
+none, and §11.9 rule 3b makes that mechanical — a bump with every pixel golden untouched is stale,
+and `scripts/golden-version-rule.sh` fails it. Nor did either plate's `PLATE_VERSION` move, for the
+same reason under rule 3. The provenance goldens did not move either, but that is a fact about the
+corpus rather than about the change: the largest committed fixture is 26,184 bytes and the
+tapestry's cap binds above 4 MiB, so no golden row gains the key. A future fixture that does bind one
+moves a provenance golden and no pixel, which §11.9 rule 2b permits alongside any stamped constant.
+
+A plate whose caps still cannot bind keeps §11.8.1 rule 3's test for the half of it the channel does
+not replace: reporting is not detection, so the day a cap starts binding is a red build only if
+something asserts the headroom (girih: 26% / 19% / 19% of its three limits, failing at 90%).
 
 ### 12.4 Sidecar sizing (honest numbers)
 

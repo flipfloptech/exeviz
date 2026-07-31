@@ -493,6 +493,102 @@ fn the_written_png_carries_ordered_provenance_and_no_timestamp() {
     }
 }
 
+/// **The shipped binary writes `exeviz:caps` when a §12.3 cap binds — and
+/// omits it when none does.**
+///
+/// The library tests pin the plate's [`CapReport`](exeviz_render::CapReport)
+/// and the encoder's key; this pins the wire between them, which is the piece
+/// that can be silently mis-wired — `PngMetadata::new` takes the report as an
+/// argument, so it cannot be forgotten, but it can still be handed an empty
+/// one, and nothing else in the tree would notice.
+///
+/// Both halves are the same binary, the same plate and the same *content* —
+/// one is the other with `4 MiB + 1 − 4,200` zero bytes appended, which the ELF
+/// parser ignores and the tapestry's `k = clamp(⌈log2(n)/2⌉, 6, 11)` does not:
+/// the padded copy asks for `k = 12` and is held at 11 (§7.3.1, §12.3). A file
+/// over 4 MiB is an ordinary binary — `/bin/bash` is 1.4 MB and a debug build
+/// of anything is larger — so this is a cap that binds in use, not one
+/// constructed for a test.
+///
+/// The padding lives in the scratch directory rather than in `fixtures/`: a
+/// committed 4 MiB fixture would join every golden sweep in §11.3 and cost
+/// every triple a `k = 11` render per plate, for a property one test needs.
+///
+/// Mutation: passing `&CapReport::none()` instead of `&rendered.caps` in
+/// `exeviz-cli/src/render.rs` — the shape of a dropped wiring, now that
+/// `PngMetadata::new` will not let a caller omit the argument entirely — fails
+/// here with `the padded input bound the cell cap, but the PNG carries no
+/// exeviz:caps key: [.., "exeviz:input"]`, while every library test still
+/// passes. That is exactly the hole this test is for.
+#[test]
+fn the_written_png_reports_a_cap_that_bound_and_omits_the_key_when_none_did() {
+    /// §12.3's tapestry row: `cells ≤ 4^11 = 4,194,304`, which the order rule
+    /// asks to exceed from 4 MiB + 1 byte up.
+    const OVER_FOUR_MIB: usize = 4 * 1_024 * 1_024 + 1;
+
+    let directory = scratch("render-caps");
+    let small = fixture("elf/elf64-x86_64-dyn.elf");
+    let source = std::fs::read(&small).expect("a fixture");
+    assert!(
+        source.len() < OVER_FOUR_MIB,
+        "the fixture is already over the cap"
+    );
+    let padded = directory.join("padded.elf");
+    let mut bytes = source.clone();
+    bytes.resize(OVER_FOUR_MIB, 0);
+    std::fs::write(&padded, &bytes).expect("scratch write");
+
+    let render_to = |input: &Path, name: &str| {
+        let out = directory.join(name);
+        assert_exit(
+            &[
+                "render",
+                input.to_str().expect("utf-8"),
+                "--size",
+                SIZE,
+                "--out",
+                out.to_str().expect("utf-8"),
+            ],
+            0,
+        );
+        let written = std::fs::read(&out).expect("written");
+        exeviz_render::png::text_chunks_of(&written).expect("our own PNG parses")
+    };
+
+    let capped = render_to(&padded, "padded.png");
+    assert_eq!(
+        capped
+            .last()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+        Some(("exeviz:caps", "tapestry_cells")),
+        "the padded input bound the cell cap, but the PNG carries no exeviz:caps key: {:?}",
+        capped.iter().map(|(key, _)| key).collect::<Vec<_>>()
+    );
+
+    let plain = render_to(&small, "small.png");
+    assert!(
+        !plain.iter().any(|(key, _)| key == "exeviz:caps"),
+        "a 4,200-byte input bound no cap, so §7.4.4 omits the key: {:?}",
+        plain.iter().map(|(key, _)| key).collect::<Vec<_>>()
+    );
+    // The key is the *only* difference in the stamping: same plate, same
+    // versions, same fingerprint — the padding is not code and does not move
+    // identity (§5.4).
+    assert_eq!(
+        capped.len(),
+        plain.len() + 1,
+        "the two renders differ by more than the caps key"
+    );
+    let fingerprint = |chunks: &[(String, String)]| {
+        chunks
+            .iter()
+            .find(|(key, _)| key == "exeviz:fingerprint")
+            .map(|(_, value)| value.clone())
+            .expect("every PNG carries a fingerprint")
+    };
+    assert_eq!(fingerprint(&capped), fingerprint(&plain));
+}
+
 /// `IHDR`'s width and height, read straight out of the stream.
 fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
     assert!(bytes.len() > 24, "not a PNG");

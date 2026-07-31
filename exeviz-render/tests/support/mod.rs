@@ -35,7 +35,9 @@ use exeviz_render::canvas::{
 };
 use exeviz_render::font;
 use exeviz_render::palette::{Palette, SECTION_KINDS};
-use exeviz_render::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
+use exeviz_render::plate::{
+    CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
+};
 use exeviz_render::png::{self, PngMetadata};
 use exeviz_render::seed::{PlateSeeds, SketchParams, LAYER_JITTER, LAYER_LAYOUT};
 use rand_chacha::rand_core::Rng;
@@ -450,7 +452,7 @@ impl Plate for ProbePlate {
         CostClass::Fast
     }
 
-    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError> {
+    fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         let seeds = PlateSeeds::from_features(self.id(), features)?;
         let params = SketchParams::from_features(features);
         let palette = Palette::for_plate(features, &seeds);
@@ -617,7 +619,10 @@ impl Plate for ProbePlate {
             }
         }
 
-        Ok(canvas.into_pixmap())
+        // The probe binds no §12.3 cap — it is not a plate and has no row in
+        // that table — so it takes the one-token common case ten of the twelve
+        // plates will take.
+        Ok(canvas.into_pixmap().into())
     }
 }
 
@@ -627,14 +632,17 @@ pub fn probe_pixmap(features: &Features, opts: RenderOpts) -> Pixmap {
     ProbePlate
         .render(features, &opts)
         .expect("the probe surface renders")
+        .into_pixmap()
 }
 
 /// Render the probe surface and encode it, provenance chunks and all.
 #[must_use]
 pub fn probe_png(features: &Features, opts: RenderOpts) -> Vec<u8> {
-    let pixmap = probe_pixmap(features, opts);
-    let metadata = PngMetadata::new(features, &ProbePlate);
-    png::encode(&pixmap, &metadata).expect("the probe surface encodes")
+    let rendered = ProbePlate
+        .render(features, &opts)
+        .expect("the probe surface renders");
+    let metadata = PngMetadata::new(features, &ProbePlate, &rendered.caps);
+    png::encode(&rendered.pixmap, &metadata).expect("the probe surface encodes")
 }
 
 /// The BLAKE3 of an encoded probe surface — what the cross-process sweep

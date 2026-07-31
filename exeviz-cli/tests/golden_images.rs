@@ -343,11 +343,16 @@ fn render(plate: PlateRef, fixture: &str, size: u32) -> Render {
     features.tool_version = GOLDEN_TOOL_VERSION.to_owned();
 
     let opts = RenderOpts::new(size, true);
-    let pixmap = plate
+    let rendered = plate
         .render(&features, &opts)
         .unwrap_or_else(|error| panic!("{}: {error}", plate.id()));
+    let pixmap = rendered.pixmap;
     let measured = flatness::measure_plate(&pixmap, opts, plate.furniture_mode());
-    let metadata = PngMetadata::new(&features, plate);
+    // The provenance golden records what the *plate* said about its §12.3
+    // caps (§7.4.4): a row that grows an `exeviz:caps` key is a cap that
+    // started binding on a committed fixture, which is a golden movement and
+    // not a silent one.
+    let metadata = PngMetadata::new(&features, plate, &rendered.caps);
     let encoded =
         png::encode(&pixmap, &metadata).unwrap_or_else(|error| panic!("{}: {error}", plate.id()));
     let chunks = png::text_chunks_of(&encoded).expect("our own PNG parses");
@@ -1010,9 +1015,13 @@ fn the_decoded_buffer_is_what_the_pixel_golden_records() {
     features.tool_version = GOLDEN_TOOL_VERSION.to_owned();
     let plate = plates::default();
     let opts = RenderOpts::new(FAST_SIZE, true);
-    let pixmap = plate.render(&features, &opts).expect("it renders");
-    let expected = pixmap.clone().take_demultiplied();
-    let encoded = png::encode(&pixmap, &PngMetadata::new(&features, plate)).expect("it encodes");
+    let rendered = plate.render(&features, &opts).expect("it renders");
+    let expected = rendered.pixmap.clone().take_demultiplied();
+    let encoded = png::encode(
+        &rendered.pixmap,
+        &PngMetadata::new(&features, plate, &rendered.caps),
+    )
+    .expect("it encodes");
     assert_eq!(
         decode_rgba8(&encoded),
         expected,
@@ -1085,8 +1094,12 @@ fn tool_version_normalization_is_not_a_no_op() {
     let plate = plates::default();
     let opts = RenderOpts::new(FAST_SIZE, true);
     let encode = |features: &Features| {
-        let pixmap = plate.render(features, &opts).expect("it renders");
-        png::encode(&pixmap, &PngMetadata::new(features, plate)).expect("it encodes")
+        let rendered = plate.render(features, &opts).expect("it renders");
+        png::encode(
+            &rendered.pixmap,
+            &PngMetadata::new(features, plate, &rendered.caps),
+        )
+        .expect("it encodes")
     };
     let real = encode(&features);
     let mut normalized = features.clone();

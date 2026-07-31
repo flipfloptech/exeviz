@@ -24,6 +24,7 @@ fn render(features: &exeviz_core::features::Features, size: u32, furniture: bool
     Girih
         .render(features, &RenderOpts::new(size, furniture))
         .expect("girih renders")
+        .into_pixmap()
 }
 
 /// How many distinct colours a pixmap holds — a cheap "something was drawn"
@@ -53,14 +54,18 @@ fn a_panel_is_drawn_and_is_not_a_flat_sheet() {
 #[test]
 fn the_same_sidecar_draws_the_same_panel_every_time() {
     let features = sample_features();
-    let a = render(&features, 512, true);
-    let b = render(&features, 512, true);
-    assert_eq!(a.data(), b.data());
+    let opts = RenderOpts::new(512, true);
+    let a = Girih.render(&features, &opts).expect("girih renders");
+    let b = Girih.render(&features, &opts).expect("girih renders");
+    assert_eq!(a.pixmap.data(), b.pixmap.data());
+    // The §12.3 report is part of the output, so it is part of what two runs
+    // have to agree about (§7.4.4).
+    assert_eq!(a.caps, b.caps);
     // …and through the encoder, which is where a stray clock or map iteration
     // would show up instead.
-    let metadata = PngMetadata::new(&features, &Girih);
-    let one = png::encode(&a, &metadata).expect("it encodes");
-    let two = png::encode(&b, &metadata).expect("it encodes");
+    let metadata = PngMetadata::new(&features, &Girih, &a.caps);
+    let one = png::encode(&a.pixmap, &metadata).expect("it encodes");
+    let two = png::encode(&b.pixmap, &metadata).expect("it encodes");
     assert_eq!(one, two);
 }
 

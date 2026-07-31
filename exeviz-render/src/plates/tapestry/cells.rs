@@ -92,6 +92,10 @@ pub(super) struct CellGeometry {
     pub(super) count: u64,
     /// The file this grid addresses.
     pub(super) file_size: u64,
+    /// Did §12.3's `cells ≤ 4^11` cap bind — did the order rule want a finer
+    /// grid than this one? Reported as `tapestry_cells` in `exeviz:caps`
+    /// (§7.4.4); see [`hilbert::order_is_capped`](super::hilbert::order_is_capped).
+    pub(super) cells_capped: bool,
 }
 
 impl CellGeometry {
@@ -103,6 +107,7 @@ impl CellGeometry {
             side: super::hilbert::side(order),
             count: super::hilbert::cell_count(order),
             file_size,
+            cells_capped: super::hilbert::order_is_capped(file_size),
         }
     }
 
@@ -292,8 +297,12 @@ struct Claim {
 /// "every unbounded dimension has a cap with a documented total-order selection
 /// rule"), and it is modelled on v1's outline cap rather than on the mandala's
 /// chord cap: a documented selection order, and **no new PNG `tEXt` key** —
-/// §7.4.4 fixes that list, and the plate's own caps have never been reported
-/// there (§7.3's "Caps: cells ≤ 4^11").
+/// §7.4.4 fixes that list, and `exeviz:caps` carries "the cap names from
+/// §12.3", a vocabulary in which this bound has no entry. The tapestry's one
+/// §12.3 row — `cells ≤ 4^11` — *is* reported, as `tapestry_cells`
+/// ([`CellGeometry::cells_capped`], [`super::CAP_CELLS`]); this one is a
+/// defence against a hand-edited sidecar's cost, changes no pixel when it
+/// binds, and names nothing for a consumer to read.
 ///
 /// **Selection rule.** Claims are considered strictly in sweep order —
 /// `(start asc, end asc, function asc)`, the total order [`OwnerSweep::new`]

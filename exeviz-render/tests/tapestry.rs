@@ -20,7 +20,7 @@ use exeviz_core::features::{
     DigramField, DiscoveryProvenance, EntropyCurve, Features, FingerprintKind, Identity, InputInfo,
     TrigramCloud, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, TOOL_VERSION,
 };
-use exeviz_render::plate::{Plate, RenderOpts, MAX_SIZE, MIN_SIZE};
+use exeviz_render::plate::{Plate, RenderOpts, RenderOutput, MAX_SIZE, MIN_SIZE};
 use exeviz_render::plates::{self, Tapestry};
 use exeviz_render::png::{self, PngMetadata};
 use tiny_skia::Pixmap;
@@ -32,14 +32,20 @@ fn opts(size: u32, furniture: bool) -> RenderOpts {
 }
 
 fn render(features: &Features, opts: RenderOpts) -> Pixmap {
+    render_output(features, opts).into_pixmap()
+}
+
+/// The pixmap **and** the §12.3 caps the plate reported (§7.4.4).
+fn render_output(features: &Features, opts: RenderOpts) -> RenderOutput {
     Tapestry
         .render(features, &opts)
         .expect("the tapestry renders")
 }
 
 fn encoded(features: &Features, opts: RenderOpts) -> Vec<u8> {
-    let pixmap = render(features, opts);
-    png::encode(&pixmap, &PngMetadata::new(features, &Tapestry)).expect("it encodes")
+    let rendered = render_output(features, opts);
+    let metadata = PngMetadata::new(features, &Tapestry, &rendered.caps);
+    png::encode(&rendered.pixmap, &metadata).expect("it encodes")
 }
 
 /// The encoded plate as a hash, so a failing comparison prints a line rather
@@ -124,6 +130,94 @@ fn the_plate_is_registered_with_its_documented_identity() {
         "§14.3 fixes the tapestry at PLATE_VERSION 2"
     );
     assert!(plate.description().contains("Hilbert"));
+}
+
+/// **§12.3's `cells ≤ 4^11` cap is reported when it binds, and only then.**
+///
+/// The tapestry's row in §12.3 is one entry, `cells ≤ 4^11 = 4,194,304`, and
+/// the plate's own §7.3 line names it: "Caps: cells ≤ 4^11". Before the
+/// [`RenderOutput`](exeviz_render::RenderOutput) channel it named that cap
+/// nowhere in code and reported it nowhere at all; this is the test that makes
+/// the reporting real rather than declared.
+///
+/// **The control is the sharp one, deliberately.** Both capped sizes here
+/// render the *same* `2048 × 2048` grid of 4,194,304 cells — the boundary is
+/// whether the order rule *wanted* more, not how many cells it got
+/// (`hilbert::the_cell_cap_binds_exactly_above_four_mebibytes` sweeps 190 file
+/// sizes over that rule). So a plate that reported "the grid is at its
+/// maximum" instead of "the cap bound" would pass a loose test and fails this
+/// one at 4,194,304 bytes.
+///
+/// Mutations run against this test:
+///
+/// * `record_if(true, CAP_CELLS)` — always report: fails on the first sidecar
+///   checked, with `a 4 KiB sidecar reported ["tapestry_cells"]`.
+/// * dropping the `caps.record_if(..)` line — never report: fails at
+///   4,194,305 bytes with `left: [] right: ["tapestry_cells"]`.
+/// * `RenderOutput::new(..)` without `.with_caps(caps)` — the decision made and
+///   then discarded, which is the wiring rather than the rule: the identical
+///   failure, one layer further out.
+/// * `order_is_capped` using `>=`: fails at 4,194,304 bytes with `a cap that
+///   did not bind was reported: ["tapestry_cells"]`.
+#[test]
+fn the_cell_cap_is_reported_only_when_it_binds() {
+    const FOUR_MIB: u64 = 4 * 1_024 * 1_024;
+
+    // Below the cap by a wide margin: the 4 KiB sample every other test here
+    // uses, and the shape of every committed fixture (the largest is 26,184
+    // bytes), so this is also the assertion that the fixture corpus reports
+    // nothing.
+    let small = render_output(&sample_features(), opts(512, true));
+    assert!(
+        small.caps.is_empty(),
+        "a 4 KiB sidecar reported {:?}",
+        small.caps.names()
+    );
+
+    // Exactly at the boundary: `⌈log2(2^22)/2⌉ = 11`, so the rule asked for
+    // `k = 11` and got it. Nothing was taken away, so nothing is reported.
+    let at_boundary = render_output(&tiny_features(FOUR_MIB, ByteClass::Code), opts(512, true));
+    assert!(
+        at_boundary.caps.is_empty(),
+        "a cap that did not bind was reported: {:?}",
+        at_boundary.caps.names()
+    );
+
+    // One byte over: the rule asks for `k = 12` and the clamp holds it at 11,
+    // so three of every four cells the file would have had are gone. That is
+    // the cap binding, and §7.4.4 says the PNG must say so.
+    let over = tiny_features(FOUR_MIB + 1, ByteClass::Code);
+    let capped = render_output(&over, opts(512, true));
+    assert_eq!(
+        capped.caps.names(),
+        ["tapestry_cells"],
+        "one byte past 4 MiB the cell cap binds and must be reported"
+    );
+
+    // …and it reaches the file, in §7.4.4's slot 11, only in the capped case.
+    // Encoded from the pixmaps already rendered above: a k = 11 render is 4.2
+    // million cells and this test does two of them as it is.
+    let chunks = |features: &Features, rendered: &RenderOutput| {
+        let metadata = PngMetadata::new(features, &Tapestry, &rendered.caps);
+        let bytes = png::encode(&rendered.pixmap, &metadata).expect("it encodes");
+        png::text_chunks_of(&bytes).expect("our own PNG parses")
+    };
+    let written = chunks(&over, &capped);
+    assert_eq!(
+        written
+            .last()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+        Some(("exeviz:caps", "tapestry_cells")),
+        "the caps key is §7.4.4's last chunk: {written:?}"
+    );
+    assert_eq!(written.len(), png::TEXT_KEYS.len());
+
+    let plain = chunks(&sample_features(), &small);
+    assert!(
+        !plain.iter().any(|(key, _)| key == "exeviz:caps"),
+        "a render no cap bound on must omit the key entirely: {plain:?}"
+    );
+    assert_eq!(plain.len(), png::TEXT_KEY_CAPS);
 }
 
 #[test]

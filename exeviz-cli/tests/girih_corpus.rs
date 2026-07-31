@@ -106,7 +106,7 @@ fn the_symmetry_order_is_a_function_of_lane_two_and_nothing_else() {
 #[test]
 fn every_fixture_renders_a_panel() {
     let opts = RenderOpts::new(512, true);
-    let mut rendered = 0;
+    let mut drawn = 0;
     let mut salvaged = 0;
     for name in all_fixtures() {
         let Some(features) = analyze(&name) else {
@@ -131,11 +131,26 @@ fn every_fixture_renders_a_panel() {
         if !stats.code_tier {
             salvaged += 1;
         }
-        let pixmap = Girih
+        let rendered = Girih
             .render(&features, &opts)
             .unwrap_or_else(|error| panic!("{name}: render failed: {error}"));
-        assert_eq!(pixmap.width(), 512);
-        rendered += 1;
+        assert_eq!(rendered.pixmap.width(), 512);
+        drawn += 1;
+        // The reporting channel's negative half, over the whole corpus: girih
+        // reports nothing because nothing bound, and the plate's own probe
+        // agrees with what the render would have written into `exeviz:caps`
+        // (§7.4.4). A channel that reported unconditionally would fail here on
+        // every fixture.
+        assert_eq!(
+            rendered.caps.names(),
+            stats.caps.names(),
+            "{name}: the render and the probe disagree about §12.3's caps"
+        );
+        assert!(
+            rendered.caps.is_empty(),
+            "{name}: a §12.3 cap bound: {:?}",
+            rendered.caps.names()
+        );
         eprintln!(
             "girih: {name} m={} {} tiles={} merged={} comps={} crossings={} rosettes={} code={}",
             stats.symmetry_order,
@@ -148,7 +163,7 @@ fn every_fixture_renders_a_panel() {
             stats.code_tier
         );
     }
-    assert!(rendered >= 20, "only {rendered} fixtures rendered");
+    assert!(drawn >= 20, "only {drawn} fixtures rendered");
     assert!(
         salvaged >= 2,
         "the corpus exercised the degraded form {salvaged} times; the two non-x86 fixtures \
@@ -229,7 +244,8 @@ fn a_code_less_input_renders_a_real_panel() {
     assert!(stats.merged() > 0, "no merged polygons");
     let pixmap = Girih
         .render(&salvaged, &RenderOpts::new(512, true))
-        .expect("it renders");
+        .expect("it renders")
+        .pixmap;
     // Not a flat sheet: the panel really was drawn.
     let colours: std::collections::BTreeSet<[u8; 4]> = pixmap
         .data()

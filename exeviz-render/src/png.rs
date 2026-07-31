@@ -33,7 +33,7 @@ use std::io::Write;
 use exeviz_core::features::{Features, FingerprintKind};
 use tiny_skia::Pixmap;
 
-use crate::plate::Plate;
+use crate::plate::{CapReport, Plate};
 
 /// The `tEXt` keys of §7.4.4, in their normative order.
 ///
@@ -183,10 +183,23 @@ pub struct PngMetadata {
 }
 
 impl PngMetadata {
-    /// Metadata for a render of `features` by `plate`.
+    /// Metadata for a render of `features` by `plate`, carrying the §12.3 caps
+    /// that render reported.
+    ///
+    /// The [`CapReport`] is a parameter rather than an afterthought because
+    /// `exeviz:caps` is *output of the render*, and the only way to write a PNG
+    /// that silently drops it is to offer a constructor that does not ask. No
+    /// committed fixture binds a cap today, so a forgotten `.with_caps(..)`
+    /// here would be invisible to every golden in the tree until the day one
+    /// did — and then invisible again, because the golden would simply record
+    /// the row without the key.
+    ///
+    /// [`for_plate`](Self::for_plate) remains for callers with no `Plate` impl
+    /// and no render to report on; it is a test surface, and its caps are
+    /// empty until [`with_caps`](Self::with_caps) says otherwise.
     #[must_use]
-    pub fn new(features: &Features, plate: &dyn Plate) -> Self {
-        PngMetadata::for_plate(features, plate.id(), plate.version())
+    pub fn new(features: &Features, plate: &dyn Plate, caps: &CapReport) -> Self {
+        PngMetadata::for_plate(features, plate.id(), plate.version()).with_caps(caps.names())
     }
 
     /// Metadata for a plate identified by id and version — the form PR 10's
@@ -781,6 +794,73 @@ mod tests {
             metadata().with_caps(Vec::<String>::new()).caps_value(),
             None
         );
+    }
+
+    /// The constructor every real consumer uses carries the render's report.
+    ///
+    /// `PngMetadata::new` takes a [`CapReport`] so that a caller *cannot*
+    /// encode a PNG without deciding what the render capped — the CLI and the
+    /// golden harness both go through it, and no committed fixture binds a cap,
+    /// so a dropped wiring would be invisible everywhere else.
+    ///
+    /// Mutation: `new` ignoring its `caps` argument (the pre-PR 14c body,
+    /// `for_plate(features, plate.id(), plate.version())`) fails the first
+    /// assertion with `left: None, right: Some("tapestry_cells")`.
+    #[test]
+    fn the_plate_constructor_carries_the_renders_caps() {
+        let features = sample_features();
+        let caps: CapReport = ["tapestry_cells"].into_iter().collect();
+        let reported = PngMetadata::new(&features, &StubPlate, &caps);
+        assert_eq!(reported.caps_value().as_deref(), Some("tapestry_cells"));
+        assert_eq!(reported.plate, "tapestry");
+        assert_eq!(reported.text_chunks().len(), TEXT_KEYS.len());
+
+        let silent = PngMetadata::new(&features, &StubPlate, &CapReport::none());
+        assert_eq!(silent.caps_value(), None);
+        assert_eq!(silent.text_chunks().len(), TEXT_KEY_CAPS);
+    }
+
+    /// A `Plate` that exists only so this module can call
+    /// [`PngMetadata::new`], which takes a `&dyn Plate`.
+    ///
+    /// Not `plates::Tapestry`: §7.2.6 forbids a foundation module from reaching
+    /// into a plate, `scripts/lint-wall.sh` scans for exactly that, and a test
+    /// is still foundation code. It borrows the tapestry's id and version
+    /// because those are what the assertions above read.
+    struct StubPlate;
+
+    impl Plate for StubPlate {
+        fn id(&self) -> &'static str {
+            "tapestry"
+        }
+
+        fn version(&self) -> u32 {
+            2
+        }
+
+        fn description(&self) -> &'static str {
+            "png-module stub (not a registered plate)"
+        }
+
+        fn requires(&self) -> crate::plate::Tier {
+            crate::plate::Tier::Bytes
+        }
+
+        fn furniture_mode(&self) -> crate::plate::FurnitureMode {
+            crate::plate::FurnitureMode::Band
+        }
+
+        fn cost(&self) -> crate::plate::CostClass {
+            crate::plate::CostClass::Fast
+        }
+
+        fn render(
+            &self,
+            _features: &Features,
+            _opts: &crate::plate::RenderOpts,
+        ) -> Result<crate::plate::RenderOutput, crate::plate::RenderError> {
+            Ok(pixmap().into())
+        }
     }
 
     #[test]

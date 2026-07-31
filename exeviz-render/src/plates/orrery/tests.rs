@@ -1179,11 +1179,36 @@ fn the_stipple_lands_with_sub_pixel_coverage() {
 /// realised peaks are measured and printed, because value noise reaches its
 /// own bounds only where four lattice corners agree.
 ///
-/// Mutation: setting [`WARP_OCTAVES`] to 5 fails with `the ladder has 5
+/// **§7.8's fourth figure — "folding with a 2% window" — is measured here too,
+/// and it has come back into range on its own.** The plate reads that phrase
+/// as an *outcome* (see `fold_unit` for why), so the outcome is measurable:
+/// how far outside the unit square the map carries a point is exactly the
+/// width of the band that receives the reflected material. On the fixed field,
+/// over the same 300² sweep:
+///
+/// | stage 3 | fold window | at 2048² |
+/// |---|---|---|
+/// | `Noise::warp` at 0.105 (first cut) | 0.0884 | 181.1 px |
+/// | displacement ladder (round 2) | 0.0457 | 93.6 px |
+/// | **the flow (shipped)** | **0.0337** | **69.0 px** |
+///
+/// The first cut realised 4.4× the design's figure, which is why it recorded
+/// the 2% as unreachable; the flow realises 1.7× it. The bound asserted is
+/// twice §7.8's 2%, which is a statement that the reading is honest rather
+/// than a separator fitted between two measurements — though it does separate
+/// them, since both rejected maps exceed it.
+///
+/// Mutations: setting [`WARP_OCTAVES`] to 5 fails with `the ladder has 5
 /// octaves, not the four §7.8 specifies`; setting [`WARP_AMPLITUDE`] to 0.105
 /// — the first cut's number, which is right for `Noise::warp` and wrong here —
 /// fails with `the longest wavelength's amplitude is 0.1050, not the ±6% §7.8
-/// quotes`.
+/// quotes`; and running the flow for **two** units of time instead of one
+/// (`h = 2.0 / steps` in `Curl::advect`) is caught by the fold window and by
+/// nothing else in this test — peak displacement passes at 0.0988, under the
+/// 0.1491 bound, while the window fails with `the fold window is 0.0727 of the
+/// square, over twice §7.8's 2%`. That is the mutation the window assertion
+/// exists for: a change to the *mechanism* that leaves every declared constant
+/// untouched.
 #[test]
 fn the_warp_ladder_is_the_one_the_design_specifies() {
     // §7.8's two figures, exactly.
@@ -1254,7 +1279,12 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
     // The total displacement is **measured**, not summed: the flow map is a
     // composition, not a sum, so the ladder's amplitudes bound the speed and
     // not the distance travelled.
+    //
+    // The same sweep measures §7.8's **fold window**: how far outside the unit
+    // square the flow carries a point is exactly the width of the boundary
+    // band that receives the reflected material.
     let mut peak = 0.0_f64;
+    let mut window = 0.0_f64;
     for row in 0..300 {
         for column in 0..300 {
             let (u, v) = (
@@ -1263,12 +1293,21 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
             );
             let (wx, wy) = WARP.advect(noise, u, v);
             peak = peak.max(((wx - u) * (wx - u) + (wy - v) * (wy - v)).sqrt());
+            window = window
+                .max(-wx)
+                .max(wx - 1.0)
+                .max(-wy)
+                .max(wy - 1.0)
+                .max(0.0);
         }
     }
     eprintln!(
         "orrery warp: finest wavelength {finest:.0} px, peak displacement {peak:.4} = {:.0} px \
-         (Noise::warp at the first cut's 0.105 was 168 px and a nominal total of 0.1491)",
-        peak * reference
+         (Noise::warp at the first cut's 0.105 was 168 px and a nominal total of 0.1491), fold \
+         window {:.4} = {:.1} px",
+        peak * reference,
+        window,
+        window * reference
     );
     assert!(
         finest < 60.0,
@@ -1278,6 +1317,19 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
     // The plate warps *less* in total than the first cut did, which is the
     // half that keeps the composition where it was proofed.
     assert!(peak < 0.1491, "the flow's peak displacement is {peak:.4}");
+
+    // §7.8's **"folding with a 2% window"**, which the plate reads as an
+    // outcome rather than as a parameter of the operator (see `fold_unit`).
+    // The bound is twice the design's figure — not a separator fitted between
+    // two measurements, but the statement that the reading is honest — and it
+    // discriminates: on this field the first cut realises 0.0884 and the
+    // displacement ladder 0.0457, so both fail it, while the flow realises
+    // 0.0337 and §7.8's own number comes back within reach.
+    assert!(
+        window < 2.0 * 0.02,
+        "the fold window is {window:.4} of the square, over twice §7.8's 2% — the sentence is \
+         being read as an outcome, so the outcome has to stay near it"
+    );
 
     // §7.8 stage 3's fourth figure, which the flow adds: the **step count**.
     // A fixed count, and above one — one step is the one-shot curl
@@ -1318,9 +1370,20 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
 /// ladder that only crinkled would leave the fold's boundary running down the
 /// middle of the disc in a straight line with a fuzzy edge.
 ///
-/// Thresholds re-based from the shipped ladder, which measures σ 0.0122 and a
-/// ratio of 1.049 (both printed every run) against the unwarped 0.0000 and
-/// 1.000.
+/// **The two halves moved in opposite directions when the warp became a flow,
+/// and that is the F2 point restated as a measurement.** The displacement
+/// ladder measured σ 0.0122 and an arclength ratio of 1.049; the flow measures
+/// **σ 0.0084 and a ratio of 1.161** (both printed every run, against the
+/// unwarped 0.0000 and 1.000). So the flow *translates* the seam less in bulk
+/// and *lengthens* it half again as much — which is what bending rather than
+/// sliding looks like, and it is why the arclength ratio is the half of this
+/// test worth reading.
+///
+/// σ 0.0084 clears its 0.008 threshold by 5%, and that is left standing rather
+/// than re-based: the seed is fixed, so the figure cannot flake, and widening
+/// a threshold because the mechanism improved on the axis that matters is how
+/// a test stops discriminating. The threshold that does the work here is the
+/// ratio's, at 1.03 against a measured 1.161.
 ///
 /// Mutation: attenuating the warp to zero — the unwarped plate — fails with
 /// `the seam's x-coordinate varies by 0.0000 of the square, wanted over 0.008`
@@ -1790,19 +1853,31 @@ fn the_warp_never_folds_the_square_over_itself() {
 /// looks like a figure rather than a web"). So the spectrum is chosen against
 /// both, and both are asserted.
 ///
-/// **The measurement corrected an expectation, which is why it is here.** A
-/// synthetic 30 px cluster spreads by 13% under the shipped ladder against 10%
-/// under the first cut's, which looked like a real cost. On the actual
-/// subjects it is not: `bat` keeps 95 figures against 98 and a mean span of
-/// 1113 against the same order, `kernel32` 10 against 11. A community spans
-/// 84–156 px, and the octaves that crinkle a 60 px edge average out over that
-/// distance while the 890 px and 297 px octaves — which decide the differential
-/// at community scale — are unchanged.
+/// **The measurement corrected an expectation twice, which is why it is
+/// here.** First on the displacement ladder: a synthetic 30 px cluster spread
+/// by 13% under it against 10% under the first cut's, which looked like a real
+/// cost, and on the actual subjects it was not. Then again when the warp
+/// became a flow, and this time in the plate's favour — an area-preserving map
+/// cannot compress a community, so it cannot crowd one either:
 ///
-/// Measured on a twelve-community subject: the shipped ladder leaves **8
-/// figures spanning 1376 bp** against the unwarped control's **12 figures
-/// spanning 1235 bp** — an 11% spread and some merging, both well inside the
-/// bounds below.
+/// | subject | first cut | displacement ladder | the flow |
+/// |---|---|---|---|
+/// | `ls` | — | 4 figures, 2,155 bp | **5, 1,605 bp** |
+/// | `kernel32` | 11 | 10, 2,047 bp | **11, 1,540 bp** |
+/// | `bat` | 98 | 95, 1,113 bp | **91, 1,096 bp** |
+///
+/// A community spans 84–156 px, and the octaves that crinkle a 60 px edge
+/// average out over that distance while the 890 px and 297 px octaves — which
+/// decide the differential at community scale — are unchanged.
+///
+/// Measured on the twelve-community subject this test uses, and re-measured
+/// every run: the flow leaves **12 figures spanning 1206 bp** against the
+/// unwarped control's **12 figures spanning 1235 bp**. No merging at all, and
+/// the span *contracts* by 2.3%. The displacement ladder it replaced left 8
+/// figures spanning 1376 bp on the same subject — an 11% spread and four
+/// communities lost — so the bounds below were sized for a cost this map does
+/// not impose, and they are left where they are because a bound that only just
+/// fits the current map is a bound that will be re-based rather than believed.
 ///
 /// Mutation: `WARP_PERSISTENCE` at 0.95 — a ladder whose fine octaves carry
 /// almost the full amplitude — fails with `only 5 figures survive on a

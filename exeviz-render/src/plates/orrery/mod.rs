@@ -86,6 +86,18 @@
 //! 18.71 / 35.12 and 16.76 / 34.96** — median block σ roughly doubled, flat
 //! fraction some 8 points lower.
 //!
+//! **Two measurement conventions appear below and they are not the same
+//! number.** Every `(M, F)` pair and every `ls` row is §11.11.1's: the
+//! plate's own content rectangle, which for `FurnitureMode::Integral` is the
+//! canvas less `FLATNESS_INSET_FRACTION` = 1.5% on each edge, giving 124² =
+//! **15,376** blocks of 16 px at 2048² — the same region the flatness gate and
+//! `flatness.txt` use. The five-render comparison further down is measured on
+//! the **full canvas**, 128² = **16,384** blocks, because it compares archived
+//! PNGs rather than live renders and the inset is not recoverable from a file.
+//! The two differ by about a unit of M on the same picture (`bat` under the
+//! flow reads 16.755 inset and 15.552 full-canvas), so **read each table
+//! against itself and never a row of one against a row of the other.**
+//!
 //! The cause was **measured by moving one constant at a time** and
 //! re-rendering `ls` at 2048², rather than guessed at. The sweep was run on
 //! round 2's displacement warp; the flow raises every row by about the same
@@ -119,8 +131,9 @@
 //! It is not a new ink, and it is not the flow: it is the **removal of the
 //! caustics**, which were holding σ *down*. A caustic filament is a locally
 //! smooth density ramp, and a 16 px block reads a ramp as a gradient rather
-//! than as scatter. Five renders of `bat` at 2048² on one consistent
-//! measurement, so the rows are comparable to each other:
+//! than as scatter. Five renders of `bat` at 2048², **all on the full-canvas
+//! convention** named above rather than §11.11.1's inset one, so the rows are
+//! comparable to each other and not to the figures three paragraphs up:
 //!
 //! | render | M |
 //! |---|---|

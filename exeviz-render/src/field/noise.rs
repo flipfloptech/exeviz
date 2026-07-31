@@ -416,9 +416,18 @@ impl Warp {
 /// * **A caustic network.** The boundary of the folded set is a curve along
 ///   which `det J → 0` and the pushforward density diverges. A featureless
 ///   uniform source pushed through such a map acquires a filament network on
-///   its own — which on the orrery's first ladder was 59% of the structural
-///   variance at 33 px, i.e. the plate's finest band was showing the warp seed
-///   rather than the bytes (§7.2.1 corollary 1).
+///   its own, and on the orrery's *displacement* ladder that network carried a
+///   large share of the plate's finest structural band — so the band was
+///   showing the warp seed rather than the bytes at that location, which
+///   §7.2.1 corollary 1 forbids. Two independent measurements of the share at
+///   33 px on `bat`, quoted with their methods because they disagree and the
+///   disagreement is informative: **58.8%** from the review's variance
+///   decomposition, and **34%** from `1 − var(compensated)/var(shipped)` on
+///   the log density, which attributes to the Jacobian only what dividing the
+///   mark density by `|det J|` removes. The second is the conservative one.
+///   Both are floors, for the reason the review gave — the ink saturates, and
+///   `sd` of the band-passed log pushforward density is 0.1414 against the
+///   render's own 0.1042, so the render cannot show all of it.
 /// * **"Position from address" stops holding**, which is a §7.8 premise rather
 ///   than a preference: if the map is not injective, a mark's place no longer
 ///   identifies its offset.
@@ -626,8 +635,10 @@ impl Curl {
 ///
 /// This function implements the first reading — a hard reflection — and the
 /// orrery, the only caller today, records *why it read the sentence that way*
-/// and re-measures the resulting band (§7.8's stage 3 in
-/// `plates::orrery`). The interpretation belongs to the plate; what lives here
+/// and re-measures the resulting band on every test run (§7.8's stage 3 in
+/// `plates::orrery`; the shipped map realises 0.0337 of the square against
+/// §7.8's 2%, where the plate's first stage 3 realised 0.0884 and concluded
+/// the figure was unreachable). The interpretation belongs to the plate; what lives here
 /// is the operator. A caller that wants the second reading needs a different
 /// function, and this one does not pretend to be it.
 ///
@@ -936,7 +947,7 @@ mod tests {
     /// Mutation: dropping the `2.0 *` from the returned gradient — the easy
     /// slip, since the value carries `2v − 1` and the constant is invisible in
     /// the chain rule — fails with `gradient at (0.31, 0.72): analytic
-    /// (0.4967, -0.1650) against numeric (0.9933, -0.3300)`.
+    /// (-0.1971, 0.5994) against numeric (-0.3942, 1.1988)`.
     #[test]
     fn the_analytic_gradient_is_the_derivative_of_the_field_itself() {
         let noise = Noise::from_u64(SEED);
@@ -1093,9 +1104,9 @@ mod tests {
     ///   comes within 0.0069 of folding, which is not a margin`. It is worth
     ///   knowing what that mutant does: eight steps of a *compressible* flow
     ///   still fold nowhere on this grid, but `sd(ln|det J|)` goes from 0.0056
-    ///   to 1.0788, so the density modulation is 190× and the plate would be
-    ///   back to drawing caustics. A test that only counted folds would have
-    ///   passed it.
+    ///   to 1.0788 — the density modulation is **193×** — and the plate would
+    ///   be back to drawing caustics. A test that only counted folds would
+    ///   have passed it.
     /// * dropping the per-octave `WARP_SHIFT` fails with `the flow's
     ///   y-velocity vanishes on 20 of 20 lattice lines of the coarsest
     ///   octave`.

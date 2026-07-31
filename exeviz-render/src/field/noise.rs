@@ -553,14 +553,27 @@ impl Curl {
     /// **This is not exact arithmetic, and the residual is the integrator's,
     /// not the field's.** Explicit RK2 is not time-symmetric, so
     /// `advect(reversed(advect(p)))` returns to `p` with an `O(h³)` error per
-    /// step rather than to the bit. Measured on cartography's own ladder at
-    /// [`Curl::steps`] = 8, over a 200² grid of the unit square: **peak
-    /// round-trip error 1.06e-5 of the square**, which is 0.022 px at 2048².
-    /// A one-shot displacement warp's reflected inverse — the construction
-    /// this replaces, `2p − f(p)` — is first-order in the *amplitude* instead,
-    /// and measures 4.2e-3 on the same grid: 8.6 px at 2048², a difference of
-    /// 400×. `the_warp_inverse_round_trips_to_a_fraction_of_a_pixel` in
-    /// `plates::cartography` keeps both as live rows.
+    /// step rather than to the bit. Measured by
+    /// `a_reversed_flow_is_the_inverse_of_the_forward_one` below — a
+    /// foundation ladder at [`Curl::steps`] = 8, three octaves, persistence
+    /// 0.5, over a **64² grid** of the unit square: **peak round-trip error
+    /// 2.594e-5 of the square**, which is 0.053 px at 2048². The same grid
+    /// through [`Noise::unwarp`], the reflected one-shot inverse of a
+    /// displacement warp at the same amplitude, measures **3.150e-2** — 64.5
+    /// px at 2048², a difference of **1,214×**.
+    ///
+    /// **What that comparison is and is not.** It compares this construction
+    /// against the *cheap* inverse of a displacement warp, which is the
+    /// construction it replaces. It is not a claim that a displacement warp
+    /// cannot be inverted accurately: six Newton steps invert one to 1e-13,
+    /// and `plates::cartography`'s `field::WARP` records the correction and
+    /// the argument that survives it — a reversed flow is the same ladder run
+    /// backwards, so it costs what the forward map costs, needs no Jacobian,
+    /// and is an inverse by construction rather than by convergence.
+    ///
+    /// Every figure above is this test's own output, and it was re-read after
+    /// the last commit that moved a field. A ladder's numbers do not survive
+    /// a change to the ladder: quote them from the run, not from memory.
     #[must_use]
     pub fn reversed(self) -> Curl {
         Curl {

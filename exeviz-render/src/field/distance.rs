@@ -67,16 +67,22 @@ pub const BACKWARD_NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (-1, 1
 /// **Two, and it is a fixed count rather than a convergence** (§10 mechanism
 /// 4): the second sweep is run unconditionally and nothing tests whether the
 /// field stopped moving. Two rather than one because one is measurably wrong
-/// and two measurably is not — over the sixteen masks of
+/// and two measurably is not — over the eighteen masks of
 /// `the_two_pass_transform_is_exact_on_the_masks_measured`, one pair leaves
-/// **12 of 18,056 cells** carrying the wrong source, peaking at **0.5084
+/// **12 of 149,128 cells** carrying the wrong source, peaking at **0.5084
 /// cells** of error, and two pairs leave **none**. A single pair is the
 /// textbook 8SED transform and its residual error is the textbook's too; the
 /// second pair costs one more `O(side²)` walk, which at cartography's 256²
 /// shore grid is half a millisecond.
 ///
-/// Three pairs were measured and change nothing, which is the evidence that
-/// two is a plateau and not a lucky sample.
+/// **Measured at the resolution a plate ships**, which it was not at first:
+/// the masks are 24², 41² and **256²**, the last being cartography's own
+/// `SHORE_GRID`, because a sufficiency established at 41² is a claim about a
+/// different transform (a reviewer's minor finding, and a fair one).
+///
+/// A third pair moves **no cell on any of the eighteen masks** — the plateau
+/// row, and it is a live comparison in that test rather than a remembered
+/// one, for the same reason.
 pub const SWEEPS: u32 = 2;
 
 /// What the transform found: for every cell, the nearest source cell and the
@@ -314,30 +320,38 @@ mod tests {
         assert!(!field.is_empty());
     }
 
-    /// The transform against brute force, over a sweep of densities and
-    /// salts, **with the single-pair transform kept as a live control**.
+    /// **Two sweep pairs are enough and three change nothing — measured at
+    /// the resolution the plate ships, not only at a toy one.**
     ///
-    /// Danielsson's vector transform is not exact in general: a cell can
-    /// inherit a source that is near *its neighbour* and not near *it*. The
-    /// claim [`SWEEPS`] makes is that a second pass pair removes that on the
-    /// masks a plate can produce, so this measures both and prints the pair.
-    /// Re-measured every run, which is what stops the figures in [`SWEEPS`]'s
-    /// documentation going stale.
+    /// Review's minor finding: this was measured at 24² and 41² while
+    /// cartography's shore transform runs at 256², and the "three pairs
+    /// change nothing" row in [`SWEEPS`]'s doc was remembered rather than
+    /// run. Both are fixed here: 256² is in the sweep (with the sparse
+    /// densities, because brute force over a dense 256² mask is 2·10⁹
+    /// comparisons and this is a PR-time test), and the third pair is a live
+    /// row compared cell by cell against the shipped two.
     ///
-    /// Measured over 16 masks (sides 24 and 41 × densities 2, 8, 40, 200 per
-    /// mille × two salts): **one pair, 12 of 18,056 cells wrong, peak error
-    /// 0.5084 cells; two pairs, none wrong at all.**
-    ///
-    /// Mutation: `SWEEPS` back to 1 fails with `two pass pairs left 12 of
-    /// 18056 cells wrong, peaking at 0.5084` — which is the control row's own
-    /// number, since the two are then the same transform.
+    /// Mutation: `SWEEPS` 2 → 1 fails the exactness assertion with the
+    /// printed count; a third pair that changed anything would fail the
+    /// plateau assertion instead, which is the claim `SWEEPS`'s doc makes.
     #[test]
     fn the_two_pass_transform_is_exact_on_the_masks_measured() {
-        let mut worst = [0.0_f32; 2];
-        let mut wrong = [0_usize; 2];
+        let mut worst = [0.0_f32; 3];
+        let mut wrong = [0_usize; 3];
         let mut total = 0_usize;
-        for side in [24_usize, 41] {
-            for density in [2_u64, 8, 40, 200] {
+        let mut plateau_checked = 0_usize;
+        let mut plateau_moved = 0_usize;
+        // The shipping grid is in the list: `plates::cartography`'s
+        // `SHORE_GRID` is 256, and a sufficiency measured only at 41² would
+        // be a claim about a different transform. Its densities are the
+        // sparse ones — at 256² a density-2 mask is 32,768 sources and brute
+        // force over it is not a PR-time measurement.
+        for (side, densities) in [
+            (24_usize, &[2_u64, 8, 40, 200][..]),
+            (41, &[2, 8, 40, 200][..]),
+            (256, &[200][..]),
+        ] {
+            for &density in densities {
                 for salt in [0_u64, 7] {
                     let mask = scattered(side, density, salt);
                     if !mask.iter().any(|cell| *cell) {
@@ -346,8 +360,15 @@ mod tests {
                     let exact = brute_force(&mask, side);
                     let one = Nearest::with_sweeps(&mask, side, 1);
                     let shipped = Nearest::from_mask(&mask, side);
+                    let three = Nearest::with_sweeps(&mask, side, SWEEPS + 1);
+                    // The plateau row, live: a third pair moves no distance
+                    // and no source anywhere on this mask. Recorded here and
+                    // asserted after the exactness rows, so that a `SWEEPS`
+                    // mutation fails on accuracy rather than on this.
+                    plateau_checked += 1;
+                    plateau_moved += usize::from(three != shipped);
                     for (index, truth) in exact.iter().enumerate() {
-                        for (slot, field) in [&one, &shipped].into_iter().enumerate() {
+                        for (slot, field) in [&one, &shipped, &three].into_iter().enumerate() {
                             let error = field.distances()[index] - truth;
                             assert!(
                                 error >= -1e-6,
@@ -365,9 +386,10 @@ mod tests {
             }
         }
         eprintln!(
-            "chamfer vs brute force over {total} cells: one pair {} wrong (peak {:.4}), \
-             {SWEEPS} pairs {} wrong (peak {:.4})",
-            wrong[0], worst[0], wrong[1], worst[1]
+            "chamfer vs brute force over {total} cells (sides 24, 41 and the shipped 256): one \
+             pair {} wrong (peak {:.4}), {SWEEPS} pairs {} wrong (peak {:.4}), three pairs {} \
+             wrong; the plateau was checked on {plateau_checked} masks",
+            wrong[0], worst[0], wrong[1], worst[1], wrong[2]
         );
         assert!(
             wrong[0] > 0,
@@ -378,6 +400,11 @@ mod tests {
             wrong[1], 0,
             "two pass pairs left {} of {total} cells wrong, peaking at {:.4}",
             wrong[1], worst[1]
+        );
+        assert_eq!(
+            plateau_moved, 0,
+            "a further sweep pair moved the field on {plateau_moved} of {plateau_checked} \
+             masks, so `SWEEPS` is not at a plateau and its doc comment needs re-reading"
         );
     }
 

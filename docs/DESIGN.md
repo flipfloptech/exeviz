@@ -2123,8 +2123,10 @@ panel, for the whole of the plate's first commit: **every pixel golden, every pr
 every flatness row was green**, because all of them had been cut from the defective render. When the
 repair landed the set noticed — 11 pixel rows and 4 flatness rows moved — but "moved" is all it said,
 and at 512² the whole medallion is about thirty pixels across, so the diff a reviewer sees cannot
-distinguish a repair from a re-tune. The gate said even less: `M` moved by 0.2 to 1.6 on rows whose
-block edge at 512² is four pixels, which is inside the noise of any other change in the same commit.
+distinguish a repair from a re-tune. The gate said even less: across its four rows `M` moved by
+0.045, 0.227, 0.227 and 1.635 — a range whose bottom is a thousandth of the value it is measuring, on
+rows whose block edge at 512² is four pixels, and all of it inside the noise of the other repairs in
+the same commit.
 
 Two mechanisms adjudicate what the set cannot, and a plate whose fine detail carries meaning owes
 itself both: a **2048² render a human looks at** (§7.2.5's per-plate print proof, before the goldens

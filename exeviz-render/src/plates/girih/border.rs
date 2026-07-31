@@ -473,6 +473,19 @@ pub(super) fn draw(canvas: &mut Canvas, geometry: Geometry, ink: &Ink) {
     }
 
     // Corner medallions: the knot that turns the corner.
+    //
+    // `knot_radius` is derived from the three fields above it, and a derived
+    // field sitting beside its own inputs is a field that can drift — so the
+    // caller's arithmetic is checked against this module's once per render.
+    // Bit comparison, which is the house idiom for an exact float check
+    // (`clippy::float_cmp` is denied workspace-wide, and rightly): the two
+    // sides are the *same expression*, so anything but equality is drift.
+    debug_assert_eq!(
+        knot_radius.to_bits(),
+        medallion_radius(width, band, edge).to_bits(),
+        "Geometry::knot_radius is {knot_radius}, but the width, band and edge beside it give {}",
+        medallion_radius(width, band, edge)
+    );
     let radius = knot_radius;
     for (cx, cy) in [
         (mid, mid),
@@ -798,6 +811,21 @@ mod tests {
         );
     }
 
+    /// The band × radius lattice the sweep walks — 12 bands × 8 radii, with the
+    /// outline derived the way the plate derives it.
+    ///
+    /// One definition, iterated by both the sweep and the containment test, so
+    /// that "the swept set" means the same thing in both.
+    fn sweep_grid() -> impl Iterator<Item = (f64, f64, f64)> {
+        (0..12).flat_map(|band_step| {
+            (0..8).map(move |radius_step| {
+                let band = 4.0 + f64::from(band_step) * 2.0;
+                let radius = 24.0 + f64::from(radius_step) * 8.0;
+                (band, (band * 0.30).max(2.1), radius)
+            })
+        })
+    }
+
     /// A canvas big enough that the knot cannot touch its edge.
     fn knot_on(band: f64, edge: f64, radius: f64, two_pen: bool) -> Canvas {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -818,15 +846,20 @@ mod tests {
     ///
     /// Review measured what the previous version of this test could not: over a
     /// band × radius grid, the shipped two-pen wiring produced **more than
-    /// eight** ink components, worst case 49 on this grid — 72 on a finer one
-    /// of mine, 76 on the reviewer's — while one pen never exceeds eight. Eight
+    /// eight** ink components — 49 at the worst point of the grid this test
+    /// sweeps, and 76 on the finer grid review swept — while one pen never
+    /// exceeds eight. (Only the first of those two figures is re-measured on
+    /// every run; the second is attributed because it is not.) Eight
     /// is the ceiling because a correct interlace is at most one arc per
     /// under-crossing per square — four and four — and anything that hacks a
     /// strand apart adds pieces.
     ///
     /// Both assertions are quoted against that control, which this test draws:
     ///
-    /// * `components <= 8` — one-pen 8 max over 249 points, two-pen 72;
+    /// * `components <= 8` — over the 75 grid points a knot exists at: one pen
+    ///   reaches 8, the two-pen control reaches 49 and breaks the bound at 2 of
+    ///   them. Those three figures are the ones this test prints on every run,
+    ///   so a reader can check the sentence against the output below it;
     /// * `dark runs == (8, 8)` — the corner check, which the *severed*-corner
     ///   mutation breaks (9 and 7) and which the two-pen wiring does **not**,
     ///   so neither assertion subsumes the other.
@@ -843,11 +876,8 @@ mod tests {
         let mut worst_one_pen = 0;
         let mut worst_two_pen = 0;
         let mut two_pen_failures = 0;
-        for band_step in 0..12 {
-            for radius_step in 0..8 {
-                let band = 4.0 + f64::from(band_step) * 2.0;
-                let radius = 24.0 + f64::from(radius_step) * 8.0;
-                let edge = (band * 0.30).max(2.1);
+        for (band, edge, radius) in sweep_grid() {
+            {
                 let Some(knot) = medallion_pen(band, edge, radius) else {
                     // No room to weave at all: two plain squares, which is a
                     // knot a reader can still read.
@@ -1005,26 +1035,53 @@ mod tests {
             }
         }
 
-        // The reachable ratio rectangle, reported so the grid above can be
-        // checked against it by eye: band/radius 0.151–0.332, edge/band 0.300.
-        let band_ratio = |pair: &(f64, f64)| pair.0;
-        let lo = ratios.iter().map(band_ratio).fold(f64::INFINITY, f64::min);
-        let hi = ratios.iter().map(band_ratio).fold(0.0_f64, f64::max);
-        assert!(
-            (0.15..0.16).contains(&lo) && (0.33..0.34).contains(&hi),
-            "{lo} {hi}"
-        );
-        for pair in &ratios {
-            assert!((pair.1 - 0.30).abs() < 1e-9, "edge/band moved: {}", pair.1);
+        // **Containment, which is what this test is named for.** Every shape the
+        // plate can ship must sit inside the set the grid above sweeps —
+        // otherwise the sweep tests geometry nobody draws while the shipped
+        // geometry goes unswept, which is the defect review found in this
+        // test's first version. Both sides come from one `sweep_grid`, so this
+        // compares the swept set rather than a re-derivation of it.
+        let swept: Vec<(f64, f64)> = sweep_grid()
+            .filter(|(band, edge, radius)| medallion_pen(*band, *edge, *radius).is_some())
+            .map(|(band, edge, radius)| (band / radius, edge / band))
+            .collect();
+        let swept_lo = swept
+            .iter()
+            .map(|pair| pair.0)
+            .fold(f64::INFINITY, f64::min);
+        let swept_hi = swept.iter().map(|pair| pair.0).fold(0.0_f64, f64::max);
+        for (band_ratio, edge_ratio) in &ratios {
+            assert!(
+                (swept_lo..=swept_hi).contains(band_ratio),
+                "a shipped band/radius of {band_ratio:.4} is outside the swept \
+                 {swept_lo:.4}..={swept_hi:.4}"
+            );
+            assert!(
+                swept
+                    .iter()
+                    .any(|(_, swept_edge)| (swept_edge - edge_ratio).abs() < 1e-9),
+                "no swept point uses the shipped edge/band of {edge_ratio:.4}"
+            );
         }
+        // …and the grid brackets the shipping range rather than merely touching
+        // it: points exist beyond the widest shape the plate can draw.
+        let lo = ratios
+            .iter()
+            .map(|pair| pair.0)
+            .fold(f64::INFINITY, f64::min);
+        let hi = ratios.iter().map(|pair| pair.0).fold(0.0_f64, f64::max);
+        assert!(
+            swept.iter().filter(|pair| pair.0 > hi).count() >= 5,
+            "the grid barely reaches the widest shipped shape"
+        );
         assert!(
             narrowing_shapes >= 2,
             "only {narrowing_shapes} shipped shapes narrow, so the branch is barely reachable \
              from real parameters after all"
         );
         eprintln!(
-            "girih shipped knot ratios: band/radius {lo:.4}–{hi:.4}, edge/band 0.3000; \
-             {narrowing_shapes} of {} shapes narrow",
+            "girih shipped knot ratios: band/radius {lo:.4}–{hi:.4} inside the swept \
+             {swept_lo:.4}–{swept_hi:.4}; {narrowing_shapes} of {} shapes narrow",
             ratios.len()
         );
     }

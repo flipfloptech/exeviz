@@ -30,14 +30,20 @@
 //! Every function here is monotone, pure, and covered by a committed vector.
 //! None of them chooses a colour.
 //!
-//! # Nothing calls this yet
+//! # What consumes this, and what does not
 //!
-//! As with [`field`](crate::field): **no plate consumes `tone/` today**, so
-//! the committed vectors are the whole of its coverage and no pixel golden or
-//! flatness row exercises a line of it. The tapestry has no tone chain to
-//! re-point — §7.3's σ-standardisation arrives with the rescue in PR 13, which
-//! is this module's first consumer; interference (PR 22) is the first for
-//! [`pivot`] and murmuration (PR 18) for [`absorb`].
+//! **The tapestry (§7.3) is the first consumer**, since PR 13: it takes
+//! [`standardize`]'s per-class σ-standardisation — parameters and all, through
+//! [`Standardization::tapestry`] — for its cell tone, and [`curve::box_blur`]
+//! three times per render, twice on the grid and once along the Hilbert index.
+//! Those two are therefore covered by that plate's 30 pixel goldens and 4
+//! flatness rows as well as by the committed vectors here, and a change to
+//! either moves pictures: mutating the tapestry's blur radius by one moves all
+//! three dogfooding renders and ~3 points of its median block σ.
+//!
+//! [`pivot`] and [`absorb`] are still unconsumed — the committed vectors are
+//! the whole of their coverage — and their first consumers are interference
+//! (PR 22) and murmuration (PR 18).
 
 pub mod absorb;
 pub mod curve;

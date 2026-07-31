@@ -36,36 +36,36 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 30 digest dfac5d1cb6864819d6334d4c40f3016a1e4f6ea5ea963c9bb4f5b60885158606
+# regenerated at analysis_version 6 normalization_version 1 rows 30 digest 1fea1e03ae627fad4b7208a742c4abd8ae32c2fd5a43ef42d6fafad2ef77fb49
 #
 # plate        set    size  fixture                                      blake3(rgba8)
-tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     5476fc15d2d0170b414373388bae2e8a0b0bb2321184828930d45b4ac0e5f287
-tapestry     fast   512   elf/elf64-x86_64-codegen.elf                 ca5badc3d42c458557707a13702c8253f46886387ca7b5fe35b5c535743ba8ee
-tapestry     fast   512   elf/elf64-x86_64-sparse.elf                  d247c57f2fea982f65390e8a2af9f3fa5db0e0742374b2bea223097f4b50a650
-tapestry     fast   512   pe/pe64-x86_64.exe                           05fc06ee626f6aafd0fb5eb7b7c2961f31ae97fc1837bbe67415db2ae17cbfed
-tapestry     full   512   elf/elf64-x86_64-so.elf                      c8567d19e1d56d38da1dbb3698e4b3b7279d9ebf9c04daf81a59a6873e334757
-tapestry     full   512   elf/elf64-x86_64-so-noentry.elf              02d095aa2a96726b3d7e12952edd2c5459104d9f029d1faa7058ed69edf2c723
-tapestry     full   512   elf/elf64-x86_64-static-stripped.elf         70d44d43135edab6f21235d35af7f58fbed30dc19f11909b31c82300f47094a9
-tapestry     full   512   elf/elf64-x86_64-pie-unstripped.elf          0bbe138b55a740fb082a5b30de4d38267308e9e6b78a209e1cd38df7e1c0f299
-tapestry     full   512   elf/elf32-i386-dyn.elf                       b7cc33cab54f1505e2ac65c30a669e3a4aa7267197bee96e3132d35bd686c56c
-tapestry     full   512   pe/pe32-i386.dll                             41cfe1ed4048758fbd33d68c9b74b2063be9e12fec94ab975d23553c66ec5678
-tapestry     full   2048  elf/elf64-x86_64-pie-unstripped.elf          e2ef0ed0eea9b85f108cd8617d92d385555eae7073bf6755128a6e60ae1f986b
-tapestry     sweep  512   elf/elf64-aarch64-dyn.elf                    795aad490b743e9a6f8e605b839a9c0e3b7db4238c519b712513f71bcbb2acc0
-tapestry     sweep  512   elf/elf64be-ppc64-exec.elf                   e5915d4846a76deba879b0fff785a7382bb91573c0668c2d65958ba58221b555
-tapestry     sweep  512   elf/elf64-x86_64-codegen-rebased.elf         36a6bbd1c4eaaad6fe738c08a5a72cbea02ea97a550cf9c3e96e2830bd2a7af3
-tapestry     sweep  512   elf/elf64-x86_64-codegen-relinked.elf        9678289f619d51a26ae7cd2d7f0661e59b6654d48e491364fa8fa0852c767643
-tapestry     sweep  512   pe/pe64-x86_64-packed.exe                    cdc557f98e23bd37809d7e026cd37873651e83facc76aad9451beca4b17e6edf
+tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
+tapestry     fast   512   elf/elf64-x86_64-codegen.elf                 972fe0a6b6f6b545345d56b5bd7a495f7e235ba417e7421ad00a41919d1df519
+tapestry     fast   512   elf/elf64-x86_64-sparse.elf                  4697aad166e304b0c89fb89be365945a7e17a5c2db03d2e47de4b4c844ea26e7
+tapestry     fast   512   pe/pe64-x86_64.exe                           79dc9ae5ec5d49b3b22b20a748d30f47326b7edc3f7ad55ca0968fd77f447ae3
+tapestry     full   512   elf/elf64-x86_64-so.elf                      d2c564445870a99f97f72299ecc1272d8f8f359ebc77c1a2646cb2a834a18a36
+tapestry     full   512   elf/elf64-x86_64-so-noentry.elf              0f671d7964bcbf5e7144b4244f597ebbfd62af4be5767e220ba095a5837420d6
+tapestry     full   512   elf/elf64-x86_64-static-stripped.elf         0f26684430a8e7ac3e2d332d3146ce2f91bbf669a8aa2802aa01e0eb23b07fdb
+tapestry     full   512   elf/elf64-x86_64-pie-unstripped.elf          676d913815ee658a8ae2339a81569d82fb8618b48f9250f1c1b04826795aceee
+tapestry     full   512   elf/elf32-i386-dyn.elf                       aeda8993a6fbf45c6bc7fee96516d90f0c03134113f78120c14f495f7d6d2e82
+tapestry     full   512   pe/pe32-i386.dll                             0e6b4946f825caf3bbf63547c47adb7711ffe22bb63172e3048b8bf96b7896c4
+tapestry     full   2048  elf/elf64-x86_64-pie-unstripped.elf          c1bbb7454ff4c5d494f6f1e784111bfaec0930d9d7d8b7c86f9d2536b1f04b08
+tapestry     sweep  512   elf/elf64-aarch64-dyn.elf                    2ef218b696c0ea35821d5a4063296dcaa5a187d1cf89273727a24ef99b266c0e
+tapestry     sweep  512   elf/elf64be-ppc64-exec.elf                   6bc166d59ceac4445fcb366d3008b531acab5694bac30a3159ce723d2baddc3b
+tapestry     sweep  512   elf/elf64-x86_64-codegen-rebased.elf         9aebb0e4d1203435520ca98aaa2ee9d249839539992de6d99564c2889736b42d
+tapestry     sweep  512   elf/elf64-x86_64-codegen-relinked.elf        81017fa79f893193bb466df56943d3389912a6b9fd295784900d124707dfd1c9
+tapestry     sweep  512   pe/pe64-x86_64-packed.exe                    e53bf0df30e9f6781360947ca0fd451a2c606353301338686f6818d6dabaeac3
 tapestry     sweep  512   malformed/elf32-absurd-shnum.elf             9564ca7374f384c0055c236fd07b18142a3c8b3ff0d107831dc9280dcde4541c
-tapestry     sweep  512   malformed/elf64-bad-shstrndx.elf             5272572e7ffd84eaadf7199ef118a1081e5ebbfa43fddbb3db74a343ccc349d7
+tapestry     sweep  512   malformed/elf64-bad-shstrndx.elf             0927db7f20a654426c5c31c58aeeb5c0ccde1edc20b396aea8c88397e61fca7c
 tapestry     sweep  512   malformed/elf64-header-truncated.elf         error
-tapestry     sweep  512   malformed/elf64-huge-sizes.elf               fb15e12b63656d3083836642eda5c9395a42faf01f52a15e5ade892c29c8574b
-tapestry     sweep  512   malformed/elf64-overlapping-sections.elf     59dc7d6fe4866d27d441a1715964b11df39cab903c95210dc0fdb8c6be54315b
-tapestry     sweep  512   malformed/elf64-section-past-eof.elf         7c41b051597f591bff10539a5171a4d2d4c734d0261ce6cfb01896ee10fd601d
-tapestry     sweep  512   malformed/elf64-truncated-imports.elf        78a0047b1263e29706a1f892d375a426685362970b4888cc45d5c348f1987124
-tapestry     sweep  512   malformed/elf64-truncated-shdr.elf           44502658734d3c4c17d9c121ae02bae5f5a2cb26ec1b1d329534fc55ea7055f9
-tapestry     sweep  512   malformed/elf64-zero-vsize.elf               095ad827129798980700979e3fc398930e8e42590f74da89aa9402acef1dc183
+tapestry     sweep  512   malformed/elf64-huge-sizes.elf               b59248122db7c42e4318b18da435a4bf900dba99ca8362ee8d7abaf9daffb6c3
+tapestry     sweep  512   malformed/elf64-overlapping-sections.elf     1c581b524b09ef3bc21722e095211aa2834ac3f843916277b5b095e537a7b8bb
+tapestry     sweep  512   malformed/elf64-section-past-eof.elf         d8a6da74bf34ca5bfacaa8569f80272af45feabcac2e4cf38d794f63b3cd5967
+tapestry     sweep  512   malformed/elf64-truncated-imports.elf        074298925506731b4afc2118de1cbe603f9c07c39b660931085fb7421f4114c7
+tapestry     sweep  512   malformed/elf64-truncated-shdr.elf           a0ac18460af0c859f7e7990b3ee0f6675bfb7674e39e1b500e0eff0fb063c60f
+tapestry     sweep  512   malformed/elf64-zero-vsize.elf               c0b47d12603382ea5888c5931752f10bde5d7929d5ef6be0b1db4e468f1036fa
 tapestry     sweep  512   malformed/empty.bin                          error
 tapestry     sweep  512   malformed/not-a-container.bin                error
-tapestry     sweep  512   malformed/pe64-bad-datadirs.exe              15aeb6124e5de2d0b1e63bac58f4366c014d3c8807fb43ed8524908eb117b9f3
-tapestry     sweep  512   malformed/pe64-huge-sizes.exe                173abff82e2ed15af2d9b9e8955e0eb2b95b5597be54b8adc2c81f2d30df7e77
-tapestry     sweep  512   malformed/pe64-overlapping-sections.exe      6b46fedf9cf599684f3458e3534bdd98fe50d32a56b6e491b903e67c49aedb70
+tapestry     sweep  512   malformed/pe64-bad-datadirs.exe              69a1c7dd59a72c3943f34d79ddd45fc59150e48d1bff811376da6319dafb11ee
+tapestry     sweep  512   malformed/pe64-huge-sizes.exe                fb1ae3d91ba5e24f127e31df1b351f61008e516e8cc70dddb78e49beba6a7219
+tapestry     sweep  512   malformed/pe64-overlapping-sections.exe      da95032168cfd4ebf9a56ce7d713c07ba78abcb93380969b415d9b740b166e32

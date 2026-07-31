@@ -22,22 +22,22 @@
 //! amplitudes, the levels and the colours, and this module chooses none of
 //! them.
 //!
-//! # Nothing calls this yet, so the vectors are the whole of its coverage
+//! # What consumes this, and what the vectors are still the whole of
 //!
-//! **No plate consumes `field/` today.** The one registered plate is the
-//! tapestry, whose grain is §6.3 per-element indexed noise and whose tone path
-//! is the §7.4.3 ramp — it has no value-noise field, no blur and no
-//! standardisation to re-point (§7.3's rescue, which does, is PR 13's). The
-//! first consumer is PR 15 (orrery).
+//! **The tapestry (§7.3) is the first consumer**, since PR 13: [`noise`]'s
+//! value noise is its resampling dither and its ±3% ground grain, sampled three
+//! times per output pixel. So [`Noise`] is covered by that plate's 30 pixel
+//! goldens and 4 flatness rows as well as by the committed vectors, and a
+//! change to the lattice hash or the interpolant moves every one of them.
 //!
-//! Two consequences a reader should not have to derive:
+//! [`contour`], [`ink`] and [`light`] are still unconsumed — the unit vectors
+//! below are the entire coverage of those three, because nothing renders
+//! through them yet; orrery (PR 15) is the first consumer of [`ink`]'s splat,
+//! cartography (PR 16) of [`contour`], and loom (PR 19) of [`light`].
 //!
-//! * The unit vectors below are **the entire coverage of this module**. No
-//!   pixel golden and no flatness row exercises a line of it, because nothing
-//!   renders through it.
-//! * A `FOUNDATION_VERSION` bump before PR 15 would regenerate 132 goldens
-//!   none of which can see a change in here. The 132-golden price is real from
-//!   PR 15 onward; today it is zero, and that is a gap rather than a saving.
+//! The `FOUNDATION_VERSION` price is therefore no longer zero: a change to
+//! [`noise`] today regenerates the tapestry's pixel goldens and may move its
+//! flatness rows, and it grows toward §11.9's 132 as the plates land.
 //!
 //! # What is deliberately *not* here yet
 //!

@@ -1256,8 +1256,15 @@ majority class, class mixture (share of the majority), enclosing-class id,
 log2 run length of the run covering the cell's midpoint, distance in cells to
 the nearest run boundary, entropy mean (§7.3.4), value-curve mean and mad2,
 span instruction density and length variance, owning function (§7.3.5) with its
-instr_count / cyclomatic / branch density / loop depth, reloc bucket density
+instr_count / cyclomatic / branch density / loop depth / dominant opclass,
+reloc bucket density
 ```
+
+The dominant opclass is in the record because the plate draws it: it is §7.4.2's
+16-entry tint table, v1's one hue modulation, and it survives into v2 as a bounded
+rotation of the owning function's cells (§7.3.9). An earlier draft of this list
+omitted it while §7.3.5 kept drawing it, which is the kind of gap a reader finds by
+diffing the code against the record rather than by reading either.
 
 Majority class = argmax of the 13-counter tally, ties → lower class index. Separating drivers from colour is what makes §7.3.6's resampling possible and what keeps the colour stack memoizable over a finite key space.
 
@@ -1278,7 +1285,7 @@ Two rules for two different jobs, and the difference is not an oversight. The en
 
 v1 gave each class one flat anchor and modulated it by entropy. That is the flat-picture failure in one sentence. v2:
 
-**1. Each of the 13 classes owns a two-stop Oklch ramp** spanning up to **0.89 L** — against v1's anchors, which all sat at L 0.47–0.80 (one mid-tone, thirteen times). Hue discipline is §7.3.9's. Chroma rides a second driver and falls off as `√(4L(1−L))`, so it survives into the shadows instead of being eaten by the gamut mapper.
+**1. Each of the 13 classes owns a two-stop Oklch ramp**, the widest spanning **0.79 L** (`Code`, 0.115 → 0.905) and the thirteen together reaching **0.945** of the lightness axis (`ZeroRun`'s 0.030 floor to `HighEntropy`'s 0.975 ceiling) — against v1's anchors, which all sat at L 0.47–0.80 (one mid-tone, thirteen times). *(Earlier revisions of this line said "up to 0.89 L", transcribed from `PROTO-12.md`; the shipped table is byte-identical to the prototype's, so the table is right and the number was wrong at its source. Widening a ramp to reach 0.89 would invalidate every figure in §7.3.9 and §11.11.2 for nothing.)* Hue discipline is §7.3.9's. Chroma rides a second driver and falls off as `√(4L(1−L))`, so it survives into the shadows instead of being eaten by the gamut mapper.
 
 **2. Position on the ramp comes from a per-class recipe** over the driver record: stretched window entropy, `log2` run length, class mixture, run-boundary proximity, per-span instruction density and length variance, per-function `instr_count`/`cyclomatic`/branch density/`loop_depth_max`, reloc density, and — new at `FEATURES_FORMAT_VERSION` 2 — **value-curve mean and deviation**, which carry the finest band. The recipes are normative per class and live in one table; they are the plate's art direction and its `PLATE_VERSION`.
 
@@ -1310,9 +1317,13 @@ Tiny files (k floor = 6; the proportional map gives every cell at least one byte
 
 Hues are **designed offsets from the family's own `Code` hue** rather than the thirteen scattered anchors of §7.4.2's first cut: everything structural sits within ±40° of the family hue, strings sit at the complement (+152°) at half chroma as a deliberate cool counterpoint, and `HighEntropy` keeps the family signal hue as the one luminous accent. Family selection is sketch lane 0; hue nudge lane 1; grain intensity lane 5; the `"palette"` layer seed perturbs chroma within ±0.01 C.
 
+**The discipline binds the hue that is *drawn*, not the offsets in the table, and two terms rotate a cell away from its offset.** A class's ramp warms toward the family's own signal hue with the square of ramp position — §7.4.3's entropy ramp, applied per class rather than once — and the owning function's dominant opclass adds §7.4.2's tint at 28% (a reach of −20.2°…+24.1°). Both are measurements and both stay, but *unbounded* they break the sentence above rather than implementing it: measured over the eight families and the whole reachable range, `Relocation` drew 113.9° from the family hue, `Code` 108.8° and `Data` 97.7°, and two committed fixtures already drew 73.6° — every family breached, because `Relocation`'s designed offset is −40° and any rotation at all takes it past. So each class carries a **hue budget of 40°** measured from its anchor — the family hue for the nine structural classes, its own offset for the strings and the two accents, and no bound for `HighEntropy`, whose ramp *is* family hue → signal hue. The tint spends from that budget first, because it identifies a region; the warm drift is *scaled* into what is left, because it shades one, and scaling rather than clipping is what keeps the hue monotone in ramp position instead of freezing a far-signal family's highlights into a constant-hue band (§7.2.1 corollary 2). A plate asserting this on its ramp table rather than on its rendered hue is asserting nothing: that is how the breach shipped in the first place.
+
 Compositing order: 1. background fill → 2. cell field (class ramp × standardised tone × chroma × identity blend × grain) → 3. function-boundary seams → 4. entry marker → 5. furniture band (if enabled). Any reordering is a `PLATE_VERSION` bump.
 
-**Measured, v1 → v2**, luminance over the content region in 16 px blocks: `ls` median σ 1.96 → **10.29**, flat fraction (σ < 4) 61.2% → **5.9%**; `kernel32` 0.00 → **19.09**, 68.3% → **5.8%**; `bat` 0.85 → **18.82**, 63.8% → **1.6%**. Local texture up 5–20×. The residual flat fraction is almost all `ZeroRun`, which is flat because the bytes are.
+**Measured, v1 → the rescue prototype → the shipped plate**, luminance over the content region in 16 px blocks: `ls` median σ 1.96 → 10.29 → **13.38**, flat fraction (σ < 4) 61.2% → 5.9% → **9.7%**; `kernel32` 0.00 → 19.09 → **20.99**, 68.3% → 5.8% → **8.8%**; `bat` 0.85 → 18.82 → **17.78**, 63.8% → 1.6% → **7.9%**. Local texture up 5–20× on v1.
+
+The third column is `bytes.value_curve` in place of the prototype's alignment ripple (§7.3.6), and the two directions in it are one finding, measured by mutation: restoring the ripple and disabling the band reproduces the prototype's figures to within 0.3 points of `F` on all three subjects, so the whole difference is that swap. **Retiring decoration for data raises median σ and also raises the flat fraction**, because the ripple was a function of file offset alone and lifted σ in regions whose bytes do not vary. Attributing each flat block back through the curve says so directly: the blocks that went flat are relocation tables, symbol tables, headers and uniform `Data` — median σ ~10 → ~0.8 — while padding is unmoved (`ZeroRun` flat blocks 426 against the prototype's 428 on `ls`). That is §7.2.1 corollary 1 being paid for rather than admired, and the plate's `F` should be read as "how much of this picture is showing something that does not vary". The earlier claim here that the residual flat fraction is "almost all `ZeroRun`" held for the prototype's `kernel32` (84% of its flat blocks) and does not hold now: `ZeroRun` is 52% of `kernel32`'s flat blocks and 28% of `ls`'s.
 
 **Authored:** none beyond the palette. The composition is the file.
 **Bandwidth:** a *map*. Every byte of the file reaches the page, at `file_size / 4^k` bytes per cell (1 byte for files under 4 MiB, 35 for a 144 MB library); every function's extent reaches it as seams; the finest measured band is 16-byte windows. Nothing is aggregated away except by the cell size the canvas can hold.
@@ -2224,6 +2235,13 @@ investigate. And the `tapestry v1` row is measured under the `Band` rule, becaus
 made with furniture on; the first two figures reproduce `PROTO-12.md`'s published v1 numbers exactly,
 which is a useful independent check that §11.11.1's content-region rule recovers the historical
 measurement.
+
+A third caveat, added once a plate actually shipped: **these are the prototypes' numbers, not the
+merged plates'.** The tapestry is the first to land and it measures 13.38 / 9.7, 20.99 / 8.8 and
+17.78 / 7.9 — median σ up and flat fraction up against its own prototype row, both for the one
+reason §7.3.9 records: `bytes.value_curve` replaced a content-independent alignment ripple, which
+lifts texture where the bytes move and drops it where they do not. Expect a merged plate to sit
+near its prototype row and to say why when it does not; the row is a reference point, not a target.
 
 The distribution spans nearly three orders of magnitude, and the rejected plate sits in the middle of
 it: `tapestry v1` on `ls` (1.96) scores *above* cartography (1.42) and an order of magnitude above

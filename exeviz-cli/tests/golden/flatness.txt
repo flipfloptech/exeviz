@@ -32,7 +32,7 @@
 # so they are not the same numbers and are not meant to be.
 #
 # plate        fixture                                             M       F%  blocks  live
-tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.70  13225  MF
-tapestry     elf/elf64-x86_64-codegen.elf                    2.376   71.98  13225  MF
-tapestry     elf/elf64-x86_64-sparse.elf                     4.577   45.92  13225  MF
-tapestry     pe/pe64-x86_64.exe                              1.154   86.80  13225  MF
+tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64  13225  MF
+tapestry     elf/elf64-x86_64-codegen.elf                    2.374   71.95  13225  MF
+tapestry     elf/elf64-x86_64-sparse.elf                     4.594   45.76  13225  MF
+tapestry     pe/pe64-x86_64.exe                              1.126   86.84  13225  MF

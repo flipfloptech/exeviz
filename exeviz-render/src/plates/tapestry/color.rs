@@ -73,10 +73,22 @@ pub(super) const HUE_SPAN_DEG: f64 = 64.0;
 
 /// How much of §7.4.2's opclass tint a function imposes on the cells it owns.
 ///
-/// At 0.28 the reachable drift is −20°…+24°, which keeps a structural class
-/// inside §7.3.9's "within ±40° of the family hue" while still letting a
-/// crypto-heavy function read differently from a string-mover.
+/// At 0.28 the reachable drift is −20.2°…+24.1°: enough for a crypto-heavy
+/// function to read differently from a string-mover, and small against the
+/// class hues it modulates.
+///
+/// **It does not, on its own, keep a class inside §7.3.9's ±40°** — an earlier
+/// version of this comment claimed it did, and the arithmetic is against it:
+/// that only holds for a class whose designed offset is within ±16°, and
+/// `Relocation` sits at −40°, `Header` at −26° and `Data` at +20°. What keeps
+/// the drawn hue inside the discipline is [`hue_room`], which clamps this term
+/// into whatever room the class has left; the gain decides how much *tint* a
+/// function asks for, not how much it gets.
 pub(super) const FUNCTION_HUE_GAIN: f64 = 0.28;
+
+/// §7.3.9's hue discipline, in degrees: how far a class's **drawn** hue may sit
+/// from the anchor the section gives it. See [`hue_room`].
+pub(super) const HUE_DISCIPLINE_DEG: f64 = 40.0;
 
 /// Sentinel for "not computed yet" in the packed table.
 const UNCOMPUTED: u32 = u32::MAX;
@@ -439,17 +451,87 @@ impl CellPalette {
             * envelope
             * (CHROMA_FLOOR + (1.0 - CHROMA_FLOOR) * saturation);
 
-        let base = self.hue[class.min(CLASS_SLOTS - 1)];
-        let heat = ramp.heat * position * position;
-        let delta = crate::palette::signed_hue_delta(base, self.signal_hue);
-        let hue = crate::palette::wrap_degrees(base + delta * heat + drift);
+        let hue = self.drawn_hue(class, position, drift);
 
         Oklch::new(lightness, chroma, hue).to_srgb8()
+    }
+
+    /// The hue the plate draws for one cell: the class's anchor, rotated toward
+    /// the family's signal hue by `heat·position²` and by the owning function's
+    /// opclass tint, **bounded by [`hue_room`]** so §7.3.9's discipline holds on
+    /// the drawn hue and not merely on the table.
+    ///
+    /// `position` is the ramp parameter (the shadow-lifted tone), `drift` the
+    /// requested tint in degrees. Shared with the test that guards the
+    /// discipline, so the assertion cannot drift away from the implementation.
+    fn drawn_hue(&self, class: usize, position: f64, drift: f64) -> f64 {
+        let class = class.min(CLASS_SLOTS - 1);
+        let ramp = RAMPS[class];
+        let base = self.hue[class];
+        let delta = crate::palette::signed_hue_delta(base, self.signal_hue);
+        // The class's whole hue budget is `room`: the tint spends first,
+        // because it identifies a region, and the heat scales into what is
+        // left, because it shades one.
+        let room = hue_room(class);
+        let drift = drift.clamp(-room, room);
+        let heat = if room.is_infinite() || delta.abs() <= f64::EPSILON {
+            ramp.heat
+        } else {
+            ramp.heat * ((room - drift.abs()).max(0.0) / delta.abs()).min(1.0)
+        } * position
+            * position;
+        crate::palette::wrap_degrees(base + delta * heat + drift)
+    }
+}
+
+/// How far a class's **drawn** hue may sit from the anchor §7.3.9 gives it, in
+/// degrees — and the fix for a breach the static table could not show.
+///
+/// §7.3.9 is normative: *"everything structural sits within ±40° of the family
+/// hue, strings sit at the complement (+152°) at half chroma […] and
+/// `HighEntropy` keeps the family signal hue as the one luminous accent."*
+/// [`RAMPS`]' `hue_off` column satisfies it — and the drawn hue did not.
+/// `heat` rotates a class toward the family's signal hue with the square of
+/// ramp position, so on a family whose signal is far from its `Code` hue
+/// (*aurora*: 148° against 302°) an ordinary structural class swung most of the
+/// way there: measured over the eight families and the reachable drift,
+/// `Relocation` reached **113.9°**, `Code` 108.8° and `Data` 97.7° from the
+/// family hue, and two committed fixtures already drew 73.6°. Every family
+/// breached, because `Relocation`'s designed offset is −40° and *any* rotation
+/// takes it past.
+///
+/// So the budget is bounded by construction rather than clipped at the output:
+/// `drift` is clamped into the room the class has left after its designed
+/// offset, and `heat` is *scaled* by what remains — which keeps the hue a
+/// smooth, monotone function of ramp position (a clamp on the composed hue
+/// would freeze the highlights of a far-signal family into a constant-hue band,
+/// which is the hard edge §7.2.1 corollary 2 rejects). The tint spends first
+/// because it identifies a region and the heat shades one.
+///
+/// The three exemptions are §7.3.9's own, and they are exemptions from the
+/// *centre* rather than from the bound: the strings and the two accents keep
+/// their own designed anchor and may move ±40° about **it**, and `HighEntropy`
+/// is unbounded because its ramp *is* family hue → signal hue, which is what
+/// "the one luminous accent" means.
+fn hue_room(class: usize) -> f64 {
+    match ByteClass::ALL[class.min(CLASS_SLOTS - 1)] {
+        // Its hot end is the signal hue by specification.
+        ByteClass::HighEntropy => f64::INFINITY,
+        // Accents: centred on their own anchor, so the whole band is theirs.
+        ByteClass::AsciiString
+        | ByteClass::Utf16String
+        | ByteClass::ImportStub
+        | ByteClass::Overlay => HUE_DISCIPLINE_DEG,
+        // Structural: centred on the family hue, so the designed offset is
+        // already spent.
+        _ => (HUE_DISCIPLINE_DEG - RAMPS[class.min(CLASS_SLOTS - 1)].hue_off.abs()).max(0.0),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use exeviz_core::features::OpClass;
+
     use crate::palette::Family;
     use crate::seed::LayerNoise;
 
@@ -496,10 +578,13 @@ mod tests {
         );
     }
 
-    /// §7.3.9's hue discipline, checked against the resolved hues rather than
-    /// against the table.
+    /// §7.3.9's designed offsets, checked on the table.
+    ///
+    /// This half is cheap and it is **not** the guard: the table can satisfy
+    /// every offset while the drawn hue leaves the band, which is exactly what
+    /// shipped in `62e7b62` (see [`hue_room`] and the test below).
     #[test]
-    fn hues_are_designed_offsets_from_the_familys_code_hue() {
+    fn the_ramp_table_carries_the_designed_offsets() {
         let palette = palette();
         let cells = CellPalette::new(&palette);
         let base = palette.byte_class(ByteClass::Code).hue_deg;
@@ -517,7 +602,7 @@ mod tests {
                     assert!(delta <= 120.0, "{class:?} drifts {delta}");
                 }
                 _ => assert!(
-                    delta <= 40.0,
+                    delta <= HUE_DISCIPLINE_DEG,
                     "{class:?} is {delta}° from the family hue, past §7.3.9's ±40°"
                 ),
             }
@@ -525,6 +610,129 @@ mod tests {
         // HighEntropy keeps the family signal hue as the one luminous accent:
         // its ramp is fully heated.
         assert!((RAMPS[ByteClass::HighEntropy.index()].heat - 1.0).abs() < 1e-12);
+    }
+
+    /// **§7.3.9's discipline, on the hue the plate actually draws** — every
+    /// family, the whole ramp, and the whole reachable opclass drift.
+    ///
+    /// The test this replaces asserted on `cells.hue[class]`, the static
+    /// per-class base, and so could never see a `heat` or a drift regression.
+    /// Measured on the shipped `62e7b62` it would have had to fail: `aurora`
+    /// drew `Relocation` 113.9°, `Code` 108.8° and `Data` 97.7° from the family
+    /// hue, and two committed fixtures drew 73.6°.
+    ///
+    /// The sweep is a superset of what any render can request: `position` is
+    /// the ramp parameter the tone slot resolves to, and the drift range is the
+    /// widest §7.4.2 tint × [`FUNCTION_HUE_GAIN`] can produce (the memo table
+    /// quantizes both, and quantization only ever samples this range).
+    #[test]
+    fn the_drawn_hue_stays_inside_the_discipline_for_every_family() {
+        for family in Family::ALL {
+            let palette = Palette::resolve(family, 0, 0.0, LayerNoise::from_u64(0x5eed));
+            // The widest tint this family can ask for, scaled by the gain and
+            // capped where the memo table saturates it (§7.3.5's key space).
+            let reach = OpClass::ALL
+                .iter()
+                .map(|op| (palette.opclass_tint_deg(*op) * FUNCTION_HUE_GAIN).abs())
+                .fold(0.0_f64, f64::max)
+                .min(HUE_SPAN_DEG / 2.0);
+            assert!(reach > 20.0, "the drift sweep is not reaching: {reach}");
+            let cells = CellPalette::new(&palette);
+            let family_hue = palette.byte_class(ByteClass::Code).hue_deg;
+            let signal = palette.ramp_high().hue_deg;
+            for (class, anchor) in ByteClass::ALL.iter().zip(cells.hue.iter()) {
+                let index = class.index();
+                // Structural classes are measured from the family hue; the
+                // accents from their own anchor; `HighEntropy` is §7.3.9's
+                // named exemption and is checked separately below.
+                if *class == ByteClass::HighEntropy {
+                    continue;
+                }
+                let centre = match class {
+                    ByteClass::AsciiString
+                    | ByteClass::Utf16String
+                    | ByteClass::ImportStub
+                    | ByteClass::Overlay => *anchor,
+                    _ => family_hue,
+                };
+                for step in 0..=128 {
+                    let position = f64::from(step) / 128.0;
+                    for drift_step in -8..=8 {
+                        let drift = reach * f64::from(drift_step) / 8.0;
+                        let drawn = cells.drawn_hue(index, position, drift);
+                        let excursion = crate::palette::signed_hue_delta(centre, drawn).abs();
+                        assert!(
+                            excursion <= HUE_DISCIPLINE_DEG + 1e-9,
+                            "{}: {class:?} draws {excursion:.2}° from its anchor at \
+                             position {position:.3}, drift {drift:.2} — past §7.3.9's \
+                             ±{HUE_DISCIPLINE_DEG}°",
+                            palette.family().data().name
+                        );
+                    }
+                }
+            }
+            // …and the exemption is a promise, not a hole: `HighEntropy`'s hot
+            // end **is** the family's signal hue, which is what makes it the one
+            // luminous accent.
+            let hot = cells.drawn_hue(ByteClass::HighEntropy.index(), 1.0, 0.0);
+            assert!(
+                crate::palette::signed_hue_delta(hot, signal).abs() < 1e-9,
+                "{}: HighEntropy's hot end is {hot}, not the signal hue {signal}",
+                palette.family().data().name
+            );
+        }
+    }
+
+    /// The bound is enforced by *scaling* the process, not by clipping its
+    /// output: a class's drawn hue is still monotone in ramp position, so a
+    /// far-signal family gets a shorter rotation rather than a frozen
+    /// constant-hue band in its highlights (§7.2.1 corollary 2).
+    #[test]
+    fn the_bounded_hue_is_still_monotone_in_ramp_position() {
+        for family in Family::ALL {
+            let palette = Palette::resolve(family, 0, 0.0, LayerNoise::from_u64(7));
+            let cells = CellPalette::new(&palette);
+            for class in ByteClass::ALL {
+                let anchor = cells.hue[class.index()];
+                let mut previous = 0.0_f64;
+                for step in 0..=64 {
+                    let position = f64::from(step) / 64.0;
+                    let travelled = crate::palette::signed_hue_delta(
+                        anchor,
+                        cells.drawn_hue(class.index(), position, 0.0),
+                    );
+                    assert!(
+                        travelled.abs() >= previous.abs() - 1e-9,
+                        "{class:?} on {} doubles back at position {position}",
+                        palette.family().data().name
+                    );
+                    previous = travelled;
+                }
+            }
+        }
+    }
+
+    /// `Relocation` sits at the edge of the band by design, so it has no room
+    /// left — and that is a decision worth pinning rather than discovering.
+    #[test]
+    fn a_class_at_the_edge_of_the_band_spends_its_hue_budget_on_its_offset() {
+        assert_eq!(
+            hue_room(ByteClass::Relocation.index()).to_bits(),
+            0.0_f64.to_bits(),
+            "Relocation's designed offset is exactly ±40°, so its hue cannot move"
+        );
+        assert!(hue_room(ByteClass::Code.index()) > 39.0);
+        assert!(hue_room(ByteClass::HighEntropy.index()).is_infinite());
+        // The accents are centred on their own anchor, so they keep the whole
+        // band whatever their offset is.
+        for class in [
+            ByteClass::AsciiString,
+            ByteClass::Utf16String,
+            ByteClass::ImportStub,
+            ByteClass::Overlay,
+        ] {
+            assert!((hue_room(class.index()) - HUE_DISCIPLINE_DEG).abs() < 1e-12);
+        }
     }
 
     #[test]

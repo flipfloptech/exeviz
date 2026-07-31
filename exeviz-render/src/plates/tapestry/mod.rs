@@ -37,14 +37,54 @@
 //! | `bat` | 0.85 / 63.8% | 18.82 / 1.6% | — | **17.78 / 7.9%** |
 //!
 //! The `value_curve` column is §3.4.1's own measurement of the field PR 12
-//! landed, taken on the prototype with the field wired in behind an
-//! experiment flag; this plate reproduces it within half a point on both
-//! subjects it was measured on. The residual flat fraction is almost all
-//! `ZeroRun`, which is flat because the bytes are — and it is a few points
-//! higher here than in the prototype for a reason §7.3.4 chose deliberately:
-//! cell entropy is the *exact coverage-weighted mean* rather than the
-//! prototype's interpolation, so a padding region inside one entropy window is
-//! genuinely constant.
+//! landed, taken on the prototype with the field wired in behind an experiment
+//! flag; this plate reproduces it within half a point on both subjects it was
+//! measured on.
+//!
+//! # Why `F` is higher than the prototype's, measured rather than assumed
+//!
+//! `F` sits 3–6 points above the prototype's, and the reason is **the trade
+//! §7.3.6 asks for**: the retired two-scale alignment ripple was a
+//! *content-independent* modulation of file offset, so it lifted local σ
+//! everywhere — including in regions whose bytes barely vary — and
+//! `bytes.value_curve`, which replaced it, only moves where the bytes move.
+//!
+//! Four mutations, each rebuilt and re-rendered at 2048², separate the terms
+//! (`F`, against the shipped 9.74 / 8.81 / 7.90):
+//!
+//! | variant | `ls` | `kernel32` | `bat` |
+//! |---|---|---|---|
+//! | the prototype's interpolated entropy read | +0.15 | +0.09 | +0.02 |
+//! | per-cell grain unscaled by lane 5 | 0.00 | −0.11 | −0.40 |
+//! | per-pixel white-noise grain, not a value-noise field | −0.35 | −0.08 | −0.25 |
+//! | **the ripple restored at its 0.060 default** | **−1.97** | **−0.30** | **−4.60** |
+//! | the ripple restored *and* the value band off | **7.02** | **5.55** | **1.94** |
+//!
+//! The last row is the decisive one: swapping the band back for the ripple and
+//! changing nothing else reproduces the prototype's published `F` — 6.72 /
+//! 5.53 / 1.83 — to within 0.3 points on all three subjects. So everything
+//! else about this implementation (the three-pass shared blur at matched radii,
+//! the value-noise grain, lane 5, and §7.3.4's exact entropy mean) is worth
+//! less than half a point between them, and the whole gap is the ripple.
+//!
+//! Attributing each flat 16 px block back through the curve to its byte class
+//! says the same thing from the other side. The newly-flat blocks are not
+//! padding: on `ls`, 284 `Data`, 242 `Code` and 223 `SymbolTable` blocks whose
+//! median σ fell from 8.2 / 8.7 / 6.3 to 2.9 / 3.1 / **0.6**, against three
+//! `ZeroRun` blocks (`ZeroRun` flat blocks: 426 here, 428 in the prototype); on
+//! `kernel32`, 183 `Data`, 120 `SymbolTable`, 108 `Relocation` and 88 `Header`,
+//! from ~10 to ~0.8, with `ZeroRun` again unmoved. Relocation tables, symbol
+//! tables and headers are exactly the regions where the bytes are uniform and
+//! the ripple was manufacturing texture.
+//!
+//! That is §7.2.1 corollary 1 working as intended and it is worth being plain
+//! about the cost: **retiring decoration for data lowers measured texture
+//! wherever the data is genuinely uniform.** The honest reading of `F` here is
+//! "how much of this plate is showing something that does not vary", which is
+//! what the plate should say. §7.3.9's "the residual flat fraction is almost
+//! all `ZeroRun`" was true of the prototype's `kernel32` (84% of its flat
+//! blocks) and is not true of this build: `ZeroRun` is 52% of `kernel32`'s flat
+//! blocks and 28% of `ls`'s.
 //!
 //! # What is on the page
 //!

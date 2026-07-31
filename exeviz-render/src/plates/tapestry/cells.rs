@@ -13,13 +13,17 @@
 //!
 //! * [`EntropyCursor`] — §7.3.4's exact integer coverage-weighted mean over
 //!   `EntropyCurve` windows, round-half-up, in `u128`. It is the streaming form
-//!   of [`EntropyCurve::mean_q`], and
-//!   `the_streaming_mean_agrees_with_the_schemas_own` holds the two equal on
-//!   random geometry — the schema's is the definition (`Section::entropy_q` is
-//!   the same function over a section's range, §3.3), this one is the fast
-//!   walk. §7.3.4 is explicit that this is the *mean* and that the value curve
-//!   is read by interpolation instead: two rules for two jobs, and the entropy
-//!   half is a mean because `finalize()` verifies it against
+//!   of [`EntropyCurve::mean_q`] — the schema's is the definition
+//!   (`Section::entropy_q` is the same function over a section's range, §3.3),
+//!   this one is the fast walk, and
+//!   `the_streaming_mean_agrees_with_the_schemas_own_over_real_cell_geometry`
+//!   holds the two equal **over the cell geometry the plate really walks** —
+//!   `CellGeometry::range`'s one-byte-different widths and its sub-grid regime,
+//!   where consecutive cells repeat a byte — rather than over a uniform stride,
+//!   which is what the first version of that test used and which exercises
+//!   neither shape. §7.3.4 is explicit that this is the *mean* and that the
+//!   value curve is read by interpolation instead: two rules for two jobs, and
+//!   the entropy half is a mean because `finalize()` verifies it against
 //!   `Section::entropy_q`.
 //! * [`OwnerSweep`] — §7.3.5's cell-ownership rule, an interval sweep over
 //!   every function's ranges translated VA→offset (§4.8).
@@ -46,8 +50,13 @@ use crate::address::AddressMap;
 
 /// Fixed step budget for [`CellGeometry::index_of`]'s walk.
 ///
-/// Two steps is what the arithmetic can need; four is the margin, and a *fixed*
-/// bound is what §10 mechanism 4 asks for in place of a convergence test.
+/// **One step is what the walk has ever needed**, measured over 20.7 million
+/// offsets across 8,888 file sizes — every offset of every file up to 20 KB,
+/// every cell-boundary-adjacent offset of a sample of larger grids, and the
+/// regime above 4 GiB — where the estimate was never more than one cell from the
+/// first covering cell. Two is the bound the two floors can differ by; four is
+/// the margin, and a *fixed* bound is what §10 mechanism 4 asks for in place of
+/// a convergence test.
 const OFFSET_LOOKUP_STEPS: u32 = 4;
 
 /// Where one cell sits in the file.
@@ -143,7 +152,7 @@ impl CellGeometry {
     /// cell non-empty lets several cells share a byte when the file is smaller
     /// than the grid. So the estimate is **walked** onto the true cell, over a
     /// fixed step budget rather than to convergence (§10 mechanism 4) — two
-    /// steps is the proven need and [`OFFSET_LOOKUP_STEPS`] is the budget.
+    /// measured need is one step, and [`OFFSET_LOOKUP_STEPS`] is the budget.
     pub(super) fn index_of(self, offset: u64) -> Option<u64> {
         if self.file_size == 0 || self.count == 0 || offset >= self.file_size {
             return None;
@@ -166,14 +175,22 @@ impl CellGeometry {
     }
 
     /// Mean bytes per cell, `file_size / N` — the *nominal* cell width the
-    /// driver sweep quotes its kernels in (§7.3.3). Never zero, so it is safe
-    /// as a divisor.
+    /// driver sweep quotes its kernels in (§7.3.3).
+    ///
+    /// An empty file and an empty grid both answer `1.0` rather than `0.0`, so
+    /// a caller may divide by this without a guard. An earlier version returned
+    /// `f64::MIN_POSITIVE` for the empty file and called that "never zero, so
+    /// safe as a divisor", which is the wrong safety: 5e-324 is not zero and
+    /// dividing by it overflows to infinity for any numerator above ~1e-308.
+    /// Nothing reached it — [`build_field`](super::build_field) returns before
+    /// the field is walked on an empty file, and the one consumer floors its
+    /// kernel anyway — but a divisor documented as safe should be safe.
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn bytes_per_cell(self) -> f64 {
-        if self.count == 0 {
+        if self.count == 0 || self.file_size == 0 {
             return 1.0;
         }
-        (self.file_size as f64 / self.count as f64).max(f64::MIN_POSITIVE)
+        self.file_size as f64 / self.count as f64
     }
 }
 
@@ -499,6 +516,25 @@ mod tests {
 
     use super::*;
 
+    /// §3.4's window count for an explicit width — the tail rule and the
+    /// tiny-file rule, transcribed from the design so the test can build a
+    /// curve at widths the schema's own `window_size_for` would not choose.
+    ///
+    /// (`EntropyCurve::window_count_for` applies §3.4's *width* rule as well,
+    /// which is exactly what this sweep wants to vary.)
+    fn window_count(file_size: u64, width: u64) -> u64 {
+        if file_size == 0 || width == 0 {
+            return 0;
+        }
+        let full = file_size / width;
+        let remainder = file_size % width;
+        if remainder == 0 || (full >= 1 && remainder < width / 4) {
+            full
+        } else {
+            full + 1
+        }
+    }
+
     fn curve(window: u32, values: &[u16]) -> EntropyCurve {
         EntropyCurve {
             window,
@@ -636,34 +672,109 @@ mod tests {
     }
 
     /// §7.3.4 is defined as the same function `Section::entropy_q` is (§3.3),
-    /// so the streaming walk has to agree with the schema's own to the unit.
+    /// so the streaming walk has to agree with the schema's own to the unit —
+    /// **over the cell geometry the plate actually walks**, not over a uniform
+    /// stride.
+    ///
+    /// The distinction is the whole value of the test. §7.3.1's proportional
+    /// map produces widths that differ by a byte between neighbours, and below
+    /// `file_size == 4^k` — every input under 4 KiB at `k = 6`, and every one
+    /// under 4 MiB once `k` has grown — consecutive cells **repeat the same
+    /// byte**, so `range.start` stops advancing while the cursor is expected to
+    /// stay put. A uniform stride exercises neither shape, and the shipped
+    /// cursor is only ever asked the questions `CellGeometry::range` asks.
     #[test]
-    fn the_streaming_mean_agrees_with_the_schemas_own() {
-        for (window, window_count, file_size, cell_bytes) in [
-            (256_u32, 4_usize, 1_024_u64, 1_u64),
-            (256, 4, 1_024, 64),
-            (256, 4, 1_024, 256),
-            (256, 4, 1_024, 1_000),
-            (256, 4, 1_087, 300), // merged tail (§3.4)
-            (256, 1, 200, 8),     // tiny-file rule
-            (65_536, 3, 200_000, 70_000),
-            (1_024, 7, 7_000, 3),
-        ] {
-            let values: Vec<u16> = (0..window_count)
-                .map(|i| ((i as u64 * 977 + 13) % 4_097) as u16)
-                .collect();
-            let curve = curve(window, &values);
-            let mut cursor = EntropyCursor::new(&curve, file_size);
-            let mut start = 0_u64;
-            while start < file_size {
-                let end = (start + cell_bytes).min(file_size);
-                let range = CellRange { start, end };
+    fn the_streaming_mean_agrees_with_the_schemas_own_over_real_cell_geometry() {
+        // Sizes that straddle `4^k` in both directions, plus the two regimes
+        // either side of it and the §3.4 merged tail.
+        let sizes = [
+            1_u64, 2, 17, 255, 4_095, 4_096, 4_097, 5_000, 9_000, 16_383, 16_384, 16_385, 20_000,
+            65_536, 65_537, 100_000, 195_312, 262_144, 262_145, 449_993, 1_048_576, 1_048_577,
+            4_194_304, 4_194_305, 6_072_728,
+        ];
+        let windows = [16_u32, 256, 1_024, 4_096, 65_536];
+        let mut checked = 0_u64;
+        let mut sub_grid = 0_u64;
+        let mut repeated = 0_u64;
+        for file_size in sizes {
+            let geometry = CellGeometry::for_file(file_size);
+            for window in windows {
+                let count =
+                    usize::try_from(window_count(file_size, u64::from(window))).expect("a count");
+                if count == 0 {
+                    continue;
+                }
+                // Values that are neither constant nor monotone, so a cursor
+                // that lost its place would be caught rather than lucky.
+                let values: Vec<u16> = (0..count)
+                    .map(|index| ((index as u64 * 2_741 + 977) % 4_097) as u16)
+                    .collect();
+                let curve = curve(window, &values);
+                let mut cursor = EntropyCursor::new(&curve, file_size);
+                // The whole curve for small grids, a stride for the large ones,
+                // always including the first and last cell.
+                let step = (geometry.count / 4_096).max(1);
+                let mut index = 0_u64;
+                let mut previous_start = None;
+                while index < geometry.count {
+                    let range = geometry.range(index);
+                    if previous_start == Some(range.start) {
+                        repeated += 1;
+                    }
+                    previous_start = Some(range.start);
+                    assert_eq!(
+                        cursor.mean_q(range),
+                        curve.mean_q(file_size, range.start, range.end),
+                        "size={file_size} window={window} cell={index} {range:?}"
+                    );
+                    checked += 1;
+                    // The cursor is monotone, so a strided walk is still a walk;
+                    // the last cell is visited explicitly below.
+                    index += step;
+                }
+                let last = geometry.range(geometry.count - 1);
                 assert_eq!(
-                    cursor.mean_q(range),
-                    curve.mean_q(file_size, start, end),
-                    "window={window} file={file_size} cell=[{start},{end})"
+                    cursor.mean_q(last),
+                    curve.mean_q(file_size, last.start, last.end),
+                    "size={file_size} window={window}: the last cell"
                 );
-                start = end;
+                if file_size < geometry.count {
+                    sub_grid += 1;
+                }
+            }
+        }
+        assert!(checked > 200_000, "the sweep is too small: {checked} cells");
+        assert!(sub_grid > 20, "the sub-grid regime was not reached");
+        assert!(
+            repeated > 1_000,
+            "no cell repeated its predecessor's byte, so the regime that motivates \
+             this test was never entered: {repeated}"
+        );
+    }
+
+    /// …and a fresh cursor gives the same answers as a walked one, so the
+    /// cursor state is an optimisation rather than part of the definition.
+    #[test]
+    fn the_entropy_cursor_never_needs_to_rewind() {
+        for file_size in [4_097_u64, 9_000, 195_312] {
+            let geometry = CellGeometry::for_file(file_size);
+            let count = usize::try_from(window_count(file_size, 256)).expect("a count");
+            let values: Vec<u16> = (0..count)
+                .map(|index| ((index as u64 * 613 + 41) % 4_097) as u16)
+                .collect();
+            let curve = curve(256, &values);
+            let mut walked = EntropyCursor::new(&curve, file_size);
+            let step = (geometry.count / 512).max(1);
+            let mut index = 0_u64;
+            while index < geometry.count {
+                let range = geometry.range(index);
+                let mut fresh = EntropyCursor::new(&curve, file_size);
+                assert_eq!(
+                    walked.mean_q(range),
+                    fresh.mean_q(range),
+                    "size={file_size} cell={index}"
+                );
+                index += step;
             }
         }
     }

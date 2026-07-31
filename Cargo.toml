@@ -87,3 +87,37 @@ disallowed_macros = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
 float_cmp = "deny"
+
+# --- Test-build optimisation (§11.4) ---------------------------------------
+# **The code under test is built optimised, in debug runs too**, and this is a
+# performance stanza with a correctness argument behind it: §11.4's property is
+# a property of the *shipped* binary — that two processes, two locales and two
+# thread counts produce the same bytes — and the shipped binary is optimised.
+# A debug build of the renderer is not the artifact the promise is about.
+#
+# It is also what makes the promise affordable. Measured at 512², one render
+# per plate: tapestry 0.93 s, orrery 1.15 s, girih 1.22 s and cartography
+# 11.76 s in a debug build against 2.1 s for cartography in a release one — a
+# 5.6× factor, on a matrix that is every fixture × every plate × twice. At
+# twelve plates, with marbling's 7.4 s per 512² release render in it, the
+# unoptimised matrix is an hour or two per run; §11.4's own split (fast leg on
+# every PR, full leg nightly) is the other half of the fix.
+#
+# `debug-assertions` stay on — they are not a speed knob, and this tree relies
+# on them (`canvas::ring_path`'s mirror assertions, §11.3.1). Only `opt-level`
+# moves, and only for the crates that do the arithmetic, so a test's own code
+# still compiles fast.
+[profile.dev.package.exeviz-core]
+opt-level = 3
+
+[profile.dev.package.exeviz-render]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test.package.exeviz-core]
+opt-level = 3
+
+[profile.test.package.exeviz-render]
+opt-level = 3

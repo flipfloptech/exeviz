@@ -2250,6 +2250,21 @@ fixes.
 
 Each fixture rendered **at 512²** twice in separate processes, plus once with different CWD, locale (`LC_ALL=C` vs `en_US.UTF-8` vs `tr_TR.UTF-8`), `TZ`, and `RAYON_NUM_THREADS` ∈ {1, 8}; all outputs byte-compared as **whole encoded files**, which is where encoder determinism is checked (§11.3). The size is 512² and stated, because the matrix is six runs × every fixture × twelve plates × three triples: at 2048², with three `Slow` plates in it, that is hours of CI for a property that does not depend on canvas size. The 2048² path is covered once per plate by the full golden set. Runs on the full three-triple CI matrix (§10.9). Catches ambient-authority leaks that unit tests can't.
 
+**The code under test is built optimised, and the sweep is split fast/full** — amended at PR 16, on the measurement below, and stated here because the next nine plates depend on it holding.
+
+The property this section states is a property of the **shipped** binary: that two processes, two locales and two thread counts produce the same bytes. A debug build of the renderer was never the artifact the promise is about; it was only cargo's default. The root manifest therefore sets `opt-level = 3` for `exeviz-core`, `exeviz-render` and their dependencies in the `dev` and `test` profiles. `debug-assertions` stay **on** — they are not a speed knob and the tree relies on them (§11.3.1's mirror assertions) — so what changes is arithmetic throughput and nothing else.
+
+The measurement that forced it, one 512² render per plate: tapestry 0.93 s, orrery 1.15 s, girih 1.22 s, **cartography 11.76 s** in a debug build against 2.1 s in a release one, a **5.6× debug factor**. This section's sweep is every fixture × every plate × twice — 2 × 22 × 12 = 528 renders at twelve plates — and with marbling's 7.4 s per 512² release render still to come, the unoptimised form is one to two hours per run. It is the plates whose cost is dominated by a *field* rather than by rasterising (cartography's 768² height field, marbling's advected dye) that make the debug factor bite, and there are more of them coming, so this is not a cartography-specific fix.
+
+Optimisation alone is not enough at twelve plates, so the sweep is split the way §11.3's goldens already are:
+
+- **Fast leg, every PR, every triple.** §11.3's four fast fixtures × every registered plate × two processes. The same material the pixel goldens use, so "did the picture change" and "did the process matter" are asked of the same inputs.
+- **Full leg, nightly, on release tags, and on any PR that touches determinism or bumps `FOUNDATION_VERSION`.** Every fixture × every plate × two processes — the form above, unchanged, and `#[ignore]`d by default rather than deleted.
+
+The ambient matrix (six invocations over four fixtures) is unsplit: it renders the default plate only, so its cost does not grow with the registry.
+
+What this does **not** change: the property, the size, the byte comparison, or which plates are covered. A plate that renders identically in two debug processes but not in two optimised ones is a plate with a real defect (§10 mechanism 8 — the float model is the same at every `opt-level`, so a difference is an ambient read or an uninitialised path), and the optimised build is the one that would catch it.
+
 `tr_TR.UTF-8` is in the list deliberately rather than for completeness: the score plate upper-cases its title, and Turkish is the locale that breaks naïve upper-casing. Rust's `to_uppercase` is Unicode-defined and locale-independent, so it does not break — but that is a thing to *check*, not to assume, and the check costs one row in a matrix. The audio path is covered by the same harness with the same six-way matrix plus `taskset -c 0`, which is how the sampled synthesiser's determinism was established in the first place.
 
 ### 11.5 Sidecar round-trip and B1 proof

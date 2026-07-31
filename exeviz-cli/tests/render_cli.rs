@@ -44,6 +44,18 @@ const SIZE: &str = "512";
 /// four span the shapes that could plausibly pick up ambient state — a
 /// symbol-bearing ELF, a PE with imports and relocations, a stripped binary
 /// whose discovery is thin, and a non-x86 input that degrades to Tier 1 (§9.2).
+/// §11.3's fast set, which is also §11.4's fast leg (review C7).
+///
+/// The same four fixtures the pixel goldens use, so the two halves of "did
+/// this change" — the picture and the process — are asked of the same
+/// material on every PR.
+const FAST_FIXTURES: [&str; 4] = [
+    "elf/elf64-x86_64-dyn.elf",
+    "elf/elf64-x86_64-codegen.elf",
+    "elf/elf64-x86_64-sparse.elf",
+    "pe/pe64-x86_64.exe",
+];
+
 const AMBIENT_MATRIX_FIXTURES: [&str; 4] = [
     "elf/elf64-x86_64-pie-unstripped.elf",
     "pe/pe64-x86_64.exe",
@@ -372,16 +384,68 @@ fn renders_are_byte_identical_across_ambient_conditions() {
     }
 }
 
-/// **§11.4 — the cross-process determinism harness, sweep half.**
+/// **§11.4 — the cross-process determinism harness, sweep half, fast leg.**
+///
+/// §11.3's four fast fixtures × every registered plate × two processes, on
+/// every PR.
+///
+/// # Why this is split (review C7)
+///
+/// The sweep was every fixture × every plate × twice, on every PR. That is
+/// 2 × 22 × 12 = 528 renders at twelve plates, and the cost per render is not
+/// uniform: measured at 512², one render each, tapestry 0.93 s, orrery
+/// 1.15 s, girih 1.22 s and **cartography 11.76 s** in a debug build — 2.1 s
+/// in a release one, a 5.6× factor. With marbling's 7.4 s per 512² release
+/// render still to come, the unoptimised every-fixture matrix is an hour or
+/// two per run.
+///
+/// Two things fix it, and neither weakens the property:
+///
+/// 1. **The code under test is built optimised** (the `profile.dev.package`
+///    stanza in the root manifest). §11.4's property is a property of the
+///    *shipped* binary, so a debug build was never the right artifact to
+///    prove it on; it was only the default.
+/// 2. **The sweep is split the way §11.3's goldens already are**: this fast
+///    leg on every PR, and [`every_fixture_renders_identically_in_two_processes`]
+///    — the whole corpus — ignored by default and run on the nightly leg, on
+///    release tags, and on any PR that touches determinism. The fixtures here
+///    are §11.3's fast set, so a plate that passes the fast golden set and
+///    fails this one has a *process* dependence rather than a pixel
+///    disagreement, which is exactly the split §11.3 makes.
+#[test]
+fn the_fast_fixtures_render_identically_in_two_processes() {
+    let swept = sweep_two_processes(&FAST_FIXTURES.map(str::to_owned));
+    // Four fixtures × the registered plates, all of which render every
+    // fixture in the fast set.
+    assert!(
+        swept >= 4 * registered_plates().len(),
+        "only {swept} renders swept over the fast set"
+    );
+}
+
+/// **§11.4 — the cross-process determinism harness, sweep half, full leg.**
 ///
 /// Every fixture, every registered plate, rendered by two separate processes.
+///
+/// Ignored by default for the reason in
+/// [`the_fast_fixtures_render_identically_in_two_processes`]: this is the leg
+/// whose cost grows as fixtures × plates, and the fast leg above is the one
+/// that runs on every PR.
 #[test]
+#[ignore = "§11.4's full sweep: nightly, on release tags, and on any determinism change"]
 fn every_fixture_renders_identically_in_two_processes() {
+    let swept = sweep_two_processes(&all_fixtures());
+    assert!(swept >= 15, "only {swept} renders swept");
+}
+
+/// Render every plate of every named fixture in two separate processes and
+/// byte-compare; returns how many renders were compared.
+fn sweep_two_processes(fixtures: &[String]) -> usize {
     let directory = scratch("render-twice");
     let plates = registered_plates();
     let mut swept = 0;
-    for relative in all_fixtures() {
-        let input = fixtures_dir().join(&relative);
+    for relative in fixtures {
+        let input = fixtures_dir().join(relative);
         let input = input.to_str().expect("utf-8").to_owned();
         let stem = relative.replace('/', "_");
         for plate in &plates {
@@ -413,7 +477,7 @@ fn every_fixture_renders_identically_in_two_processes() {
             swept += 1;
         }
     }
-    assert!(swept >= 15, "only {swept} renders swept");
+    swept
 }
 
 /// Two different binaries must not look the same, and the same binary always

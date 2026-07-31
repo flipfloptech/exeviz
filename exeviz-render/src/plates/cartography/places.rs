@@ -320,6 +320,26 @@ pub(super) const MAX_SETTLEMENTS: usize = 4_096;
 /// The cap's name in `exeviz:caps` (§7.4.4, §7.10's Caps line).
 pub(super) const CAP_TOWNS: &str = "carto_towns";
 
+/// §7.10's settlement rank: `log2(1+instr_count) + 0.75·log2(1+cyclomatic) +
+/// 0.55·log2(1+callers_in)`.
+///
+/// The two weights are constants rather than literals inside the expression
+/// because they are §7.10's and nothing else in the tree would notice one
+/// moving:
+/// `the_settlement_rank_weighs_complexity_and_callers_as_the_design_says`
+/// drives a pair of functions whose order flips when they do.
+pub(super) const RANK_CYCLOMATIC: f64 = 0.75;
+
+/// …and the weight on `callers_in`.
+pub(super) const RANK_CALLERS: f64 = 0.55;
+
+/// One function's rank under §7.10's formula.
+pub(super) fn rank_of(instr_count: u32, cyclomatic: u32, callers_in: u32) -> f64 {
+    libm::log2(1.0 + f64::from(instr_count))
+        + RANK_CYCLOMATIC * libm::log2(1.0 + f64::from(cyclomatic))
+        + RANK_CALLERS * libm::log2(1.0 + f64::from(callers_in))
+}
+
 /// Rank fractions the four settlement tiers change at: city, town, village.
 ///
 /// A **rank** ladder rather than a threshold on the score, for §7.2.3's
@@ -361,11 +381,12 @@ pub(super) fn settlements(
         .iter()
         .enumerate()
         .map(|(position, function)| {
-            let instructions = libm::log2(1.0 + f64::from(function.instr_count));
-            let complexity = libm::log2(1.0 + f64::from(function.cyclomatic));
-            let importance = libm::log2(1.0 + f64::from(function.callers_in));
             (
-                instructions + 0.75 * complexity + 0.55 * importance,
+                rank_of(
+                    function.instr_count,
+                    function.cyclomatic,
+                    function.callers_in,
+                ),
                 position,
             )
         })
@@ -420,6 +441,10 @@ pub(super) const CAP_ROADS: &str = "carto_roads";
 /// §12.3: **trade routes 12** — "the 12 heaviest long hauls, pecked, bowed,
 /// ashore only".
 pub(super) const MAX_TRADE_ROUTES: usize = 12;
+
+/// The cap's name in `exeviz:caps` (§7.4.4; §12.3's row order puts the trade
+/// routes third).
+pub(super) const CAP_ROUTES: &str = "carto_routes";
 
 /// Largest number of sea lanes drawn.
 ///
@@ -481,14 +506,26 @@ pub(super) fn reach_for(settlements: usize) -> f64 {
     (REACH_GAUGE / n.sqrt()).clamp(REACH_BOUNDS.0, REACH_BOUNDS.1)
 }
 
-/// Roads between drawn settlements, heaviest first.
+/// What one call to [`roads`] produced: the courses, and which of §12.3's two
+/// road-shaped caps bound.
 ///
-/// Returns the roads and whether §12.3's road cap bound.
-pub(super) fn roads(
-    features: &Features,
-    settlements: &[Settlement],
-    noise: Noise,
-) -> (Vec<Road>, bool) {
+/// A struct rather than a tuple because the two caps are reported separately
+/// (§7.4.4) and a `(Vec, bool, bool, usize)` at the call site is a place to
+/// swap two booleans.
+#[derive(Debug)]
+pub(super) struct Roads {
+    /// Every course, local roads first and then the long hauls.
+    pub(super) courses: Vec<Road>,
+    /// Did the 8,192-road cap bind?
+    pub(super) roads_capped: bool,
+    /// Did the 12-trade-route cap bind?
+    pub(super) routes_capped: bool,
+    /// How many long hauls the data offered before that cap.
+    pub(super) route_candidates: usize,
+}
+
+/// Roads between drawn settlements, heaviest first.
+pub(super) fn roads(features: &Features, settlements: &[Settlement], noise: Noise) -> Roads {
     // function index → settlement
     let mut lookup: Vec<(u32, usize)> = settlements
         .iter()
@@ -563,9 +600,11 @@ pub(super) fn roads(
             .then_with(|| a.2.cmp(&b.2))
     };
     local.sort_unstable_by(by_traffic);
-    let capped = local.len() > MAX_ROADS;
+    let roads_capped = local.len() > MAX_ROADS;
     local.truncate(MAX_ROADS);
     haul.sort_unstable_by(by_traffic);
+    let route_candidates = haul.len();
+    let routes_capped = haul.len() > MAX_TRADE_ROUTES;
     haul.truncate(MAX_TRADE_ROUTES);
 
     #[allow(
@@ -606,54 +645,12 @@ pub(super) fn roads(
             lane: false,
         });
     }
-    (out, capped)
-}
-
-/// How many long hauls the sheet's own data offered, before the 12-route cap.
-pub(super) fn trade_route_candidates(features: &Features, settlements: &[Settlement]) -> usize {
-    let reach = reach_for(settlements.len());
-    let mut positions: Vec<(u32, (f64, f64), u8)> = settlements
-        .iter()
-        .map(|settlement| {
-            #[allow(clippy::cast_possible_truncation)]
-            (settlement.function as u32, settlement.at, settlement.tier)
-        })
-        .collect();
-    positions.sort_unstable_by_key(|entry| entry.0);
-    let find = |function: u32| -> Option<((f64, f64), u8)> {
-        let index = positions.partition_point(|(key, _, _)| *key < function);
-        positions
-            .get(index)
-            .filter(|(key, _, _)| *key == function)
-            .map(|(_, at, tier)| (*at, *tier))
-    };
-    features
-        .code
-        .call_edges
-        .iter()
-        .filter(|edge| {
-            let CallTarget::Function(to) = edge.to else {
-                return false;
-            };
-            let (Some((a, ta)), Some((b, tb))) = (
-                find_position(features, edge.from).and_then(|position| {
-                    #[allow(clippy::cast_possible_truncation)]
-                    find(position as u32)
-                }),
-                find_position(features, to).and_then(|position| {
-                    #[allow(clippy::cast_possible_truncation)]
-                    find(position as u32)
-                }),
-            ) else {
-                return false;
-            };
-            if ta == 0 && tb == 0 {
-                return false;
-            }
-            let span = ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)).sqrt();
-            span > reach
-        })
-        .count()
+    Roads {
+        courses: out,
+        roads_capped,
+        routes_capped,
+        route_candidates,
+    }
 }
 
 /// The sort key half of a call target: only `Function` edges become roads, so
@@ -713,6 +710,9 @@ fn bowed(a: (f64, f64), b: (f64, f64), bow: f64) -> Vec<(f64, f64)> {
 
 /// §12.3: **ports ≤ 64**, one per imported library.
 pub(super) const MAX_PORTS: usize = 64;
+
+/// The cap's name in `exeviz:caps` (§12.3's row order puts the ports fourth).
+pub(super) const CAP_PORTS: &str = "carto_ports";
 
 /// One imported library, as a harbour on the coast.
 #[derive(Debug, Clone)]

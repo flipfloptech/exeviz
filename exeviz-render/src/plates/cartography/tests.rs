@@ -35,6 +35,23 @@
 //! `the_warp_bends_the_folds_seams_rather_than_covering_them` therefore
 //! measures every candidate map twice — with the crinkle and with it removed —
 //! and the number it reports is the *pair*.
+//!
+//! # The lesson review C3 left, which is a rule for the next plate
+//!
+//! Three tables in this plate — the warp's `det J` rows, its seam rows and
+//! `Curl::reversed`'s foundation doc — were quoted from runs taken *before*
+//! `47b7cd9`, the last commit that moved the height field. Every figure in
+//! them was wrong by the time it was read, and one of them (the rule-6 gap)
+//! was wrong by a factor of seven, in the direction that flattered the
+//! choice the plate had made.
+//!
+//! **A commit that moves the field invalidates every number measured before
+//! it**, including the numbers in doc comments, which are measurements that
+//! no test re-runs. The defence used here is to make the quoted figure the
+//! test's own printed output and to re-read it at the moment of writing; the
+//! figures that cannot be printed by a test — the corpus rows in
+//! `field::OCEAN_FLOOR`, the flatness attribution in the plate's module doc —
+//! name the commit they were taken at.
 
 use exeviz_core::features::{
     Arch, BinaryFormat, ByteClass, ByteFeatures, CallEdge, CallTarget, ClassMapBuilder,
@@ -615,6 +632,8 @@ fn every_number_the_design_states_is_the_number_the_code_uses() {
     assert_eq!(MAX_PORTS, 64);
     assert_eq!(places::CAP_TOWNS, "carto_towns");
     assert_eq!(places::CAP_ROADS, "carto_roads");
+    assert_eq!(places::CAP_ROUTES, "carto_routes");
+    assert_eq!(places::CAP_PORTS, "carto_ports");
 
     // §7.10's mark table and §7.2.3's gauge.
     assert!((REACH_GAUGE - 3.2).abs() < 1e-12, "road reach is 3.2/√n");
@@ -623,9 +642,11 @@ fn every_number_the_design_states_is_the_number_the_code_uses() {
         (PHASE_TWO_INK - 0.45).abs() < 1e-12,
         "§4.4.3: phase-2 functions are drawn at 45% ink"
     );
-    // §7.10's settlement rank, spelled out where a reader can check it against
-    // the design's sentence.
-    assert!((0.75_f64 - 0.75).abs() < 1e-12);
+    // §7.10's settlement rank. The weights are checked *as weights* by
+    // `the_settlement_rank_weighs_complexity_and_callers_as_the_design_says`;
+    // what is pinned here is their value.
+    assert!((places::RANK_CYCLOMATIC - 0.75).abs() < 1e-12);
+    assert!((places::RANK_CALLERS - 0.55).abs() < 1e-12);
 }
 
 /// The ladder is thirteen levels above sea level with an index line every
@@ -657,6 +678,95 @@ fn the_contour_ladder_is_thirteen_levels_with_an_index_line_every_fifth() {
     );
     // …and the levels really are above sea level and inside the range.
     assert!(stats.sea_level > 0.0 && stats.sea_level < 1.0);
+}
+
+/// §7.10's rank — `log2(1+instr_count) + 0.75·log2(1+cyclomatic) +
+/// 0.55·log2(1+callers_in)` — weighing what the design says it weighs, to
+/// within ±0.05 on each weight.
+///
+/// The previous version of this claim was a **tautology**:
+/// `assert!((0.75_f64 - 0.75).abs() < 1e-12)`, which is true of the literal
+/// and says nothing about the plate (review C6). What replaces it is four
+/// hand-solved pairs that **bracket** each weight from both sides, so a weight
+/// that moves in either direction is caught rather than only one that falls:
+///
+/// | pair | flips at | so it asserts |
+/// |---|---|---|
+/// | `(444, 1, 0)` vs `(63, 31, 0)` | 0.699 | the cyclomatic weight is **above** 0.699 |
+/// | `(587, 1, 0)` vs `(63, 31, 0)` | 0.800 | …and **below** 0.800 |
+/// | `(255, 1, 0)` vs `(63, 1, 15)` | 0.500 | the callers weight is **above** 0.500 |
+/// | `(337, 1, 0)` vs `(63, 1, 15)` | 0.600 | …and **below** 0.600 |
+///
+/// Mutations, all four verified: `RANK_CYCLOMATIC` → 0.65 fails the first row,
+/// → 0.85 fails the second, `RANK_CALLERS` → 0.45 fails the third, → 0.65
+/// fails the fourth. (An earlier version of this test used slacker pairs and
+/// stayed green at 0.85 and at 0.05 — which is why the brackets are solved
+/// rather than picked.) The *values* are pinned separately by
+/// `every_number_the_design_states_is_the_number_the_code_uses`: two claims,
+/// two tests.
+#[test]
+fn the_settlement_rank_weighs_complexity_and_callers_as_the_design_says() {
+    let rank = places::rank_of;
+    // Complexity, bracketed.
+    assert!(
+        rank(63, 31, 0) > rank(444, 1, 0),
+        "the cyclomatic weight is at or below 0.699: {:.4} vs {:.4}",
+        rank(63, 31, 0),
+        rank(444, 1, 0)
+    );
+    assert!(
+        rank(63, 31, 0) < rank(587, 1, 0),
+        "the cyclomatic weight is at or above 0.800: {:.4} vs {:.4}",
+        rank(63, 31, 0),
+        rank(587, 1, 0)
+    );
+    // Callers, bracketed.
+    assert!(
+        rank(63, 1, 15) > rank(255, 1, 0),
+        "the callers weight is at or below 0.500: {:.4} vs {:.4}",
+        rank(63, 1, 15),
+        rank(255, 1, 0)
+    );
+    assert!(
+        rank(63, 1, 15) < rank(337, 1, 0),
+        "the callers weight is at or above 0.600: {:.4} vs {:.4}",
+        rank(63, 1, 15),
+        rank(337, 1, 0)
+    );
+    eprintln!(
+        "rank brackets: cyclomatic in (0.699, 0.800), callers in (0.500, 0.600); the design \
+         says 0.75 and 0.55"
+    );
+
+    // …and the rank the plate actually sorts on is this function: two
+    // functions differing only in `cyclomatic`, ordered by the settlement
+    // list rather than by the formula.
+    let mut features = raw_features(Subject {
+        functions: 4,
+        edges_per_function: 0,
+        ..Subject::default()
+    });
+    features.code.functions[0].instr_count = 444;
+    features.code.functions[0].cyclomatic = 1;
+    features.code.functions[0].callers_in = 0;
+    features.code.functions[1].instr_count = 63;
+    features.code.functions[1].cyclomatic = 31;
+    features.code.functions[1].callers_in = 0;
+    let address = crate::address::AddressMap::from_sections(&features.container.sections);
+    let (drawn, _) = places::settlements(&features, shipped_terrain(), &address);
+    let order: Vec<usize> = drawn.iter().map(|settlement| settlement.function).collect();
+    let plain = order
+        .iter()
+        .position(|index| *index == 0)
+        .expect("the plain function is drawn");
+    let tangled = order
+        .iter()
+        .position(|index| *index == 1)
+        .expect("the tangled function is drawn");
+    assert!(
+        tangled < plain,
+        "the settlement list does not sort on `rank_of`: order {order:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -968,114 +1078,323 @@ const FOUR_OCTAVE_FLOW: Curl = Curl {
     ..field::WARP
 };
 
-/// **The fold guarantee**: the shipped map never turns the sheet over on
-/// itself, so two file offsets never land on one point.
+/// **The fold margin** — the property the choice of stage 3 actually rests
+/// on, measured over eight fields against the prototype's displacement.
 ///
 /// This is a premise of §7.10's sheet — "the address ↔ sheet correspondence…
-/// local **both ways**" — and not a quality bar: `place` is the inverse of the
-/// map the field was sampled through, and an inverse of a folded map is not a
-/// function.
+/// local **both ways**" — and not a quality bar: `place` is the inverse of
+/// the map the field was sampled through, and an inverse of a folded map is
+/// not a function.
 ///
-/// The prototype's displacement warp stays in as a live control, and the
-/// measurement it produces is the reason this plate does not use it.
+/// # What review C4 changed here
 ///
-/// Mutation: `WARP_STEPS` 8 → 1 — the one-shot curl, which is
-/// area-preserving only to first order — fails with the printed fold area.
+/// The first version of this test measured one field and reported the flow's
+/// margin as an ornament to an inverse-accuracy argument that turned out to
+/// be wrong (see [`field::WARP`]). The argument that survives is this one, so
+/// it is now the sweep: **eight fields, both maps, the displacement's margin
+/// asserted against the flow's** rather than merely printed.
+///
+/// Two measurement corrections came out of re-taking it, both of which change
+/// numbers this plate had published:
+///
+/// * `det J` by central differences at `h` = 1/4096 — the width the first
+///   version used — **is not resolved for a four-octave ladder**. That ladder
+///   filaments, its third derivative is enormous, and the estimate reads
+///   −5.99 at 1/4096 and +0.71 at 1e-5 on the same eight fields. The shipped
+///   three-octave map reads 0.9687 and 0.9689 at those two widths, so it is
+///   resolved at both; the sweep is taken at 1e-5 regardless, because a
+///   measurement that moves by a factor of eight with its own step size is
+///   not a measurement.
+/// * The fourth octave therefore does **not** fold the flow, pointwise, and
+///   the claim that it did is withdrawn. What it does do is turn the sheet
+///   over at the resolution the plate samples it: the cell-quad rows below
+///   use no finite differences at all — they advect a grid and take the
+///   signed area of each cell's image — and at 1/384 the four-octave ladder
+///   inverts 546 cells while the shipped one inverts none, with its smallest
+///   cell still 0.82 of its own area.
+///
+/// Mutations, all four run and quoted: `WARP_STEPS` 8 → 1 fails with "the
+/// flow folded on 2.9080% of a field, lowest det J -5.4753"; `WARP_STEPS`
+/// 8 → 4 with "det J comes within 0.8275 of folding on one of the eight
+/// fields"; `WARP_OCTAVES` 3 → 4 with the same assertion at 0.6653 (the
+/// cell-quad row would have caught it too, but the margin row gets there
+/// first); `WARP_AMP` 0.075 → 0.05 with "the flow's worst margin over eight
+/// fields is 0.9895 against the displacement's best 0.5442", which is the
+/// comparison this test exists to keep honest.
 #[test]
 fn the_warp_never_folds_the_sheet_over_itself() {
-    let noise = crate::field::noise::Noise::from_u64(0x5EED_CA27_0000_0001);
-    let survey = |curl: Curl| -> (f64, f64, f64) {
-        let (mut lowest, mut folded, mut peak) = (f64::MAX, 0.0_f64, 0.0_f64);
-        let steps = 160;
-        for row in 0..steps {
-            for column in 0..steps {
-                let x = (f64::from(column) + 0.5) / f64::from(steps);
-                let y = (f64::from(row) + 0.5) / f64::from(steps);
-                let det = curl.jacobian_determinant(noise, x, y, 1.0 / 4_096.0);
-                lowest = lowest.min(det);
-                folded += f64::from(u8::from(det < 0.0));
-                let (fx, fy) = curl.advect(noise, x, y);
-                peak = peak.max((fx - x).abs().max((fy - y).abs()));
-            }
-        }
-        (lowest, 100.0 * folded / f64::from(steps * steps), peak)
+    use crate::field::noise::Noise;
+    // The finite-difference width, chosen by the refinement above rather than
+    // inherited: 1e-5 resolves every ladder in the table.
+    const H: f64 = 1e-5;
+    // Read out of the plate's own tuning, so that changing the plate's stage
+    // 3 changes what is measured — and so that a plate that stopped warping
+    // with a flow could not pass this test at all.
+    let Warping::Flow(shipped) = Tuning::SHIPPED.warp else {
+        panic!("this test measures the plate's stage 3, which is no longer a flow")
     };
 
-    // §11.8.1 rule 5: sweep the parameter rather than checking the point the
-    // plate lands on. The step count is the one term that decides whether an
-    // area-preserving *field* becomes an area-preserving *map*.
-    for steps in [1_u32, 2, 4, 8, 16] {
-        let (lowest, folded, peak) = survey(Curl {
-            steps,
-            ..field::WARP
-        });
+    // `det J`, the peak displacement, and the peak `|∇d|` of one map over one
+    // field. `|∇d|` is the spectral norm of the Jacobian of `d = f − I`, and
+    // it is here because it is the contraction threshold: a one-shot map with
+    // `|∇d| < 1` can be inverted by fixed-point iteration and one with
+    // `|∇d| > 1` cannot, which is the other half of the margin story.
+    let survey = |map: &dyn Fn(f64, f64) -> (f64, f64), cells: u32| -> FoldSurvey {
+        let (mut lowest, mut folded, mut peak, mut gradient) =
+            (f64::MAX, 0.0_f64, 0.0_f64, 0.0_f64);
+        for row in 0..cells {
+            for column in 0..cells {
+                let x = (f64::from(column) + 0.5) / f64::from(cells);
+                let y = (f64::from(row) + 0.5) / f64::from(cells);
+                let (xr, yr) = map(x + H, y);
+                let (xl, yl) = map(x - H, y);
+                let (xu, yu) = map(x, y + H);
+                let (xd, yd) = map(x, y - H);
+                let (a, b) = ((xr - xl) / (2.0 * H), (xu - xd) / (2.0 * H));
+                let (c, d) = ((yr - yl) / (2.0 * H), (yu - yd) / (2.0 * H));
+                lowest = lowest.min(a * d - b * c);
+                folded += f64::from(u8::from(a * d - b * c < 0.0));
+                let (fx, fy) = map(x, y);
+                peak = peak.max((fx - x).abs().max((fy - y).abs()));
+                // Spectral norm of `[[a − 1, b], [c, d − 1]]`.
+                let (a, d) = (a - 1.0, d - 1.0);
+                let trace = a * a + b * b + c * c + d * d;
+                let determinant = a * d - b * c;
+                gradient = gradient.max(libm::sqrt(
+                    0.5 * (trace
+                        + libm::sqrt((trace * trace - 4.0 * determinant * determinant).max(0.0))),
+                ));
+            }
+        }
+        FoldSurvey {
+            lowest,
+            folded: 100.0 * folded / f64::from(cells * cells),
+            peak,
+            gradient,
+        }
+    };
+
+    // ---- eight fields, the two constructions -----------------------------
+    let (mut flow_worst, mut flow_folded, mut flow_peak) = (f64::MAX, 0.0_f64, 0.0_f64);
+    let (mut disp_worst, mut disp_folded) = (f64::MIN, 0.0_f64);
+    let (mut disp_best, mut disp_gradient) = (f64::MAX, 0.0_f64);
+    for field_index in 1..=8_u64 {
+        let noise = Noise::from_u64(0x5EED_CA27_0000_0000 + field_index);
+        let flow = survey(&|x, y| shipped.advect(noise, x, y), 48);
+        let displacement = survey(&|x, y| noise.warp(x, y, field::WARP_AMP), 48);
         eprintln!(
-            "  steps {steps:>2}: det J >= {lowest:7.4}, folded {folded:6.3}%, peak \
-             displacement {peak:.4}"
+            "field {field_index}: the flow's det J >= {:7.4} (folded {:.3}%), the displacement's \
+             >= {:7.4} (folded {:.3}%, |grad d| {:.4})",
+            flow.lowest,
+            flow.folded,
+            displacement.lowest,
+            displacement.folded,
+            displacement.gradient
+        );
+        flow_worst = flow_worst.min(flow.lowest);
+        flow_folded = flow_folded.max(flow.folded);
+        flow_peak = flow_peak.max(flow.peak);
+        disp_worst = disp_worst.max(displacement.lowest);
+        disp_best = disp_best.min(displacement.lowest);
+        disp_folded = disp_folded.max(displacement.folded);
+        disp_gradient = disp_gradient.max(displacement.gradient);
+    }
+    eprintln!(
+        "over eight fields: the flow's margin is {flow_worst:.4} at worst (realised displacement \
+         {flow_peak:.4}), the displacement's {disp_best:.4}-{disp_worst:.4} with |grad d| peaking \
+         at {disp_gradient:.4}"
+    );
+
+    // ---- and against the ladder this construction came from --------------
+    // Review C4 asks whether this plate's step count is as safe as the
+    // orrery's. Same eight fields, same statistic, both at eight steps.
+    let mut published_worst = f64::MAX;
+    for field_index in 1..=8_u64 {
+        let noise = Noise::from_u64(0x5EED_CA27_0000_0000 + field_index);
+        let published = survey(&|x, y| SECTION_7_8_LADDER.advect(noise, x, y), 32);
+        published_worst = published_worst.min(published.lowest);
+    }
+    eprintln!(
+        "§7.8's published ladder on the same eight fields: det J >= {published_worst:.4} against \
+         this plate's {flow_worst:.4}"
+    );
+
+    // ---- the step count is what buys the margin --------------------------
+    let noise = Noise::from_u64(0x5EED_CA27_0000_0001);
+    for steps in [1_u32, 2, 4, 8, 16] {
+        let step = survey(&|x, y| Curl { steps, ..shipped }.advect(noise, x, y), 48);
+        eprintln!(
+            "  steps {steps:>2}: det J >= {:7.4}, folded {:6.3}%, peak displacement {:.4}",
+            step.lowest, step.folded, step.peak
         );
     }
 
-    let (lowest, folded, peak) = survey(field::WARP);
-    // The displacement candidate, measured the same way: its Jacobian is the
-    // finite difference of `noise.warp` rather than of a flow.
-    let displaced = {
-        let steps = 160;
-        let (mut lowest, mut folded, mut peak) = (f64::MAX, 0.0_f64, 0.0_f64);
-        let h = 1.0 / 4_096.0;
-        for row in 0..steps {
-            for column in 0..steps {
-                let x = (f64::from(column) + 0.5) / f64::from(steps);
-                let y = (f64::from(row) + 0.5) / f64::from(steps);
-                let (xr, yr) = noise.warp(x + h, y, field::WARP_AMP);
-                let (xl, yl) = noise.warp(x - h, y, field::WARP_AMP);
-                let (xu, yu) = noise.warp(x, y + h, field::WARP_AMP);
-                let (xd, yd) = noise.warp(x, y - h, field::WARP_AMP);
-                let det = ((xr - xl) / (2.0 * h)) * ((yu - yd) / (2.0 * h))
-                    - ((xu - xd) / (2.0 * h)) * ((yr - yl) / (2.0 * h));
-                lowest = lowest.min(det);
-                folded += f64::from(u8::from(det < 0.0));
-                let (fx, fy) = noise.warp(x, y, field::WARP_AMP);
-                peak = peak.max((fx - x).abs().max((fy - y).abs()));
+    // ---- the artefact-free test: signed areas of advected cells ----------
+    let turned_over = |curl: Curl, cells: usize| -> (usize, f64) {
+        let mut grid = vec![(0.0_f64, 0.0_f64); (cells + 1) * (cells + 1)];
+        for row in 0..=cells {
+            for column in 0..=cells {
+                #[allow(clippy::cast_precision_loss)]
+                let (x, y) = (column as f64 / cells as f64, row as f64 / cells as f64);
+                grid[row * (cells + 1) + column] = curl.advect(noise, x, y);
             }
         }
-        (lowest, 100.0 * folded / f64::from(steps * steps), peak)
+        let (mut inverted, mut smallest) = (0_usize, f64::MAX);
+        for row in 0..cells {
+            for column in 0..cells {
+                let p00 = grid[row * (cells + 1) + column];
+                let p10 = grid[row * (cells + 1) + column + 1];
+                let p11 = grid[(row + 1) * (cells + 1) + column + 1];
+                let p01 = grid[(row + 1) * (cells + 1) + column];
+                let area = 0.5
+                    * ((p00.0 * p10.1 - p10.0 * p00.1)
+                        + (p10.0 * p11.1 - p11.0 * p10.1)
+                        + (p11.0 * p01.1 - p01.0 * p11.1)
+                        + (p01.0 * p00.1 - p00.0 * p01.1));
+                #[allow(clippy::cast_precision_loss)]
+                let unit = 1.0 / (cells as f64 * cells as f64);
+                inverted += usize::from(area <= 0.0);
+                smallest = smallest.min(area / unit);
+            }
+        }
+        (inverted, smallest)
     };
-
+    let cells = 384;
+    let (shipped_inverted, shipped_smallest) = turned_over(shipped, cells);
+    let (four_inverted, four_smallest) = turned_over(FOUR_OCTAVE_FLOW, cells);
     eprintln!(
-        "stage 3 on one fixed field: flow det J >= {lowest:.4}, folded {folded:.4}%, peak \
-         displacement {peak:.4}; displacement det J >= {:.4}, folded {:.4}%, peak {:.4}",
-        displaced.0, displaced.1, displaced.2
+        "advected cells at 1/{cells}: the shipped ladder turns over {shipped_inverted} \
+         (smallest {shipped_smallest:.4} of its own area), four octaves turns over \
+         {four_inverted} (smallest {four_smallest:.4})"
     );
 
+    // ---- what all of that is asserting -----------------------------------
     assert!(
-        folded <= 0.0,
-        "the flow folded on {folded:.4}% of the sheet, lowest det J {lowest:.4}"
+        flow_folded <= 0.0,
+        "the flow folded on {flow_folded:.4}% of a field, lowest det J {flow_worst:.4}"
     );
     assert!(
-        lowest > 0.5,
-        "det J comes within {lowest:.4} of folding, which is not a margin"
+        flow_worst > 0.9,
+        "det J comes within {flow_worst:.4} of folding on one of the eight fields, which is not \
+         the margin the plate's premise is made of"
+    );
+    // The comparison C4 asks for: the flow is invertible by construction, the
+    // displacement is invertible on the fields we happened to look at. Three
+    // times the margin is the measurable form of that difference.
+    assert!(
+        flow_worst > disp_worst * 3.0,
+        "the flow's worst margin over eight fields is {flow_worst:.4} against the \
+         displacement's best {disp_worst:.4}, so the two constructions are no longer \
+         distinguishable by the property the choice rests on"
+    );
+    assert!(
+        disp_worst < 0.35,
+        "the displacement's margin is now {disp_worst:.4} at its best over eight fields; if the \
+         ladder has changed, `field::WARP`'s table needs re-reading"
     );
     // §7.10 asks for ±7.5%; a flow map is a composition rather than a sum, so
     // the realised displacement is measured and is below the nominal.
     assert!(
-        peak < field::WARP_AMP * 2.0,
-        "peak displacement {peak:.4} against a nominal {:.4}",
+        flow_peak < field::WARP_AMP * 2.0,
+        "peak displacement {flow_peak:.4} against a nominal {:.4}",
         field::WARP_AMP
+    );
+    // The octave count is chosen against the resolution of the sheet, not
+    // against a fold in the continuum: see this test's doc comment.
+    assert_eq!(
+        shipped_inverted, 0,
+        "the shipped ladder turns over {shipped_inverted} of the sheet's own cells, smallest \
+         area {shipped_smallest:.4}"
+    );
+    assert!(
+        four_inverted > 100,
+        "the four-octave ladder now turns over only {four_inverted} cells, so the octave count \
+         is no longer decided by the sheet's resolution and `field::WARP` needs re-reading"
+    );
+    // The contraction threshold, which is why the displacement's inverse has
+    // to be Newton's rather than the obvious iteration
+    // (`the_warp_inverse_round_trips_to_a_fraction_of_a_pixel` measures the
+    // consequence).
+    assert!(
+        disp_gradient > 1.0,
+        "the displacement's |grad d| now peaks at {disp_gradient:.4}, below the contraction \
+         threshold, so fixed-point iteration would invert it and both warp doc comments need \
+         re-reading"
+    );
+    // C4's last question: this plate's steps against the ladder the flow came
+    // from.
+    assert!(
+        flow_worst > published_worst,
+        "this plate's margin {flow_worst:.4} is no longer at least §7.8's published ladder's \
+         {published_worst:.4} at the same step count"
     );
 }
 
-/// The inverse round-trips: a settlement is placed through the reverse of the
-/// map its own ground was sampled through, so the two agree to a fraction of a
-/// pixel.
+/// §7.8's warp ladder as that section publishes it — velocity 0.06, four
+/// octaves at lacunarity 3, persistence 0.62, eight midpoint steps.
 ///
-/// The prototype's reflected inverse is the live control, and the gap between
-/// them is the second reason this plate warps with a flow: a town placed
-/// 8.6 px from the terrain that made it is a town on the wrong hill.
+/// **Written out rather than imported.** §7.2.6 forbids a plate reaching into
+/// another plate's module and `scripts/lint-wall.sh` enforces it, which is
+/// right: this is a comparison against a *published ladder*, not a live
+/// dependency on the orrery's constants. If §7.8's ladder changes, this row
+/// keeps measuring the ladder the comparison was made against and the
+/// sentence in `field::WARP` that quotes it says which one that is.
+const SECTION_7_8_LADDER: Curl = Curl {
+    displacement: 0.06,
+    frequency: 2.3,
+    lacunarity: 3.0,
+    persistence: 0.62,
+    octaves: 4,
+    steps: 8,
+};
+
+/// What one field's fold survey reports.
+struct FoldSurvey {
+    /// The smallest `det J` seen.
+    lowest: f64,
+    /// The share of samples where it was negative.
+    folded: f64,
+    /// The largest displacement, in units of the sheet.
+    peak: f64,
+    /// The largest `|∇d|`, the contraction threshold's statistic.
+    gradient: f64,
+}
+
+/// The inverse round-trips: a settlement is placed through the reverse of the
+/// map its own ground was sampled through, so the two agree to a fraction of
+/// a pixel — **and the displacement's inverse is a live row, converged, so
+/// that nobody re-publishes the claim review C4 took out.**
+///
+/// The claim that was here — "a displacement warp has no exact inverse" — is
+/// false, and the 290× that followed from it compared an unconverged inverse
+/// against a converged one. The three constructions are now measured side by
+/// side on the same field and the same 80² grid:
+///
+/// | inverting the displacement | peak error | at 2048² |
+/// |---|---|---|
+/// | the prototype's reflected one-shot, `2p − f(p)` | 4.375e-2 | 89.59 px |
+/// | fixed point, `p ← q − d(p)`, eight iterations | 1.054e-2 | 21.59 px |
+/// | **Newton, six iterations** | **9.825e-14** | **0.0000 px** |
+///
+/// So an accurate inverse of the displacement exists and costs six fixed
+/// iterations. Fixed point does not get there because `|∇d|` peaks at 1.0731
+/// over the eight fields of `the_warp_never_folds_the_sheet_over_itself` —
+/// above the contraction threshold, which is the same margin story from the
+/// other side — and Newton does, because `det J` stays positive **on the
+/// fields we have looked at**.
+///
+/// What the flow's row buys is therefore not accuracy that the displacement
+/// cannot reach. It is that [`Curl::reversed`] is the *same ladder run
+/// backwards*: the same code, the same fixed cost, no Jacobian, no
+/// convergence to check (§10 mechanism 4), and an inverse that exists because
+/// of how the map is built rather than because eight seeds happened to
+/// behave.
 ///
 /// Mutation: using `WARP.advect` instead of `WARP.reversed().advect` in
 /// `Terrain::place` — the sign error a reader of the two calls would make —
-/// takes the flow's row from a hundredth of a pixel to roughly twice the peak
-/// displacement, 200 px at 2048².
+/// is caught by `a_settlement_stands_on_the_ground_its_own_bytes_made`, which
+/// is the test that drives the plate's own placement; this one measures the
+/// map.
 #[test]
 fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
     let noise = crate::field::noise::Noise::from_u64(0x5EED_CA27_0000_0002);
@@ -1092,7 +1411,9 @@ fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
             }
         }
         // A fold survey for the same candidate, so the two properties the
-        // ladder is chosen on are printed side by side.
+        // ladder is chosen on are printed side by side. At the width the
+        // refinement in `the_warp_never_folds_the_sheet_over_itself` settled
+        // on, because 1/4096 does not resolve the four-octave row.
         if let Warping::Flow(curl) = warping {
             let mut lowest = f64::MAX;
             let mut folded = 0.0_f64;
@@ -1100,7 +1421,7 @@ fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
                 for column in 0..96 {
                     let x = (f64::from(column) + 0.5) / 96.0;
                     let y = (f64::from(row) + 0.5) / 96.0;
-                    let det = curl.jacobian_determinant(noise, x, y, 1.0 / 4_096.0);
+                    let det = curl.jacobian_determinant(noise, x, y, 1e-5);
                     lowest = lowest.min(det);
                     folded += f64::from(u8::from(det < 0.0));
                 }
@@ -1118,6 +1439,53 @@ fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
             peak * 2048.0
         );
     }
+
+    // The displacement inverted properly, which is review C4's refutation
+    // kept live: an iteration count fixed at eight (§10 mechanism 4 — a fixed
+    // count, never a convergence test), reported rather than iterated
+    // against.
+    let displacement = |x: f64, y: f64| noise.warp(x, y, field::WARP_AMP);
+    let (mut fixed_point, mut newton) = (0.0_f64, 0.0_f64);
+    for row in 0..80 {
+        for column in 0..80 {
+            let x = (f64::from(column) + 0.5) / 80.0;
+            let y = (f64::from(row) + 0.5) / 80.0;
+            let (qx, qy) = displacement(x, y);
+            let (mut px, mut py) = (qx, qy);
+            for _ in 0..8 {
+                let (fx, fy) = displacement(px, py);
+                px = qx - (fx - px);
+                py = qy - (fy - py);
+            }
+            fixed_point = fixed_point.max((px - x).abs().max((py - y).abs()));
+            let (mut nx, mut ny) = (qx, qy);
+            for _ in 0..6 {
+                let (fx, fy) = displacement(nx, ny);
+                let h = 1e-5;
+                let (xr, yr) = displacement(nx + h, ny);
+                let (xl, yl) = displacement(nx - h, ny);
+                let (xu, yu) = displacement(nx, ny + h);
+                let (xd, yd) = displacement(nx, ny - h);
+                let (a, b) = ((xr - xl) / (2.0 * h), (xu - xd) / (2.0 * h));
+                let (c, d) = ((yr - yl) / (2.0 * h), (yu - yd) / (2.0 * h));
+                let det = a * d - b * c;
+                if det.abs() < 1e-12 {
+                    break;
+                }
+                let (rx, ry) = (fx - qx, fy - qy);
+                nx -= (d * rx - b * ry) / det;
+                ny -= (a * ry - c * rx) / det;
+            }
+            newton = newton.max((nx - x).abs().max((ny - y).abs()));
+        }
+    }
+    eprintln!(
+        "inverting the displacement: fixed point (8 iterations) {fixed_point:.3e} = {:.2} px, \
+         Newton (6 iterations) {newton:.3e} = {:.4} px",
+        fixed_point * 2048.0,
+        newton * 2048.0
+    );
+
     let flow = worst
         .iter()
         .find(|(name, _)| name.contains("shipped"))
@@ -1135,9 +1503,240 @@ fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
     );
     assert!(
         flow * 20.0 < reflected,
-        "the flow's inverse ({flow:.3e}) is not decisively better than the reflected one \
-         ({reflected:.3e})"
+        "the flow's reverse ladder ({flow:.3e}) is no longer decisively better than the \
+         prototype's reflected one-shot ({reflected:.3e}), which is the only inverse comparison \
+         this plate ever claimed"
     );
+    // C4, asserted rather than remembered: the displacement *can* be inverted
+    // accurately, so the choice of stage 3 does not rest on this.
+    assert!(
+        newton * 2048.0 < 0.01,
+        "six Newton steps invert the displacement to {:.4} px, so review C4's refutation no \
+         longer reproduces and `field::WARP`'s argument needs re-reading",
+        newton * 2048.0
+    );
+    assert!(
+        fixed_point * 2048.0 > 10.0,
+        "fixed-point iteration now inverts the displacement to {:.2} px, so |∇d| has dropped \
+         below the contraction threshold and the margin table needs re-reading",
+        fixed_point * 2048.0
+    );
+}
+
+/// **The plate's own placement round-trips**: the sheet position `place` gives
+/// a file offset reads back, through `address_at`, as that offset.
+///
+/// This is the assertion review C2 found missing, and it is the one the whole
+/// warp argument rests on. `the_warp_inverse_round_trips_to_a_fraction_of_a_pixel`
+/// drives `Warping::inverse` directly, so it proves a property of the *map*
+/// and says nothing about whether the plate calls it: mutating
+/// `Terrain::place` from `.inverse` to `.forward` left all 29 tests green.
+/// This test goes through the plate's own two entry points and nothing else,
+/// which is why the round trip is quoted in **fold cells** — the unit a
+/// settlement's position actually resolves, `1/1024` of the address square at
+/// `PLACE_ORDER` 10, or 1.68 px at 2048².
+///
+/// Mutation: `.inverse` → `.forward` in `Terrain::place` fails with
+/// `the median settlement lands 128 fold cells from its own bytes` — two warp
+/// displacements away, the town on somebody else's hill.
+#[test]
+fn a_settlement_stands_on_the_ground_its_own_bytes_made() {
+    let terrain = shipped_terrain();
+    let fold = terrain.fold();
+    let file_size = sample().input.file_size;
+    // The distance is measured on the **address square**, in fold cells, and
+    // not in bytes: at `PLACE_ORDER` 10 a 32 KiB subject has 32 cells to the
+    // byte, so a byte count would read zero however far the mark had moved.
+    let side = f64::from(crate::field::hilbert::side(field::PLACE_ORDER));
+
+    let mut errors: Vec<f64> = Vec::new();
+    for step in 0..512_u64 {
+        let offset = step * file_size / 512;
+        let (u, v) = terrain.place(offset);
+        let back = terrain.address_at(u, v);
+        let (wanted_x, wanted_y) = fold.lattice_point(offset);
+        let (got_x, got_y) = fold.lattice_point(back);
+        let error = ((got_x - wanted_x).abs()).max((got_y - wanted_y).abs()) * side;
+        errors.push(error);
+    }
+    errors.sort_by(f64::total_cmp);
+    let median = errors[errors.len() / 2];
+    let p95 = errors[errors.len() * 95 / 100];
+    let worst = errors[errors.len() - 1];
+    eprintln!(
+        "placement round trip over 512 offsets: median {median:.2} fold cells, p95 {p95:.2}, \
+         worst {worst:.2} (one cell is 1.68 px at 2048²)"
+    );
+    assert!(
+        median < 2.0,
+        "the median settlement lands {median:.2} fold cells from its own bytes"
+    );
+    assert!(
+        p95 < 8.0,
+        "the 95th-percentile settlement lands {p95:.2} fold cells from its own bytes"
+    );
+}
+
+/// §7.10's first recorded failure, guarded: **the coast must not be the
+/// frame** — and each of the two controls moves its own ring, not the
+/// other's.
+///
+/// Review C5: the commit that added [`field::EDGE_SHORE`](super::field) and
+/// `field::OCEAN_FLOOR` shipped with nothing measuring what they do —
+/// `EDGE_SHORE` → 1.0 and `OCEAN_FLOOR` → 0 both left the suite green and no
+/// test mentioned the border band. They are two mechanisms at two radii, and
+/// a single band cannot tell them apart:
+///
+/// * `OCEAN_FLOOR` is a hard fall **outside the address square**, and `DOMAIN`
+///   puts the square's edge 8% of the sheet in (`(1 − DOMAIN)/2` = 0.08). Its
+///   ring is the sheet's outermost 4% — the **frame**, where the border rule
+///   and the marginal index live.
+/// * `EDGE_SHORE` pulls the wobbled superellipse *inside* the square, from
+///   1.00 of its half-width to 0.92, so the warp's realised displacement —
+///   0.0781 on one field and up to 0.1002 over the eight the fold test
+///   sweeps — cannot carry a coastline out through that 0.08 of margin.
+///   Its ring is the **shoulder**, 8–12% of the sheet in: the width of the
+///   displacement, just inside the square's own edge.
+///
+/// So the measurement is two rings × two controls over two subjects — the
+/// ordinary sample, and a uniformly high country (a flat entropy curve),
+/// which is the shape `kernel32`'s north-west plateau has and the one that
+/// pushes land at the boundary. Land is read off the height field, so no ink
+/// is in it, and at [`Tuning::PROBE_GRID`] because this is a comparison
+/// between tunings. The ordering is the same at the shipped
+/// [`GRID`](super::field): the sample's frame ring reads 0.00% shipped
+/// against 0.43% with the floor removed, and its shoulder ring 0.24% against
+/// 4.91% with the shore at the square's edge.
+///
+/// Live at 192², printed on every run:
+///
+/// | subject | ring | shipped | no ocean floor | shore at the square's edge |
+/// |---|---|---|---|---|
+/// | the sample | frame, outer 4% | 0.00% | 5.82% | 0.00% |
+/// | the sample | shoulder, 8–12% in | 1.26% | 1.36% | 9.70% |
+/// | a high country | frame, outer 4% | 4.87% | 13.07% | 4.73% |
+/// | a high country | shoulder, 8–12% in | 14.94% | 14.96% | 23.56% |
+///
+/// Each control moves its own ring by 5.82–8.62 points and the other's by at
+/// most 0.14, which is the attribution as well as the guard.
+///
+/// Mutation: `OCEAN_FLOOR` → 0.0 makes the frame row's difference exactly
+/// 0.00 and fails with "removing the ocean floor moves the frame ring by 0.00
+/// points, so nothing is keeping the coast off the plate's edge";
+/// `EDGE_SHORE` → 1.0 does the same to the shoulder row.
+#[test]
+fn the_country_stays_inside_its_own_sheet() {
+    // The share of one ring of the sheet, in percent, that is above sea
+    // level. Depth is measured from the nearest edge, so a ring is a frame of
+    // constant width rather than a disc.
+    let ring_land = |terrain: &Terrain, inner: f64, outer: f64| -> f64 {
+        let grid = terrain.grid();
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let depth_of = |fraction: f64| ((grid as f64 * fraction) as usize).max(1);
+        let (lo, hi) = (depth_of(inner), depth_of(outer));
+        let (mut land, mut total) = (0_usize, 0_usize);
+        for gy in 0..grid {
+            for gx in 0..grid {
+                let depth = gx.min(gy).min(grid - 1 - gx).min(grid - 1 - gy);
+                if depth < lo || depth >= hi {
+                    continue;
+                }
+                total += 1;
+                if terrain.h[gy * grid + gx] > terrain.sea {
+                    land += 1;
+                }
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        {
+            100.0 * land as f64 / total.max(1) as f64
+        }
+    };
+    // The frame is the outermost 4% of the sheet; the shoulder is the 8–12%
+    // ring, which straddles the address square's own edge at 8%.
+    let frame = |terrain: &Terrain| ring_land(terrain, 0.0, 0.04);
+    let shoulder = |terrain: &Terrain| ring_land(terrain, 0.08, 0.12);
+
+    for (label, features) in [
+        ("the sample", sample().clone()),
+        (
+            "a uniformly high country",
+            features_for(Subject {
+                flat_entropy: true,
+                ..Subject::default()
+            }),
+        ),
+    ] {
+        let seeds = crate::seed::PlateSeeds::from_features(ID, &features).expect("a fingerprint");
+        let build = |tuning: Tuning| {
+            Terrain::build_with(
+                &features,
+                &seeds.layer_seed(LAYER_WARP),
+                &seeds.layer_seed(LAYER_RELIEF),
+                probe(tuning),
+            )
+        };
+        let shipped = build(Tuning::SHIPPED);
+        let no_floor = build(Tuning {
+            ocean_floor: 0.0,
+            ..Tuning::SHIPPED
+        });
+        let wide_shore = build(Tuning {
+            edge_shore: 1.0,
+            ..Tuning::SHIPPED
+        });
+
+        let (frame_shipped, frame_no_floor, frame_wide) =
+            (frame(&shipped), frame(&no_floor), frame(&wide_shore));
+        let (shoulder_shipped, shoulder_no_floor, shoulder_wide) = (
+            shoulder(&shipped),
+            shoulder(&no_floor),
+            shoulder(&wide_shore),
+        );
+        eprintln!(
+            "{label} at 192², land in the frame ring (outer 4%): shipped {frame_shipped:.2}%, \
+             without the ocean floor {frame_no_floor:.2}%, with the shore at the square's edge \
+             {frame_wide:.2}%"
+        );
+        eprintln!(
+            "{label} at 192², land in the shoulder ring (8–12% in): shipped \
+             {shoulder_shipped:.2}%, without the ocean floor {shoulder_no_floor:.2}%, with the \
+             shore at the square's edge {shoulder_wide:.2}%"
+        );
+
+        assert!(
+            frame_no_floor > frame_shipped + 3.0,
+            "{label}: removing the ocean floor moves the frame ring by {:.2} points, so nothing \
+             is keeping the coast off the plate's edge",
+            frame_no_floor - frame_shipped
+        );
+        assert!(
+            shoulder_wide > shoulder_shipped + 3.0,
+            "{label}: moving the shore out to the square's own edge moves the shoulder ring by \
+             {:.2} points, so `EDGE_SHORE`'s 0.92 is not what holds the coastline inside the \
+             square",
+            shoulder_wide - shoulder_shipped
+        );
+        // The other half of the claim: each control acts at its own radius,
+        // so the two rings are measuring two mechanisms rather than one
+        // mechanism twice.
+        assert!(
+            (frame_wide - frame_shipped).abs() < 1.0,
+            "{label}: the shore control moved the *frame* ring by {:.2} points, so the two rings \
+             are not separating the two mechanisms",
+            frame_wide - frame_shipped
+        );
+        assert!(
+            (shoulder_no_floor - shoulder_shipped).abs() < 1.0,
+            "{label}: the ocean floor moved the *shoulder* ring by {:.2} points, so the two \
+             rings are not separating the two mechanisms",
+            shoulder_no_floor - shoulder_shipped
+        );
+    }
 }
 
 /// **§11.8.1 rule 6, this plate's instance — and the control changed the
@@ -1159,24 +1758,33 @@ fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
 ///
 /// # What the control did
 ///
+/// **Every row below was re-measured after `47b7cd9`**, the commit that added
+/// the border band and therefore moved the field. The first cut of this table
+/// was taken before it and every figure in it was wrong by the time it was
+/// read — review C3. A late commit that moves the field invalidates every
+/// number measured before it, including the ones in doc comments that nobody
+/// thought of as measurements.
+///
 /// | candidate | crinkle on | crinkle off |
 /// |---|---|---|
-/// | no warp | 33.68% | 37.03% |
-/// | displacement 0.075 (the prototype) | 14.97% | **14.70%** |
-/// | flow, three octaves — shipped | **14.16%** | 18.16% |
-/// | flow, four octaves | 12.11% | 13.44% |
-/// | flow, persistence 0.5 | 18.81% | 20.84% |
+/// | no warp | 36.92% | 38.82% |
+/// | displacement 0.075 (the prototype) | 16.14% | **16.10%** |
+/// | flow, three octaves — shipped | **14.12%** | 16.62% |
+/// | flow, four octaves | 11.97% | 14.08% |
+/// | flow, persistence 0.5 | 20.05% | 22.19% |
+/// | flow, four steps | 14.61% | 16.23% |
 ///
 /// **The ordering between the two warps flips.** With the crinkle the flow
 /// looks better than the displacement; without it the displacement is better
-/// by 3.5 points. The flow's score moves 4.00 points under the control and the
-/// displacement's moves 0.27, so on *this* statistic the flow is partly being
-/// flattered by cover — which is the finding rule 6 exists to produce, and it
-/// contradicts what this test was written expecting.
+/// by 0.5 points. The flow's score moves 2.50 points under the control and
+/// the displacement's moves 0.04, so on *this* statistic the flow is partly
+/// being flattered by cover — which is the finding rule 6 exists to produce,
+/// and it contradicts what this test was written expecting.
 ///
 /// What survives the control is the claim the warp is *for*: against no warp
-/// at all, the flow halves the axis-aligned share in **both** states (14.16
-/// against 33.68, and 18.16 against 37.03). That is what is asserted here.
+/// at all, the flow more than halves the axis-aligned share in **both**
+/// states (14.12 against 36.92, and 16.62 against 38.82). That is what is
+/// asserted here.
 /// The choice *between* the two warps is not made on this statistic at all —
 /// it is made on `the_warp_inverse_round_trips_to_a_fraction_of_a_pixel` and
 /// `the_warp_never_folds_the_sheet_over_itself`, which measure the **map**
@@ -1886,8 +2494,10 @@ fn the_road_cap_binds_at_one_past_it_and_not_at_it() {
 
     let at = with_edges(places::MAX_ROADS);
     let past = with_edges(places::MAX_ROADS + 1);
-    let (roads_at, capped_at) = places::roads(&at, &settlements, noise);
-    let (roads_past, capped_past) = places::roads(&past, &settlements, noise);
+    let at_report = places::roads(&at, &settlements, noise);
+    let past_report = places::roads(&past, &settlements, noise);
+    let (roads_at, capped_at) = (&at_report.courses, at_report.roads_capped);
+    let (roads_past, capped_past) = (&past_report.courses, past_report.roads_capped);
     eprintln!(
         "road cap: {} edges -> {} roads (capped {capped_at}); {} edges -> {} roads (capped \
          {capped_past})",
@@ -1907,17 +2517,31 @@ fn the_road_cap_binds_at_one_past_it_and_not_at_it() {
     );
 }
 
-/// The caps are reported in §7.10's own row order — towns, then roads — and
-/// never sorted.
+/// The caps are reported in **§12.3's row order** — settlements, roads, trade
+/// routes, ports — and never sorted.
 ///
-/// Mutation: swapping the two `record_if` calls in `Survey::caps` fails with
-/// `["carto_roads", "carto_towns"]`, which is alphabetical and therefore
-/// coincidence rather than compliance (§7.4.4).
+/// All four, not §7.10's two. §12.3's sentence is unconditional and its table
+/// marks a *fixed count* explicitly where it means one (interference's 3,000
+/// emitters, marbling's 2,000 drops); cartography's row marks nothing, and the
+/// paired plate reads it the same way — §7.8's Caps line names only
+/// `orrery_labels` and the orrery reports all three (review C1).
+///
+/// Mutation: swapping any adjacent pair of `record_if` calls in `Survey::caps`
+/// fails here — reversing towns and roads gives `["carto_roads",
+/// "carto_towns", …]`, which is alphabetical and therefore coincidence rather
+/// than compliance (§7.4.4). Dropping the `carto_routes` line gives a
+/// three-element report and fails the same assertion.
 #[test]
 fn the_caps_are_reported_in_the_designs_row_order() {
+    // A subject that binds all four at once: past the town cap, dense enough
+    // to pass the road cap, more than twelve long hauls, more than 64
+    // libraries.
     let features = raw_features(Subject {
         functions: places::MAX_SETTLEMENTS + 1,
         edges_per_function: 24,
+        imports: 96,
+        thunks: 96,
+        libraries: 96,
         ..Subject::default()
     });
     // At the probe grid: the *report* is a property of the selection, and the
@@ -1926,8 +2550,67 @@ fn the_caps_are_reported_in_the_designs_row_order() {
     let survey = Survey::build_with(&features, probe(Tuning::SHIPPED)).expect("a survey");
     assert_eq!(
         survey.caps().names(),
-        [places::CAP_TOWNS, places::CAP_ROADS],
-        "§12.3's row order for this plate is towns, roads"
+        [
+            places::CAP_TOWNS,
+            places::CAP_ROADS,
+            places::CAP_ROUTES,
+            places::CAP_PORTS
+        ],
+        "§12.3's row order for this plate is settlements, roads, trade routes, ports"
+    );
+}
+
+/// **A cap that binds on a fast-set fixture is reported on that fixture.**
+///
+/// Review C1's concrete case, kept as a test rather than as a paragraph:
+/// `elf/elf64-x86_64-sparse.elf` is one of §11.3's four fast-set fixtures, it
+/// offers far more than twelve long hauls, and under the plate's first cut its
+/// golden row carried no `exeviz:caps` key at all. This is the plate-side half
+/// (the CLI half, over the real fixture, is
+/// `cartography_corpus::the_caps_that_bind_on_a_fast_set_fixture_are_reported`):
+/// a subject with more than twelve long hauls reports `carto_routes` and one
+/// with twelve or fewer does not.
+///
+/// Mutation: dropping `caps.record_if(self.routes_capped, CAP_ROUTES)` fails
+/// with `left: [], right: ["carto_routes"]`.
+#[test]
+fn the_trade_route_cap_is_reported_when_it_binds() {
+    let hauls = |edges: usize| {
+        Survey::build_with(
+            &raw_features(Subject {
+                functions: 600,
+                edges_per_function: edges,
+                ..Subject::default()
+            }),
+            probe(Tuning::SHIPPED),
+        )
+        .expect("a survey")
+    };
+    let many = hauls(8);
+    let drawn = many
+        .roads
+        .iter()
+        .filter(|road| road.trade && !road.lane)
+        .count();
+    eprintln!(
+        "trade routes: {} candidates, {drawn} drawn, caps {:?}",
+        many.trade_candidates,
+        many.caps().names()
+    );
+    assert!(many.trade_candidates > places::MAX_TRADE_ROUTES);
+    assert_eq!(drawn, places::MAX_TRADE_ROUTES);
+    assert_eq!(many.caps().names(), [places::CAP_ROUTES]);
+
+    // …and a subject whose long hauls fit says nothing.
+    let few = hauls(1);
+    assert!(
+        few.trade_candidates <= places::MAX_TRADE_ROUTES,
+        "the sparse-edge subject offers {} long hauls, so it is not the other half of the pair",
+        few.trade_candidates
+    );
+    assert!(
+        !few.caps().contains(places::CAP_ROUTES),
+        "the route cap reported without binding"
     );
 }
 
@@ -1977,34 +2660,47 @@ fn the_cap_report_does_not_depend_on_the_canvas_size() {
     assert!(!survey.caps().is_empty());
 }
 
-/// The two §12.3 caps this plate does **not** report: their headroom, measured
-/// rather than asserted (§11.8.1 rule 3's first clause, which is still live
-/// for a cap a plate chooses not to report).
+/// The bounds that are **not** §12.3 caps: their headroom, measured rather
+/// than asserted (§11.8.1 rule 3's first clause, which is still live for a
+/// bound nothing reports).
 ///
-/// * **ports ≤ 64** — a real data cap that no subject measured comes near, so
-///   this drives it past 64 on synthetic input and checks it clamps;
-/// * **trade routes 12** — a fixed count of the sheet, which binds on any
-///   subject with more than twelve long hauls, so what is checked is that it
-///   clamps and that the candidates it selected from are counted.
+/// Every §12.3 cap is reported now (review C1), so what is left are two
+/// legibility bounds on *fixed-population* families (§7.2.3), which §12.3 does
+/// not list and `exeviz:caps` therefore does not carry:
+///
+/// | bound | value | what it clamps | binds on the corpus | reported |
+/// |---|---|---|---|---|
+/// | `MAX_TERRITORIES` | 14 | provinces with an inked border and a name | **13 of 28** | no |
+/// | `MAX_SEA_LANES` | 38 | lines drawn across open water | 1 of 28 | no |
+///
+/// `MAX_TERRITORIES` binding on nearly half the corpus is the reviewer's
+/// minor finding and it is not a defect: the schema allows 4,096 sections,
+/// fourteen names is what the sheet can set without them collapsing into a
+/// hedge, and the sections past the fourteenth are **still washed and still
+/// surveyed** — they lose a border and a name, not their ground. It is
+/// tabled here because nothing else in the pipeline would ever mention it:
+/// §12.3 does not list it, so `exeviz:caps` cannot carry it.
+///
+/// The corpus column is live in
+/// `cartography_corpus::the_legibility_bounds_binding_rate_over_the_corpus`,
+/// which prints the per-fixture rows; the most provinces any fixture draws is
+/// 14 and the sparse fixture is the one that reaches 38 lanes. Both bounds
+/// are also driven past their limits here, on synthetic subjects, and both
+/// clamp.
 #[test]
-fn the_unreported_caps_are_bounded_and_measured() {
+fn the_legibility_bounds_are_bounded_and_measured() {
     let ordinary = stats();
     eprintln!(
-        "unreported caps on the sample: {} ports of a 64 limit ({} libraries offered), {} trade \
-         routes of 12 ({} long hauls offered)",
-        ordinary.ports, ordinary.libraries, ordinary.trade_routes, ordinary.trade_candidates
+        "legibility bounds on the sample: {} provinces of a {} limit, {} sea lanes of {}",
+        ordinary.provinces,
+        places::MAX_TERRITORIES,
+        ordinary.sea_lanes,
+        places::MAX_SEA_LANES
     );
-    assert!(ordinary.ports <= places::MAX_PORTS);
-    assert!(ordinary.trade_routes <= places::MAX_TRADE_ROUTES);
-    assert!(
-        ordinary.ports * 10 < places::MAX_PORTS * 9,
-        "the port cap is at {}% of its limit on an ordinary subject, which is the day CI should \
-         say so",
-        100 * ordinary.ports / places::MAX_PORTS
-    );
+    assert!(ordinary.provinces <= places::MAX_TERRITORIES);
+    assert!(ordinary.sea_lanes <= places::MAX_SEA_LANES);
 
-    // Past the port cap: 96 libraries, one import and one thunk each, on the
-    // probe field.
+    // A subject with more sections than the sheet will name.
     let crowded = Survey::build_with(
         &raw_features(Subject {
             imports: 96,
@@ -2015,41 +2711,19 @@ fn the_unreported_caps_are_bounded_and_measured() {
         probe(Tuning::SHIPPED),
     )
     .expect("a survey");
+    assert!(crowded.territories.len() <= places::MAX_TERRITORIES);
+    assert!(crowded.lanes.len() <= places::MAX_SEA_LANES);
     eprintln!(
-        "port cap driven: {} libraries offered, {} ports drawn, capped {}",
-        crowded.libraries,
-        crowded.ports.len(),
-        crowded.ports_capped
+        "driven: {} provinces, {} sea lanes, {} ports of 96 libraries",
+        crowded.territories.len(),
+        crowded.lanes.len(),
+        crowded.ports.len()
     );
-    assert!(crowded.libraries > places::MAX_PORTS);
-    assert!(crowded.ports.len() <= places::MAX_PORTS);
     assert!(crowded.ports_capped, "the port cap did not report binding");
-
-    // Past the trade-route cap.
-    let hauls = Survey::build_with(
-        &raw_features(Subject {
-            functions: 600,
-            edges_per_function: 8,
-            ..Subject::default()
-        }),
-        probe(Tuning::SHIPPED),
-    )
-    .expect("a survey");
-    let drawn = hauls
-        .roads
-        .iter()
-        .filter(|road| road.trade && !road.lane)
-        .count();
-    eprintln!(
-        "trade routes driven: {} candidates, {drawn} drawn",
-        hauls.trade_candidates
-    );
     assert!(
-        hauls.trade_candidates > places::MAX_TRADE_ROUTES,
-        "the trade-route cap is not exercised: only {} candidates",
-        hauls.trade_candidates
+        crowded.caps().contains(places::CAP_PORTS),
+        "the port cap bound and was not reported"
     );
-    assert_eq!(drawn, places::MAX_TRADE_ROUTES);
 }
 
 // ---------------------------------------------------------------------------

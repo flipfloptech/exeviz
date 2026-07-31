@@ -57,6 +57,70 @@
 //! * the **scale of the survey**, which is the address space one square of
 //!   paper holds at this canvas size.
 //!
+//! # Flatness: what the border band did to `M`, and what it did not
+//!
+//! `flatness.txt`'s header asks a plate that does not sit near its §11.11.2
+//! reference to say why, in its own module documentation, with the
+//! attribution measured constant by constant. This plate's frozen 512² rows
+//! are **1.652 / 60.72, 1.640 / 60.30, 1.405 / 61.40 and 1.343 / 64.52**, and
+//! at 2048² it reads `ls` **1.121 / 60.87** and `bat` **0.886 / 60.46** —
+//! well under the tapestry's published 10.16 / 6.7 on `ls`, and low enough
+//! that review C8 asked whether the border band added in `47b7cd9` had
+//! flattened the plate.
+//!
+//! **It did move `M`, it is one constant, and no detail was lost.** Measured
+//! by moving one constant at a time and re-rendering, §11.11.1's region and
+//! block edge throughout, with the σ list kept so the median can be taken
+//! twice — once over all blocks (that is `M`) and once over the **inked**
+//! ones, the blocks with σ ≥ 4 that `F` counts as *not* flat:
+//!
+//! | subject | shipped `M` / `F` | with `EDGE_SHORE` = 1.0 | with `OCEAN_FLOOR` = 0 |
+//! |---|---|---|---|
+//! | `ls` @2048² | 1.121 / 60.87 | **1.651** / 57.64 | 1.122 / 60.87 |
+//! | `bat` @2048² | 0.886 / 60.46 | **1.480** / 58.27 | 0.912 / 60.48 |
+//! | `dyn` @512² | 1.652 / 60.72 | 2.011 / 57.38 | 1.700 / 59.94 |
+//! | `codegen` @512² | 1.640 / 60.30 | 1.856 / 58.88 | 1.905 / 58.05 |
+//! | `sparse` @512² | 1.405 / 61.40 | 1.574 / 59.03 | 1.430 / 61.32 |
+//! | `pe64` @512² | 1.343 / 64.52 | 1.484 / 62.53 | 1.341 / 64.51 |
+//!
+//! `EDGE_SHORE` is the whole of it on the dogfooding subjects: 0.92 → 1.0
+//! takes `ls` from 1.121 to 1.651 and `bat` from 0.886 to 1.480, while
+//! removing the ocean floor moves `ls` by **0.001**.
+//!
+//! And now the half that matters, because a drop in `M` normally means lost
+//! detail. **The median σ of the inked blocks does not move:**
+//!
+//! | subject | inked `M`, shipped → `EDGE_SHORE` 1.0 | inked share of blocks |
+//! |---|---|---|
+//! | `ls` @2048² | 30.20 → 29.10 | 39.1% → 42.4% |
+//! | `bat` @2048² | 31.82 → 31.54 | 39.5% → 41.7% |
+//! | `dyn` @512² | 14.77 → 14.26 | 39.3% → 42.6% |
+//! | `codegen` @512² | 15.16 → 14.53 | 39.7% → 41.1% |
+//! | `sparse` @512² | 15.49 → 15.34 | 38.6% → 41.0% |
+//! | `pe64` @512² | 14.80 → 14.27 | 35.5% → 37.5% |
+//!
+//! The ink is exactly as varied as it was; there is 2–3 points *less* of it,
+//! because the band replaces the sheet's outermost ground with open water.
+//! What that does to `M` is a property of the metric on this picture rather
+//! than of the picture: the σ distribution is **bimodal** — bare ground and
+//! blank paper near 1, contoured and hachured country near 15 (512²) or 30
+//! (2048²) — and with 60% of blocks in the low mode the median sits on the
+//! near-vertical part of the CDF. So here `M` reads *coverage*, not detail:
+//! move the coverage 3 points and the median walks a long way along a flat
+//! shelf without a single block changing its character.
+//!
+//! The band stays. The composition is better with it (§7.10's first recorded
+//! failure is "the coast must not be the frame", and
+//! `the_country_stays_inside_its_own_sheet` is what now holds it), the frozen
+//! pairs are the shipped ones, and the gate's live halves still fire: `M`
+//! frozen at 1.4–1.7 can drop 25% and `F` at 60–65 can rise 10 points, which
+//! is the `MF` in every row.
+//!
+//! Measured on the tree at this commit, after `47b7cd9` — the last commit
+//! that moved the field. The four fixture rows above reproduce
+//! `flatness.txt`'s frozen values to three decimals, which is also the check
+//! that nothing in this review round moved a pixel.
+//!
 //! # Re-proofed against the foundation's noise, and what moved
 //!
 //! §7.2.6's extraction "moves every consumer's field", and every Phase-B plate
@@ -302,6 +366,7 @@ struct Survey {
     settlements_capped: bool,
     roads: Vec<Road>,
     roads_capped: bool,
+    routes_capped: bool,
     lanes: Vec<Road>,
     ports: Vec<Port>,
     ports_capped: bool,
@@ -376,8 +441,13 @@ impl Survey {
         let (settlements, settlements_capped) = places::settlements(features, &terrain, &address);
         let (ports, ports_capped, libraries) = places::ports(features, &terrain, &address, &coast);
         let lanes = places::sea_routes(features, &settlements, &ports, scatter);
-        let (roads, roads_capped) = places::roads(features, &settlements, scatter);
-        let trade_candidates = places::trade_route_candidates(features, &settlements);
+        let drawn = places::roads(features, &settlements, scatter);
+        let (roads, roads_capped, routes_capped, trade_candidates) = (
+            drawn.courses,
+            drawn.roads_capped,
+            drawn.routes_capped,
+            drawn.route_candidates,
+        );
         let capital = capital_position(features, &terrain, &address);
 
         Ok(Survey {
@@ -393,6 +463,7 @@ impl Survey {
             settlements_capped,
             roads,
             roads_capped,
+            routes_capped,
             lanes,
             ports,
             ports_capped,
@@ -404,29 +475,26 @@ impl Survey {
         })
     }
 
-    /// The §12.3 caps this render bound, in §7.10's own row order.
+    /// The §12.3 caps this render bound, in **§12.3's own row order**:
+    /// settlements, roads, trade routes, ports.
     ///
-    /// §7.10's Caps line names **two**: `carto_towns` and `carto_roads`. The
-    /// row also carries "trade routes 12" and "ports ≤ 64", and those are
-    /// deliberately *not* reported, which is a decision rather than an
-    /// omission and is worth stating because §11.8.1 rule 3 asks for one or
-    /// the other:
+    /// # Why all four, when §7.10's Caps line names two
     ///
-    /// * **trade routes** is a fixed count of the *sheet* rather than a cap on
-    ///   the data — twelve long hauls is how many a county map can carry
-    ///   before the pecked lines read as hatching, the way interference's
-    ///   3,000 emitters are a fixed count (§12.3's own phrasing for that row).
-    ///   It binds on any subject with more than twelve long edges, so
-    ///   reporting it would put a constant key in nearly every PNG and say
-    ///   nothing;
-    /// * **ports ≤ 64** is a real data cap and does not bind on any subject
-    ///   measured — `bat` offers 5 libraries, `kernel32` 3, `ls` 4, and the
-    ///   densest fixture 3.
+    /// Because §12.3 is the one that governs the channel, and its sentence is
+    /// unconditional: every cap in the table "is reported in the PNG's
+    /// `exeviz:caps` key when it binds". Where the table means *fixed count
+    /// rather than a cap on data* it says so in the row — interference's 3,000
+    /// emitters, marbling's 2,000 drops — and cartography's row says no such
+    /// thing about its twelve trade routes. The paired plate settles the
+    /// reading from the other side: §7.8's Caps line names only
+    /// `orrery_labels`, and the orrery reports all three of its §12.3 caps in
+    /// row order.
     ///
-    /// Both are held by `the_unreported_caps_are_bounded_and_measured`, which
-    /// drives them to their limits on synthetic input and reports the
-    /// headroom, and both are in [`SurveyStats`] so nothing has to rasterise
-    /// to see them.
+    /// It is not academic. Driven over the 28 analysable fixtures,
+    /// `elf/elf64-x86_64-sparse.elf` — one of §11.3's four **fast-set**
+    /// fixtures, rendered on every PR on every triple — offers **43** long
+    /// hauls and draws twelve. Under the first reading that golden row carried
+    /// no `exeviz:caps` key at all while a §12.3 cap was binding on it.
     ///
     /// # The size obligation
     ///
@@ -434,15 +502,19 @@ impl Survey {
     /// both, and puts an obligation on the third case: a provenance golden at
     /// every size where the answer differs. **This plate is the first case
     /// only.** Nothing in the selection reads `opts`: the terrain is a fixed
-    /// [`field::GRID`] at every canvas size, the settlement rank is a `Features`
-    /// order, and the road reach is a function of the settlement count. So its
-    /// 512² and 2048² reports agree by construction, and
-    /// `the_cap_report_does_not_depend_on_the_canvas_size` is the check that
-    /// says so rather than a comment claiming it.
+    /// `field::GRID` at every canvas size, the settlement rank is a `Features`
+    /// order, the road reach is a function of the settlement count, and the
+    /// port and route selections are orders over the call graph. So its 512²
+    /// and 2048² reports agree by construction, and
+    /// `the_cap_report_does_not_depend_on_the_canvas_size` plus the CLI's
+    /// `no_fixtures_cap_report_varies_with_the_canvas_size` are the checks
+    /// that say so rather than a comment claiming it.
     fn caps(&self) -> CapReport {
         let mut caps = CapReport::none();
         caps.record_if(self.settlements_capped, places::CAP_TOWNS);
         caps.record_if(self.roads_capped, places::CAP_ROADS);
+        caps.record_if(self.routes_capped, places::CAP_ROUTES);
+        caps.record_if(self.ports_capped, places::CAP_PORTS);
         caps
     }
 
@@ -615,8 +687,9 @@ pub struct SurveyStats {
     pub water_bp: u32,
     /// Did this binary have an entry point to star?
     pub capital: bool,
-    /// Did §12.3's 64-port cap bind? Reported here rather than in
-    /// `exeviz:caps`, for the reason `Survey::caps` gives.
+    /// Did §12.3's 12-trade-route cap bind?
+    pub routes_capped: bool,
+    /// Did §12.3's 64-port cap bind?
     pub ports_capped: bool,
     /// The §12.3 caps that bound, in §7.10's row order.
     pub caps: CapReport,
@@ -694,6 +767,7 @@ pub fn describe(features: &Features) -> Result<SurveyStats, RenderError> {
         span: survey.terrain.span,
         water_bp,
         capital: survey.capital.is_some(),
+        routes_capped: survey.routes_capped,
         ports_capped: survey.ports_capped,
         caps: survey.caps(),
     })

@@ -136,7 +136,9 @@ pub(super) const EDGE_DROP: f64 = 0.62;
 /// is no data out there for it to be an artefact *of*.
 ///
 /// It exists because the warp reaches: the realised peak displacement is
-/// 0.0785 of the sheet against the 0.08 of ocean margin `DOMAIN` leaves, so a
+/// 0.0781 of the sheet on one field and 0.1002 over the eight
+/// `the_warp_never_folds_the_sheet_over_itself` sweeps, against the 0.08 of
+/// ocean margin `DOMAIN` leaves, so a
 /// plateau the warp carries over the boundary can survive the gentle fall and
 /// land on the border rule. That is §7.10's "the coast must not be the frame"
 /// arriving by a route the design does not describe — not the normalisation,
@@ -164,11 +166,19 @@ pub(super) const EDGE_BAND: f64 = 0.10;
 /// is "the coast must not be the frame", and the way it comes back is not the
 /// one the design describes: the fall is measured against the superellipse in
 /// address-square coordinates, as it should be, but the *warp* then displaces
-/// the sample by up to 0.0785 of the sheet — measured, and about the same as
-/// the 0.08 of sheet that separates the address square from the paper's edge.
-/// A shore at 1.0 therefore puts `kernel32`'s south-west headland on the
-/// border rule. 0.92 is that displacement plus a little, so the country is
-/// bounded by its own coastline at every subject rendered.
+/// the sample by up to 0.0781 of the sheet on one field, and 0.1002 over the
+/// eight `the_warp_never_folds_the_sheet_over_itself` sweeps — about the same
+/// as, and on some fields more than, the 0.08 of sheet that separates the
+/// address square from the paper's edge. A shore at 1.0 therefore puts
+/// `kernel32`'s south-west headland on the border rule. 0.92 is that
+/// displacement plus a little, so the country is bounded by its own coastline
+/// at every subject rendered.
+///
+/// What this constant does, and what [`OCEAN_FLOOR`] does, are two mechanisms
+/// at two radii, and `the_country_stays_inside_its_own_sheet` separates them:
+/// this one governs the **shoulder**, the 8–12% ring just inside the square's
+/// own edge (14.94% of it is land shipped, 23.56% with the shore at 1.0),
+/// while the floor governs the outermost 4%.
 pub(super) const EDGE_SHORE: f64 = 0.92;
 
 /// Exponent of the superellipse the ocean is measured against.
@@ -205,7 +215,7 @@ pub(super) const STRETCH: f64 = 1.75;
 pub(super) const STRETCH_PIVOT: f64 = 0.55;
 
 /// The plate's stage-3 domain warp: **the area-preserving flow, not a
-/// displacement** — and the reasons are not the orrery's.
+/// displacement** — and the reason is the fold margin, not the inverse.
 ///
 /// # What §7.10 fixes and what it leaves open
 ///
@@ -221,9 +231,9 @@ pub(super) const STRETCH_PIVOT: f64 = 0.55;
 /// The orrery's case is about **density**: a folding map throws caustics, its
 /// stipple's density is drawn through the map, and the caustics then become
 /// the plate's finest structural band, which §7.2.1 corollary 1 forbids.
-/// Warping a *scalar height field* has no such problem — a height field has no
-/// density to concentrate, and a fold in the sample map merely resamples the
-/// same terrain twice.
+/// Warping a *scalar height field* has no such problem — a height field has
+/// no density to concentrate, and a fold in the sample map merely resamples
+/// the same terrain twice.
 ///
 /// This plate does both. The field is sampled through the forward map and
 /// **every settlement, port, road end, province and spot height is placed or
@@ -232,46 +242,95 @@ pub(super) const STRETCH_PIVOT: f64 = 0.55;
 /// both ways" — and the two directions have to be the *same* map, or a town
 /// stands on ground its bytes did not make.
 ///
-/// Three measurements decided it, all of them re-taken on every test run:
+/// # The argument, in the form review C4 left it
 ///
-/// | stage 3 | inverse round trip | `det J` min | folded | axis-aligned coast |
-/// |---|---|---|---|---|
-/// | none | 0 | 1 | 0.000% | 37.03% |
-/// | displacement 0.075 — the prototype | **4.375e-2 (89.59 px at 2048²)** | 0.2859 | 0.000% | 14.70% |
-/// | **the flow — shipped** | **1.525e-4 (0.31 px)** | **0.9681** | **0.000%** | 18.16% |
-/// | flow, four octaves | 1.720e-3 (3.52 px) | −5.0576 | 0.022% | 13.44% |
-/// | flow, persistence 0.5 | 3.649e-5 (0.07 px) | 0.9931 | 0.000% | 20.84% |
+/// The first version of this comment argued the inverse: "a displacement warp
+/// has no exact inverse", 89.59 px against 0.31 px, 290×. **That is
+/// withdrawn.** The displacement's inverse is not exact in closed form, but
+/// six Newton steps reach 9.825e-14 of the sheet — 0.0000 px at 2048² — so
+/// the 290× compared an unconverged inverse against a converged one and does
+/// not survive. The rows are kept live in
+/// `the_warp_inverse_round_trips_to_a_fraction_of_a_pixel` so that the
+/// refutation cannot quietly stop reproducing.
 ///
-/// **1. The inverse is the decisive one, and it is not close.** A displacement
-/// warp has no exact inverse, so the prototype used the reflected one-shot
-/// `2p − f(p)`, whose error is second order in the *gradient* rather than in
-/// the amplitude: measured, it misses by 4.4% of the sheet — **89.6 px at
-/// 2048²**, which is a settlement placed on the next hill. The flow's inverse
-/// is the same ladder integrated backwards ([`Curl::reversed`]) and misses by
-/// 0.31 px. 290×.
+/// What decides it is the **fold margin**, measured over eight fields rather
+/// than the one the first version used
+/// (`the_warp_never_folds_the_sheet_over_itself`, `det J` by central
+/// differences at 1e-5, 48² samples per field):
 ///
-/// **2. The fold argument is *not* what carries this plate, and that
-/// contradicts the expectation §7.8 sets up.** At §7.10's ±7.5% the
-/// displacement warp folds **nowhere** on the fields measured — 0.000%, with
-/// `det J` bottoming out at 0.286. §7.8's ladder folds on 6.27% of the square,
-/// but that ladder is four octaves at lacunarity 3, and this one is
-/// `Noise::warp`'s two gentle bundles. So the honest statement is that the
-/// flow buys *margin* here (0.97 against 0.29) rather than rescuing a broken
-/// map, and the margin matters because the inverse's accuracy degrades with
-/// it.
+/// | stage 3 | `det J` over eight fields | folded | peak `\|∇d\|` |
+/// |---|---|---|---|
+/// | displacement 0.075 — the prototype | 0.0983 … 0.3148 | 0.000% | **1.0675** |
+/// | **the flow — shipped** | **0.9687 … 0.9826** | **0.000%** | — |
+/// | §7.8's published ladder, same fields | 0.9470 | 0.000% | — |
 ///
-/// **3. On seam-bending the displacement is the better map, once its cover is
-/// taken away.** With the plate's coast crinkle in place the flow reads 14.16%
-/// axis-aligned coast against the displacement's 14.97%; with the crinkle
-/// removed it reads 18.16% against 14.70%. The flow's score moves 4.00 points
-/// under that control and the displacement's moves 0.27
-/// (`the_warp_bends_the_folds_seams_rather_than_covering_them`, which is
-/// §11.8.1 rule 6 applied and which found this rather than confirming a
-/// guess). Both maps halve the unwarped 37.03%, which is the claim that
-/// survives; the ordering between them does not, so it is not what the choice
-/// rests on.
+/// Neither map folds on eight fields. The difference is what that fact rests
+/// on. **The flow's velocity is exactly divergence-free** — `∇⊥ψ` of a scalar
+/// ladder, measured `max |div v|` = 0.0000 — so its time-1 map is
+/// area-preserving *by construction*, and the 0.03 it is away from `det J` = 1
+/// is the RK2 residual, which the step count controls and which is reported
+/// rather than iterated against (§10 mechanism 4). **The displacement's 0.10
+/// is not a construction; it is the eight fields we looked at.** Its `|∇d|`
+/// already peaks at 1.0675 — above 1, the threshold at which the inverse
+/// stops being the unique fixed point of `p ← q − d(p)`, which is exactly why
+/// its cheap inverses miss and Newton is needed — and nothing about the
+/// ladder says the next binary's seed keeps `det J` positive.
 ///
-/// # The ladder, and the three constants that are not §7.10's
+/// The same asymmetry answers the inverse question without any accuracy
+/// claim: [`Curl::reversed`] is *the same ladder run backwards*, so the
+/// inverse costs what the forward map costs, needs no Jacobian, and exists
+/// because of how the map is built. Newton on the displacement needs four
+/// evaluations per iteration for the Jacobian, six iterations, and a `det J`
+/// that stays away from zero — a guarantee it does not have.
+///
+/// # It is the step count that buys the guarantee, not the octave count
+///
+/// Same test, one field, sweeping [`WARP_STEPS`] with everything else held:
+///
+/// | steps | `det J` | folded |
+/// |---|---|---|
+/// | 1 (the one-shot curl) | −3.3143 | 1.910% |
+/// | 2 | −0.0303 | 0.043% |
+/// | 4 | 0.8863 | 0.000% |
+/// | **8 — shipped** | **0.9776** | **0.000%** |
+/// | 16 | 0.9947 | 0.000% |
+///
+/// An exactly divergence-free velocity gives an area-preserving flow for any
+/// ladder; what a *fixed* step count gives is an approximation of it, and the
+/// error grows with the ladder's velocity gradient. So a taller ladder does
+/// not lose the guarantee — it raises the price of it. Eight steps put this
+/// plate at 0.9687 over eight fields against 0.9470 for §7.8's published
+/// ladder (0.06, four octaves, persistence 0.62, eight steps) at the same
+/// count, so **this plate's flow is integrated at least as finely as the one
+/// this construction came from**, which is the check review C4 asked for.
+/// That ladder is written out in the test rather than imported, because
+/// §7.2.6 forbids a plate reaching into another plate's module.
+///
+/// # Three octaves, and a measurement correction
+///
+/// The first version of this comment said a fourth octave reaches `det J`
+/// −5.06 and "folds on 0.022% of the sheet". **That was a finite-difference
+/// artefact**: at `h` = 1/4096 the four-octave map's third derivative is too
+/// large for a central difference, and the same map reads +0.71 at `h` = 1e-5
+/// while the shipped three-octave map reads 0.9687 at both. The fourth octave
+/// does not fold the continuum.
+///
+/// What it does do is fold the sheet **at the resolution the plate samples
+/// it**, which is the property that actually matters here, and the test
+/// measures it with no finite differences at all — advect a grid, take the
+/// signed area of each cell's image:
+///
+/// | ladder | cells turned over at 1/384 | smallest cell |
+/// |---|---|---|
+/// | **three octaves — shipped** | **0** | 0.8213 of its own area |
+/// | four octaves | 546 | −13.5334 |
+///
+/// The four-octave flow filaments below the field's own grid: the sheet
+/// cannot resolve it, so as this plate samples it, it turns over. Three
+/// octaves reach a 99 px finest wavelength at 2048², which is where the
+/// finest elevation lattice's own cell sits (order 6 over the 84% domain is
+/// 27 px at 2048²), so the ladder covers the structure it exists to dissolve
+/// and stops.
 ///
 /// | octave | frequency | wavelength @2048² | velocity | @2048² |
 /// |---|---|---|---|---|
@@ -283,25 +342,45 @@ pub(super) const STRETCH_PIVOT: f64 = 0.55;
 /// [`WARP_STEPS`] are the plate's own, declared with the sweep they came from
 /// rather than inherited silently from §7.8's.
 ///
-/// **Three octaves, not the orrery's four**, and the reason is measured rather
-/// than aesthetic: a fourth octave at this persistence reaches `det J` −5.06
-/// and **folds on 0.022% of the sheet**, taking the inverse with it (3.52 px).
-/// It is the best seam-bender in the table and it is disqualified by §7.10's
-/// own premise. Three octaves reach 99 px at 2048², which is where the finest
-/// elevation lattice's own cell sits (order 6 over the 84% domain is 27 px at
-/// 2048²), so the ladder covers the structure it exists to dissolve and stops.
-///
 /// **Persistence 0.70**, well above the equal-gradient `1/lacunarity` = 0.333
-/// and above the orrery's 0.62, for the reason §7.8 records — value noise does
-/// not saturate, so the textbook ladder leaves the fine octaves too small to
-/// bend anything. Measured on this plate: 0.5 leaves 20.84% of the coast
-/// axis-aligned and 0.70 leaves 18.16%, at a `det J` cost of 0.99 → 0.97.
+/// and above the orrery's 0.62, for the reason §7.8 records — value noise
+/// does not saturate, so the textbook ladder leaves the fine octaves too
+/// small to bend anything. Measured on this plate at 192²: 0.5 leaves 22.19%
+/// of the coast axis-aligned and 0.70 leaves 16.62%, at a `det J` cost of
+/// 0.9931 → 0.9780 on one field.
+///
+/// # What the seam measurement says, which is not what it said before
+///
+/// `the_warp_bends_the_folds_seams_rather_than_covering_them` is §11.8.1 rule
+/// 6 applied: every candidate is measured with the plate's coast crinkle and
+/// with it removed, because the crinkle puts structure at exactly the scale a
+/// direction statistic reads. Live at 192², axis-aligned share of the
+/// coastline:
+///
+/// | stage 3 | crinkle on | crinkle off |
+/// |---|---|---|
+/// | none | 36.92% | 38.82% |
+/// | displacement 0.075 | 16.14% | 16.10% |
+/// | the flow — shipped | 14.12% | 16.62% |
+/// | flow, four octaves | 11.97% | 14.08% |
+/// | flow, persistence 0.5 | 20.05% | 22.19% |
+/// | flow, four steps | 14.61% | 16.23% |
+///
+/// Both maps more than halve the unwarped share, which is the claim that
+/// survives the control. The ordering between them does not: the flow moves
+/// **2.50** points when the crinkle is taken away and the displacement moves
+/// **0.04**, so with the confound removed the displacement is ahead by 0.5
+/// points. That is a real finding and it is why the seam table is not what
+/// the choice rests on.
 ///
 /// **A fourth thing the ladder had to leave room for**, and it is why
 /// [`EDGE_SHORE`] is 0.92 rather than 1.0: the realised peak displacement is
-/// 0.0785 of the sheet, and the ocean margin outside the address square is
-/// only `(1 − DOMAIN)/2` = 0.08. A warp this wide will carry a coastline onto
-/// the border rule unless the country is drawn inside it.
+/// 0.1002 of the sheet over the same eight fields (0.0781 on the one the
+/// first version measured), and the ocean margin outside the address square
+/// is only `(1 − DOMAIN)/2` = 0.08. A warp this wide will carry a coastline
+/// onto the border rule unless the country is drawn inside it —
+/// `the_country_stays_inside_its_own_sheet` measures what happens when it is
+/// not.
 pub(super) const WARP: Curl = Curl {
     displacement: WARP_AMP,
     frequency: WARP_FREQUENCY,
@@ -322,21 +401,27 @@ pub(super) const WARP_FREQUENCY: f64 = 2.3;
 pub(super) const WARP_LACUNARITY: f64 = 3.0;
 
 /// Velocity ratio between warp octaves. Not §7.10's; see [`WARP`] for the
-/// sweep — 0.5 bends the fold's seams measurably less and 0.70 costs 0.02 of
-/// `det J` margin to fix that.
+/// sweep — with the crinkle control applied, 0.5 leaves 22.19% of the coast
+/// axis-aligned against 0.70's 16.62%, and 0.70 pays 0.015 of `det J` margin
+/// for that (0.9931 → 0.9780 on one field).
 pub(super) const WARP_PERSISTENCE: f64 = 0.70;
 
 /// Octaves in the warp ladder. Not §7.10's; see [`WARP`] for why three rather
-/// than the orrery's four — the fourth octave folds the sheet.
+/// than the orrery's four: the fourth octave does not fold the continuum —
+/// that claim was a finite-difference artefact and is withdrawn — but it
+/// filaments below the field's own grid, turning over 546 of 384² advected
+/// cells where the shipped ladder turns over none.
 pub(super) const WARP_OCTAVES: u32 = 3;
 
 /// Midpoint (RK2) steps the unit-time flow is integrated in — a **fixed**
 /// count, never a convergence (§10 mechanism 4).
 ///
 /// Eight, swept: on the plate's own ladder and one fixed field, `det J`
-/// bottoms out at −7.19 with **2.133% of the sheet folded** at one step,
-/// −0.12 and 0.008% at two, 0.8133 and nothing at four, **0.9681** at eight
-/// and 0.9926 at sixteen.
+/// bottoms out at −3.3143 with **1.910% of the sheet folded** at one step,
+/// −0.0303 and 0.043% at two, 0.8863 and nothing at four, **0.9776** at eight
+/// and 0.9947 at sixteen. (Measured at a finite-difference width of 1e-5;
+/// the first cut of these rows used 1/4096, which does not resolve a folding
+/// ladder — see [`WARP`].)
 ///
 /// **Four already folds nowhere, and is not taken, because the *inverse* rides
 /// on the same residual.** The backward flow is this integrator run the other
@@ -397,9 +482,12 @@ impl Warping {
 
     /// The inverse of [`Warping::forward`].
     ///
-    /// Exact to the integrator's residual for the flow; first-order in the
-    /// amplitude for the displacement, whose inverse is a single reflection —
-    /// and that gap is 400×, which is one of the three reasons the flow ships.
+    /// Exact to the integrator's residual for the flow — the same ladder run
+    /// backwards. For the displacement it is [`Noise::unwarp`], the single
+    /// reflection the prototype used, which is the *cheap* inverse and not
+    /// the accurate one: see [`WARP`] for the correction review C4 forced,
+    /// and `the_warp_inverse_round_trips_to_a_fraction_of_a_pixel` for the
+    /// converged Newton row measured beside it.
     pub(super) fn inverse(self, noise: Noise, x: f64, y: f64) -> (f64, f64) {
         match self {
             Warping::Flow(curl) => curl.reversed().advect(noise, x, y),
@@ -431,6 +519,10 @@ pub(super) struct Tuning {
     pub(super) equalize: f64,
     /// Stage 3.
     pub(super) warp: Warping,
+    /// Where the wobbled superellipse sits ([`EDGE_SHORE`]).
+    pub(super) edge_shore: f64,
+    /// The hard fall outside the address square ([`OCEAN_FLOOR`]).
+    pub(super) ocean_floor: f64,
     /// Cells per side of the height field.
     ///
     /// [`GRID`] on the sheet. A **comparison** between two tunings does not
@@ -452,6 +544,8 @@ impl Tuning {
         detail: DETAIL_AMP,
         equalize: EQUALIZE,
         warp: Warping::Flow(WARP),
+        edge_shore: EDGE_SHORE,
+        ocean_floor: OCEAN_FLOOR,
         grid: GRID,
     };
 
@@ -768,7 +862,8 @@ impl Terrain {
                 let (qx, qy) = warped[gy * grid + gx];
                 #[allow(clippy::cast_possible_truncation)]
                 {
-                    raw[gy * grid + gx] -= edge_drop(warp, f64::from(qx), f64::from(qy)) as f32;
+                    raw[gy * grid + gx] -=
+                        edge_drop(warp, f64::from(qx), f64::from(qy), tuning) as f32;
                 }
             }
         }
@@ -829,6 +924,14 @@ impl Terrain {
         }
         field.blur(2);
         field
+    }
+
+    /// The address fold, for the test that measures a placement in fold cells
+    /// rather than in bytes — a sub-byte cell (any file under 1 MiB at
+    /// [`PLACE_ORDER`]) makes a byte count useless as a distance.
+    #[cfg(test)]
+    pub(super) fn fold(&self) -> Fold {
+        self.fold
     }
 
     /// Cells per side of this field — [`GRID`] on the sheet.
@@ -993,7 +1096,7 @@ pub(super) fn from_domain(x: f64, y: f64) -> (f64, f64) {
 /// to the nearest sheet edge, because the latter drowns the sheet in straight
 /// lines and the coast then reads as the frame instead of as the data — §7.10:
 /// "the picture's strongest line was an artefact of the page".
-pub(super) fn edge_drop(noise: Noise, x: f64, y: f64) -> f64 {
+pub(super) fn edge_drop(noise: Noise, x: f64, y: f64, tuning: Tuning) -> f64 {
     let dx = ((x - 0.5) / 0.5).abs();
     let dy = ((y - 0.5) / 0.5).abs();
     let radius = libm::pow(
@@ -1002,9 +1105,9 @@ pub(super) fn edge_drop(noise: Noise, x: f64, y: f64) -> f64 {
     );
     let wobble =
         0.15 * noise.fbm(x + 21.0, y - 13.0, 2.2, 3) + 0.07 * noise.fbm(x - 4.0, y + 7.0, 5.3, 2);
-    let shore = EDGE_SHORE * (1.0 + wobble);
+    let shore = tuning.edge_shore * (1.0 + wobble);
     EDGE_DROP * smoothstep(shore - 0.30, shore + EDGE_BAND, radius)
-        + OCEAN_FLOOR * smoothstep(OCEAN_BAND.0 + wobble, OCEAN_BAND.1 + wobble, radius)
+        + tuning.ocean_floor * smoothstep(OCEAN_BAND.0 + wobble, OCEAN_BAND.1 + wobble, radius)
 }
 
 /// Separable 3-tap binomial blur, `passes` times.

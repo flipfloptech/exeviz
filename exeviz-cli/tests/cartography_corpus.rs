@@ -336,3 +336,144 @@ fn the_sheet_is_the_same_from_the_sidecar_with_the_binary_absent() {
         "the sheet from the sidecar is not the sheet from the binary (B1)"
     );
 }
+
+/// **Every §12.3 cap that binds on a corpus fixture is reported** — review C1,
+/// checked over §11.3's fast set, which is the set whose provenance rows are
+/// rendered on every PR.
+///
+/// The finding this test exists for: `elf/elf64-x86_64-sparse.elf` offers 43
+/// long hauls and draws twelve, so §12.3's trade-route cap binds on a
+/// **fast-set** fixture — a golden row rendered on every PR — and the plate
+/// reported `caps=[]` for it, because the first cut of `Survey::caps`
+/// reported only §7.10's two named counts. All four are reported now, and
+/// this is the check from the *corpus* rather than from a synthetic subject:
+/// it asks the question from the data, so a cap that starts binding on a
+/// fixture nobody was thinking about is caught here rather than in a golden
+/// diff.
+///
+/// The chain each row asserts is data → flag → report: more long hauls
+/// offered than drawn ⇔ `routes_capped` ⇔ `carto_routes` in `exeviz:caps`.
+/// The ports row is the same shape at 96 → 64 and binds on no corpus fixture
+/// today, so it is asserted in both directions for whichever one ever does.
+///
+/// Mutation: dropping the `carto_routes` line from `Survey::caps` fails with
+/// "elf/elf64-x86_64-sparse.elf has routes_capped=true and reports []".
+#[test]
+fn every_cap_that_binds_on_a_fast_set_fixture_is_reported() {
+    // §11.3's fast set: the four fixtures whose rows are rendered on every PR.
+    const FAST_FIXTURES: [&str; 4] = [
+        "elf/elf64-x86_64-dyn.elf",
+        "elf/elf64-x86_64-codegen.elf",
+        "elf/elf64-x86_64-sparse.elf",
+        "pe/pe64-x86_64.exe",
+    ];
+    let mut bound: Vec<&str> = Vec::new();
+    for relative in FAST_FIXTURES {
+        let Some(survey) = survey_of(relative) else {
+            panic!("{relative} does not analyse")
+        };
+        let names = survey.caps.names();
+        eprintln!(
+            "{relative}: {} of {} long hauls, {} ports from {} libraries, caps {names:?}",
+            survey.trade_routes, survey.trade_candidates, survey.ports, survey.libraries
+        );
+        // Data → flag.
+        assert_eq!(
+            survey.trade_candidates > survey.trade_routes,
+            survey.routes_capped,
+            "{relative} draws {} of {} long hauls but reports routes_capped={}",
+            survey.trade_routes,
+            survey.trade_candidates,
+            survey.routes_capped
+        );
+        // Flag → report, which is the half review C1 found missing.
+        assert_eq!(
+            survey.routes_capped,
+            names.contains(&"carto_routes"),
+            "{relative} has routes_capped={} and reports {names:?}",
+            survey.routes_capped
+        );
+        assert_eq!(
+            survey.ports_capped,
+            names.contains(&"carto_ports"),
+            "{relative} has ports_capped={} and reports {names:?}",
+            survey.ports_capped
+        );
+        if survey.routes_capped || survey.ports_capped {
+            bound.push(relative);
+        }
+    }
+    eprintln!("fast-set fixtures binding a §12.3 cap: {bound:?}");
+    // Non-vacuous, and specific: the fixture review C1 named must be one of
+    // them, or this test has stopped defending the row it was written for.
+    assert!(
+        bound.contains(&"elf/elf64-x86_64-sparse.elf"),
+        "no §12.3 cap binds on the sparse fixture any more, so its provenance row carries no \
+         `exeviz:caps` key and this test proves nothing; the fixtures that bind are {bound:?}"
+    );
+}
+
+/// **How often the two legibility bounds actually bind**, over every
+/// analysable fixture — the reviewer's minor finding that `MAX_TERRITORIES`
+/// = 14 "appears in no table" and that its binding rate was a remembered
+/// number.
+///
+/// It is not a §12.3 cap (§7.2.3: a legibility floor on a fixed-population
+/// family, so `exeviz:caps` does not carry it), which is exactly why it needs
+/// a table of its own: nothing else in the pipeline would report it.
+///
+/// Ignored by default and run with the full leg, for review C7's reason —
+/// this surveys the whole corpus and each survey builds a 768² field. The
+/// fast-set half of the same question is live in
+/// `every_cap_that_binds_on_a_fast_set_fixture_is_reported`.
+#[test]
+#[ignore = "full corpus sweep: nightly, and whenever a legibility bound moves"]
+fn the_legibility_bounds_binding_rate_over_the_corpus() {
+    let mut analysed = 0_usize;
+    let mut territories_bound = 0_usize;
+    let mut lanes_bound = 0_usize;
+    let mut worst_provinces = 0_usize;
+    for relative in all_fixtures() {
+        let Some(features) = analyze(&relative) else {
+            continue;
+        };
+        let Ok(survey) = cartography::describe(&features) else {
+            continue;
+        };
+        analysed += 1;
+        worst_provinces = worst_provinces.max(survey.provinces);
+        // 14 provinces drawn means the sheet stopped naming them, since the
+        // schema allows 4,096 sections.
+        let territories = survey.provinces >= 14;
+        let lanes = survey.sea_lanes >= 38;
+        territories_bound += usize::from(territories);
+        lanes_bound += usize::from(lanes);
+        eprintln!(
+            "{relative:<44} {:>3} provinces{}  {:>3} sea lanes{}",
+            survey.provinces,
+            if territories { " (bound)" } else { "        " },
+            survey.sea_lanes,
+            if lanes { " (bound)" } else { "" }
+        );
+    }
+    eprintln!(
+        "MAX_TERRITORIES = 14 binds on {territories_bound} of {analysed} analysable fixtures; \
+         MAX_SEA_LANES = 38 on {lanes_bound}; the most provinces any fixture drew is \
+         {worst_provinces}"
+    );
+    assert!(
+        analysed >= 20,
+        "only {analysed} fixtures analysed, so this rate is not over the corpus"
+    );
+    assert!(
+        worst_provinces <= 14,
+        "a fixture drew {worst_provinces} provinces, past the bound"
+    );
+    // The bound has to *bind* somewhere, or the number in the plate's table is
+    // describing something that never happens.
+    assert!(
+        territories_bound > 0,
+        "MAX_TERRITORIES never binds on the corpus, so the plate's table is quoting a bound \
+         that has no effect"
+    );
+}

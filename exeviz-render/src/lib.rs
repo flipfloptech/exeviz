@@ -128,7 +128,7 @@ pub use palette::{Family, Oklch, Palette};
 pub use plate::{
     CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
 };
-pub use plates::{PlateRef, Tapestry};
+pub use plates::{Orrery, PlateRef, Tapestry};
 pub use png::{PngError, PngMetadata};
 pub use seed::{layer_seed, LayerNoise, PlateSeeds, SketchParams};
 pub use tiny_skia::Pixmap;

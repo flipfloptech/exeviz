@@ -23,6 +23,35 @@ pub(crate) const EXEVIZ: &str = env!("CARGO_BIN_EXE_exeviz");
 /// which §11.9's CI rule would then have to be taught to forgive.
 pub(crate) const GOLDEN_TOOL_VERSION: &str = "0.0.0-golden";
 
+/// §12.3's size obligation, as a declared list of witnesses.
+///
+/// > **a plate whose report can differ between two canvas sizes must have
+/// > provenance goldens at every size where the answer differs.** §11.3's
+/// > provenance table is keyed by `(plate, size, fixture)`, so it can carry a
+/// > row per size; what it cannot do is notice that the row proving the
+/// > *other* answer was never committed.
+///
+/// This list is what turns that from a thing an author must remember into a
+/// thing the table holds. Each entry names a plate and the fixture whose
+/// `exeviz:caps` value **differs between 512² and 2048²**; the plan renders it
+/// at both sizes and the provenance table carries both rows, so a reader sees
+/// the pair rather than having to infer that one of them exists.
+///
+/// The orrery is the first and so far only entry, and it is here because
+/// §12.3 wrote its cap that way: "1.1 M stipple candidates per 2048², **scaled
+/// by area**" is a budget on render cost, while what the plate asks for is a
+/// function of the subject's class-run count — so the answer crosses over
+/// between the two sizes across a sixteen-fold band of subjects, and the
+/// sparse fixture sits inside it.
+///
+/// **Completeness is the plate's job, not this list's**, and the plate owes a
+/// test for it: `orrery_corpus.rs`'s
+/// `every_fixture_whose_cap_report_varies_with_size_is_a_declared_witness`
+/// drives every fast-set fixture through `orrery::describe` at both sizes —
+/// which costs no rasterising — and fails if one is missing from here.
+pub(crate) const CAP_SIZE_WITNESSES: [(&str, &str); 1] =
+    [("orrery", "elf/elf64-x86_64-sparse.elf")];
+
 /// The committed fixture corpus (§11.1).
 pub(crate) fn fixture(relative: &str) -> PathBuf {
     fixtures_dir().join(relative)

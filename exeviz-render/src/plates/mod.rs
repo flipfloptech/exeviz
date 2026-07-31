@@ -49,9 +49,11 @@
 //! the golden sweep and the default plate all read this one slice.
 
 pub mod girih;
+pub mod orrery;
 pub mod tapestry;
 
 pub use girih::Girih;
+pub use orrery::Orrery;
 pub use tapestry::Tapestry;
 
 use crate::plate::{Plate, Tier};
@@ -92,13 +94,14 @@ pub const DECLARED_ORDER: [&str; 12] = [
 ];
 
 static TAPESTRY: Tapestry = Tapestry;
+static ORRERY: Orrery = Orrery;
 static GIRIH: Girih = Girih;
 
 /// Every registered plate, in §7.1's declared order.
 ///
 /// A slice rather than an array: `&[…]` carries no length token for two plate
 /// branches to conflict over (module docs).
-static REGISTERED: &[PlateRef] = &[&TAPESTRY, &GIRIH];
+static REGISTERED: &[PlateRef] = &[&TAPESTRY, &ORRERY, &GIRIH];
 
 /// The static, ordered plate list (§7.1) — what `exeviz plates` prints.
 #[must_use]

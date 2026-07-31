@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 41 digest 0cf89323bf42f96aa50143f7afc80622c8f2a844f41dfb59270e25149ded9603
+# regenerated at analysis_version 6 normalization_version 1 rows 53 digest 80aaab4f1f80c74d61d031f5ad530f5b34e648d410dd0370fd87bf5f112275ac
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -50,6 +50,18 @@ tapestry     full   512   elf/elf64-x86_64-pie-unstripped.elf          676d91381
 tapestry     full   512   elf/elf32-i386-dyn.elf                       aeda8993a6fbf45c6bc7fee96516d90f0c03134113f78120c14f495f7d6d2e82
 tapestry     full   512   pe/pe32-i386.dll                             0e6b4946f825caf3bbf63547c47adb7711ffe22bb63172e3048b8bf96b7896c4
 tapestry     full   2048  elf/elf64-x86_64-pie-unstripped.elf          c1bbb7454ff4c5d494f6f1e784111bfaec0930d9d7d8b7c86f9d2536b1f04b08
+orrery       fast   512   elf/elf64-x86_64-dyn.elf                     7bbfd80c9f0c309f7373ad9452c6e4e289cbbac0f8db49e9b3a09dae9f0cfec6
+orrery       fast   512   elf/elf64-x86_64-codegen.elf                 1b04f1ce0d7d6846d316f789ca1cd9244d802b8198d0fba22004070cdbb338ce
+orrery       fast   512   elf/elf64-x86_64-sparse.elf                  941115d173c6d24baeddbcb1a35ce2d6f65224a94dc0b86cd706fd79cd60e93d
+orrery       fast   512   pe/pe64-x86_64.exe                           fc0d7aceb0207e12017bcde33efbdf0264acc6f9028a8b450dbfbb941b5dcb58
+orrery       full   512   elf/elf64-x86_64-so.elf                      17834f94f5266b233fb52e7e108df3f4cf17c3e468386159b55653825fb740ab
+orrery       full   512   elf/elf64-x86_64-so-noentry.elf              ae35f81d555f3cde10c4b85a62ed9ab291cf002346c63fa41d72011b097fbe7d
+orrery       full   512   elf/elf64-x86_64-static-stripped.elf         77db80f5860ddc9d460584066748e6d8bfbfecc0ccbde003cd662dbc061d266e
+orrery       full   512   elf/elf64-x86_64-pie-unstripped.elf          247afb76aa9293e7abc91de89768b592f9fb4ea3ab004fb1dc1e154b52fd9747
+orrery       full   512   elf/elf32-i386-dyn.elf                       c7f6c8c1d674ad0cc3b03a3b790f167dfb9f2ff014746208dd3f8bbd832a8f87
+orrery       full   512   pe/pe32-i386.dll                             14c4db85f1ef15c9818baf90d0790b099f9cc44971621c26d5d91b0ef9af00ab
+orrery       full   2048  elf/elf64-x86_64-pie-unstripped.elf          9995d23410b23d6b857ed36569cf825d22ee4b752938ddfb7afeb7a6f830d333
+orrery       full   2048  elf/elf64-x86_64-sparse.elf                  67cae691e1726e5dff12a3ea936df8778f35bc14d89238fe71f95fbc90c81e1f
 girih        fast   512   elf/elf64-x86_64-dyn.elf                     c3444d66595b22efd322f00853daa0388f2d8c783cfb783fdc7d5dcf4deb8747
 girih        fast   512   elf/elf64-x86_64-codegen.elf                 706f32420ea080a85cdfb5655af97799dbfacc6208cc69007d8ad94211520bfa
 girih        fast   512   elf/elf64-x86_64-sparse.elf                  72795b1cdc12f7ece7985785021c57e3215da1066c24eac8e91add6f6130293e

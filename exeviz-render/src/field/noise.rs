@@ -480,9 +480,10 @@ mod tests {
     /// the domain, and it moves no measure onto the boundary.
     ///
     /// Mutation: replacing the body with `t.clamp(0.0, 1.0)` — the answer
-    /// §7.8 rejected — fails the last assertion with `1000 of 1000 samples
-    /// landed on the boundary`, because every one of the out-of-range draws
-    /// piles onto 0.0 or 1.0 instead of folding back inside.
+    /// §7.8 rejected — fails with
+    /// `assertion failed: (fold_unit(1.1) - 0.9).abs() < 1e-12`, and would have
+    /// failed the pile-up count below too: every out-of-range draw lands on 0.0
+    /// or 1.0 instead of folding back inside.
     #[test]
     fn the_fold_reflects_rather_than_clamping() {
         // Identity on the domain, to the bit.

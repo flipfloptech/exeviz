@@ -243,10 +243,10 @@ mod tests {
     /// this one defends is the *seam*, which is the only thing the move could
     /// have broken.
     ///
-    /// Mutation: dropping `.min(MAX_ORDER)` from [`d2xy`] fails the last
-    /// assertion with `left: (63, 0), right: (4095, 0)` — the plate would fold
-    /// a 4 KiB file onto a 4096² lattice at any order a caller mistyped, which
-    /// the private function's own clamp used to prevent.
+    /// Mutation: dropping `.min(MAX_ORDER)` from [`d2xy`] fails with
+    /// `left: (0, 1), right: (1, 0)` — the plate would fold onto a finer
+    /// lattice at any order a caller mistyped, which the private function's own
+    /// clamp used to prevent.
     #[test]
     fn the_promoted_curve_is_the_one_this_plate_had() {
         for order in MIN_ORDER..=MAX_ORDER {

@@ -73,7 +73,7 @@ use exeviz_render::flatness::{self, Flatness};
 use exeviz_render::plate::RenderOpts;
 use exeviz_render::plates::{self, PlateRef};
 use exeviz_render::png::{self, PngMetadata};
-use support::{fixtures_dir, scratch, EXEVIZ, GOLDEN_TOOL_VERSION};
+use support::{fixtures_dir, scratch, CAP_SIZE_WITNESSES, EXEVIZ, GOLDEN_TOOL_VERSION};
 
 const REGENERATE: &str = "regenerate with: cargo test -p exeviz-cli --test golden_images \
                           -- --ignored regenerate";
@@ -399,6 +399,13 @@ fn plan() -> Vec<(PlateRef, Set, u32, String)> {
             DEFAULT_SIZE,
             DEFAULT_SIZE_FIXTURE.to_owned(),
         ));
+        // §12.3's size witnesses: the same fixture at the other size, so both
+        // answers are committed rather than one and an inference.
+        for (id, fixture) in CAP_SIZE_WITNESSES {
+            if plate.id() == id && fixture != DEFAULT_SIZE_FIXTURE {
+                rows.push((*plate, Set::Full, DEFAULT_SIZE, fixture.to_owned()));
+            }
+        }
     }
     // The sweep is the registry head's alone (§11.3).
     let tapestry = plates::default();
@@ -446,6 +453,14 @@ fn measure(plan: &[(PlateRef, Set, u32, String)]) -> Tables {
     // shape for every input, and a row per fixture would be 132 near-identical
     // lines nobody reads.
     let mut provenance_seen: Vec<(&str, u32)> = Vec::new();
+    // …**plus one per distinct `exeviz:caps` value a plate produces**, which is
+    // the half §12.3 added and the table could not previously express. A cap
+    // that starts binding on a committed fixture must move a golden; with only
+    // the first-fixture rule it moves one *only if it binds on that fixture*,
+    // so a plate could gain a whole cap silently. Keyed on the value rather
+    // than on the fixture, so the table grows by one line per distinct answer
+    // and not by one per input.
+    let mut caps_seen: Vec<(&str, String)> = Vec::new();
 
     for (plate, set, size, fixture) in plan {
         let (plate, set, size, fixture) = (*plate, *set, *size, fixture.clone());
@@ -460,14 +475,27 @@ fn measure(plan: &[(PlateRef, Set, u32, String)]) -> Tables {
                 .clone()
                 .unwrap_or_else(|| "error".to_owned()),
         });
-        if rendered.pixels.is_some() && !provenance_seen.contains(&(plate.id(), size)) {
-            provenance_seen.push((plate.id(), size));
-            provenance.push(ProvenanceRow {
-                plate: plate.id(),
-                size,
-                fixture: fixture.clone(),
-                chunks: rendered.chunks,
-            });
+        if rendered.pixels.is_some() {
+            let caps = rendered
+                .chunks
+                .iter()
+                .find(|(key, _)| key == "exeviz:caps")
+                .map_or_else(String::new, |(_, value)| value.clone());
+            let first_at_size = !provenance_seen.contains(&(plate.id(), size));
+            let new_report = !caps_seen.contains(&(plate.id(), caps.clone()));
+            let witness = CAP_SIZE_WITNESSES
+                .iter()
+                .any(|(id, name)| *id == plate.id() && *name == fixture);
+            if first_at_size || new_report || witness {
+                provenance_seen.push((plate.id(), size));
+                caps_seen.push((plate.id(), caps));
+                provenance.push(ProvenanceRow {
+                    plate: plate.id(),
+                    size,
+                    fixture: fixture.clone(),
+                    chunks: rendered.chunks,
+                });
+            }
         }
         if set == Set::Fast {
             if let Some(measured) = rendered.flatness {
@@ -1002,6 +1030,117 @@ fn provenance_rows_are_in_the_normative_key_order() {
         assert!(!keys.contains(&"exeviz:chords_capped"));
         assert!(!keys.contains(&"exeviz:sections_merged"));
     }
+}
+
+/// §12.3's size obligation, held mechanically: every declared witness has a
+/// committed provenance row at **both** sizes, and the two rows disagree.
+///
+/// The second half is what makes the first worth having. A witness whose two
+/// rows carry the same `exeviz:caps` is a witness to nothing — it would sit in
+/// the list looking like evidence while proving that the answer does *not*
+/// vary — so this fails on it, which is the mis-declaration a reviewer cannot
+/// see by reading the list.
+///
+/// Mutation: commenting out the committed `orrery 2048 …-sparse.elf` row —
+/// which is what the table would look like if the plan never rendered the
+/// witness at that size — fails with `no provenance row for orrery on
+/// elf/elf64-x86_64-sparse.elf at 2048²; regenerate with: …`. That is exactly
+/// the missing row the design says the table cannot notice on its own.
+///
+/// Note what the mutation is *not*: dropping the witness rows from `plan()`
+/// leaves this test green, because the committed table still has them. That is
+/// correct and worth saying — this test reads the *committed* artifact, so the
+/// defect it defends against is a missing row rather than a missing render,
+/// and the two are separated by the regeneration step.
+#[test]
+fn every_cap_size_witness_is_committed_at_both_sizes_and_they_disagree() {
+    let provenance = read_golden("provenance.txt");
+    for (plate, fixture) in CAP_SIZE_WITNESSES {
+        let mut reports = Vec::new();
+        for size in [FAST_SIZE, DEFAULT_SIZE] {
+            let prefix = format!("{plate:<12} {size:<5} {fixture:<44} ");
+            let row = provenance
+                .iter()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| {
+                    panic!("no provenance row for {plate} on {fixture} at {size}²; {REGENERATE}")
+                });
+            let caps = row
+                .split(';')
+                .find_map(|field| field.strip_prefix("exeviz:caps="))
+                .unwrap_or("")
+                .to_owned();
+            reports.push((size, caps));
+        }
+        assert_ne!(
+            reports[0].1, reports[1].1,
+            "{plate} on {fixture} reports `{}` at both {}² and {}², so it is not a size witness \
+             and should not be declared one (§12.3)",
+            reports[0].1, reports[0].0, reports[1].0
+        );
+    }
+}
+
+/// Every distinct `exeviz:caps` value a plate produces over the plan is
+/// witnessed by a committed provenance row.
+///
+/// §12.3: "a cap that binds only at a size the golden set never renders is a
+/// cap whose reporting is untested, and the golden diff will not say so."
+/// This is the half of that the table *can* check: within the plan, a cap that
+/// starts binding produces a value nothing has a row for, and the row is then
+/// missing.
+///
+/// Mutation: commenting out the committed `orrery 512 …-sparse.elf` row fails
+/// with `orrery produces exeviz:caps=orrery_stipple on
+/// elf/elf64-x86_64-sparse.elf at 512² and no committed row carries it;
+/// regenerate with: …`. As above, the mutation is on the committed table
+/// rather than on `measure`, because this test re-renders the plan and
+/// compares it against what is on disk.
+#[test]
+fn every_distinct_cap_report_has_a_provenance_row() {
+    let (_, _, _) = fast_tables();
+    let committed = read_golden("provenance.txt");
+    let mut produced: Vec<(&str, u32, String, String)> = Vec::new();
+    for (plate, _set, size, fixture) in plan_for(Some(Set::Fast)) {
+        let rendered = render(plate, &fixture, size);
+        if rendered.pixels.is_none() {
+            continue;
+        }
+        let caps = rendered
+            .chunks
+            .iter()
+            .find(|(key, _)| key == "exeviz:caps")
+            .map_or_else(String::new, |(_, value)| value.clone());
+        produced.push((plate.id(), size, fixture, caps));
+    }
+    for (plate, size, fixture, caps) in &produced {
+        let needle = if caps.is_empty() {
+            String::new()
+        } else {
+            format!("exeviz:caps={caps}")
+        };
+        let witnessed = committed.iter().any(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            fields.first() == Some(plate)
+                && fields.get(1) == Some(&size.to_string().as_str())
+                && (if needle.is_empty() {
+                    !line.contains("exeviz:caps=")
+                } else {
+                    line.contains(&needle)
+                })
+        });
+        assert!(
+            witnessed,
+            "{plate} produces exeviz:caps={caps} on {fixture} at {size}² and no committed row \
+             carries it; {REGENERATE}"
+        );
+    }
+    // …and the check is not vacuous: at least one plate really does report a
+    // cap somewhere in the fast set, so the loop above has something to find.
+    assert!(
+        produced.iter().any(|(_, _, _, caps)| !caps.is_empty()),
+        "no plate binds a cap on any fast-set fixture, so this test asserts nothing"
+    );
 }
 
 /// The pixel golden is a promise about the picture a *consumer* receives, so

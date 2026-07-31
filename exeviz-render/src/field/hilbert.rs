@@ -122,8 +122,13 @@ mod tests {
     /// than exhaustively: order 12 alone is 16.7 M indices and order 16 is
     /// 4.3 G, which is a fuzzing budget and not a unit test's.
     ///
-    /// Mutation: dropping the `core::mem::swap` in the `ry == 0` branch fails
-    /// here at `k=6: d=2 collides at (0, 1)`.
+    /// Mutation: `t /= 4` → `t /= 2`, which reads two bits of the index where
+    /// the construction reads one quadrant's worth, fails here at
+    /// `k=2: d=8 collides at (0, 0)`. (Dropping the `core::mem::swap` in the
+    /// `ry == 0` branch does **not** fail this test — it produces a different
+    /// curve that is still a bijection, and is caught by the adjacency test
+    /// below instead. Worth recording: the obvious mutation is not the one
+    /// this assertion catches.)
     #[test]
     fn d2xy_is_a_bijection_at_every_order_a_plate_uses() {
         for order in 1..=11 {
@@ -154,7 +159,9 @@ mod tests {
     /// available statement about an order too large to enumerate as a set.
     ///
     /// Mutation: replacing `t / 2` with `t / 4` in `rx` fails at
-    /// `k=6: d=1 jumped from (0, 0) to (1, 1)`.
+    /// `k=6: d=4 jumped from (1, 0) to (1, 3)`. Dropping the
+    /// `core::mem::swap` — the mutation the bijection test above cannot see —
+    /// fails here too.
     #[test]
     fn consecutive_indices_differ_by_one_step() {
         for order in PLATE_ORDERS {
@@ -235,8 +242,10 @@ mod tests {
     /// clamps and an index past the end wraps, rather than shifting a `u32` by
     /// 32 or indexing off the grid.
     ///
-    /// Mutation: dropping `order.min(MAX_ORDER)` from [`side`] panics here
-    /// with `attempt to shift left with overflow` at order 32.
+    /// Mutation: dropping `order.min(MAX_ORDER)` from [`side`] fails here with
+    /// `left: 131072, right: 65536` at `side(MAX_ORDER + 1)` — the shift runs
+    /// past the lattice this module answers for, and at order 32 it would
+    /// overflow the shift itself.
     #[test]
     fn the_domain_is_the_types_rather_than_a_plates_ceiling() {
         assert_eq!(side(MAX_ORDER), 65_536);

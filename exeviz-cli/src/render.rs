@@ -44,8 +44,8 @@ use std::path::{Path, PathBuf};
 
 use exeviz_core::analysis;
 use exeviz_core::discovery;
-use exeviz_core::features::{Features, FEATURES_FORMAT_VERSION};
-use exeviz_render::plate::RenderOpts;
+use exeviz_core::features::{Features, WarningCode, FEATURES_FORMAT_VERSION};
+use exeviz_render::plate::{RenderOpts, Tier};
 use exeviz_render::plates::{self, PlateRef};
 use exeviz_render::png::{self, PngMetadata};
 
@@ -69,6 +69,10 @@ pub(crate) fn run(args: &RenderArgs) -> Result<(), CliError> {
     let selection = select_plates(args.plate.as_deref())?;
     let source = source(args)?;
     let features = source.features()?;
+    // §7.1's tier gating, which needs the analysis and so cannot live in
+    // `select_plates`: a `Tier::Code` plate reached with an empty code tier is
+    // an input error, and `--plate all` skips it with one stderr line.
+    let selection = gate_by_tier(selection, &features, all)?;
     let opts = RenderOpts::new(args.size, !args.no_furniture);
 
     if let Some(path) = &args.emit_features {
@@ -126,8 +130,95 @@ fn render_error(plate: PlateRef, error: &exeviz_render::RenderError) -> CliError
 }
 
 // ---------------------------------------------------------------------------
-// Plate selection (§8.2)
+// Plate selection (§8.2) and tier gating (§7.1)
 // ---------------------------------------------------------------------------
+
+/// §7.1's `Tier` gating, applied once the analysis is in hand.
+///
+/// > `Tier::Code` — `specimen`, `interference`, `orrery`, `loom`, `score`,
+/// > `murmuration`. Each of these *is* a construction over functions or call
+/// > edges; with `code.functions` empty there is no organism, no flock and no
+/// > music, only an empty frame with a caption. … Reaching one with an empty
+/// > code tier for a reason the user did not choose — an unsupported ISA, a
+/// > container whose executable sections did not decode — is an **input error
+/// > (exit 3)** whose message names **the plate, the reason, and the byte-tier
+/// > plates that would work**.
+///
+/// Two behaviours, and the difference is whether the user named the plate:
+///
+/// * a **named** `Tier::Code` plate on a code-less input is that input error,
+///   with all three required parts in the message;
+/// * **`--plate all`** "renders every registered plate whose `requires()` the
+///   input satisfies, in registry order, and prints one stderr line naming any
+///   plate it skipped and why" — a skip, not a failure, because the user asked
+///   for whatever could be drawn.
+///
+/// This is "a deliberate amendment to §9.2's blanket 'exit 0 for unsupported
+/// ISAs': with two plates, both could draw Tier 1; with twelve, refusing to
+/// draw an empty flock is more honest than drawing one."
+///
+/// # Errors
+/// [`CliError::Input`] (exit 3) for the named case.
+fn gate_by_tier(
+    selection: Vec<PlateRef>,
+    features: &Features,
+    all: bool,
+) -> Result<Vec<PlateRef>, CliError> {
+    if !features.code.functions.is_empty() {
+        return Ok(selection);
+    }
+    let mut kept = Vec::with_capacity(selection.len());
+    for plate in selection {
+        if plate.requires() == Tier::Bytes {
+            kept.push(plate);
+        } else if all {
+            eprintln!(
+                "exeviz: skipping the {} plate: {} (§7.1)",
+                plate.id(),
+                empty_code_reason(features)
+            );
+        } else {
+            return Err(CliError::Input(format!(
+                "the {} plate needs a code tier and this input has none: {}. \
+                 These plates render from the byte tier alone: {} (§7.1)",
+                plate.id(),
+                empty_code_reason(features),
+                byte_tier_ids().join(", ")
+            )));
+        }
+    }
+    Ok(kept)
+}
+
+/// Why the code tier is empty, from the analysis's own warnings (§3.7).
+///
+/// The message §7.1 requires has three parts and this is the second. It is
+/// read off `Features` rather than guessed: an unsupported ISA and a container
+/// whose executable sections did not decode are the two cases the design names,
+/// and both leave a warning. The fallback says what is actually known —
+/// no functions were discovered — rather than inventing a cause.
+fn empty_code_reason(features: &Features) -> &'static str {
+    let has = |code: WarningCode| features.warnings.iter().any(|warning| warning.code == code);
+    if has(WarningCode::UnsupportedIsaTier2) {
+        "Tier 2 disassembly is not available for this architecture (§9.2)"
+    } else if has(WarningCode::SuspectedPacker) {
+        "the input looks packed, so its executable sections did not decode (§9.3)"
+    } else if has(WarningCode::DecodeErrors) {
+        "its executable sections did not decode (§9.4)"
+    } else if has(WarningCode::RawSalvage) {
+        "raw salvage skips container identification, so no function was found (§4.10)"
+    } else {
+        "no function was discovered in it"
+    }
+}
+
+/// The byte-tier plate ids, for the message above.
+fn byte_tier_ids() -> Vec<&'static str> {
+    plates::renderable(false)
+        .into_iter()
+        .map(|plate| plate.id())
+        .collect()
+}
 
 /// Resolve `--plate` against the registry (§7.1, §8.2).
 ///

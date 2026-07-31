@@ -1,0 +1,411 @@
+//! The running border: four straight interlace runs and a woven octagram
+//! medallion at each corner (design §7.14).
+//!
+//! Each run is two zig-zag strands that cross on the band's centreline. The
+//! runs start and end *on* a crossing, flush with the corner medallion's
+//! square, which is how a real border turns a corner: the running motif stops
+//! and a knot takes over. Both the runs and the medallions carry an **even**
+//! number of crossings, so the alternation closes on itself, and the repeat is
+//! pinned to the band's own width so the border motif is always finer than the
+//! field's.
+//!
+//! (A single mitred interlace loop around the panel is geometrically defensible
+//! and visually a mess; that is why this is four runs and four knots.)
+//!
+//! # The inscription band
+//!
+//! `FurnitureMode::Integral` (§7.4.5): "girih carries an inscription band in
+//! the border". With furniture on, the **bottom run** is omitted here and the
+//! caller sets the caption in the strip it leaves — the two corner medallions
+//! still turn the corners, so the border reads as a band that changes register
+//! rather than as a band with a piece missing.
+
+use tiny_skia::{LineCap, LineJoin, Stroke};
+
+use crate::canvas::{polygon_path, polyline_path, Canvas, Point};
+
+use super::scheme::Ink;
+
+/// Index of the bottom run in [`draw`]'s side table — the one the inscription
+/// replaces.
+pub(super) const BOTTOM_RUN: usize = 2;
+
+/// Fewest repeats a run may have; below this the motif is a knot, not a run.
+const MIN_PERIODS: u32 = 2;
+
+/// Most repeats a run may have.
+///
+/// A bound rather than a taste: the strand arrays are sized from it, and the
+/// repeat is derived from an import count, so a hostile sidecar must not be
+/// able to ask for four billion vertices (§9.6 reserves panics for our own
+/// bugs, and an allocation failure is not one). At the band widths §7.14 uses
+/// this is far past the point where the motif stops being legible anyway.
+const MAX_PERIODS: u32 = 64;
+
+fn band_stroke(width: f64) -> Stroke {
+    Stroke {
+        width: if width.is_finite() && width > 0.0 {
+            #[allow(clippy::cast_possible_truncation)]
+            let width = width as f32;
+            width
+        } else {
+            0.0
+        },
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Miter,
+        miter_limit: 24.0,
+        ..Stroke::default()
+    }
+}
+
+fn unit(from: Point, to: Point) -> (f64, f64) {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let len = (dx * dx + dy * dy).sqrt().max(1e-9);
+    (dx / len, dy / len)
+}
+
+fn intersect(a0: Point, a1: Point, b0: Point, b1: Point) -> Option<(Point, f64)> {
+    let r = (a1.x - a0.x, a1.y - a0.y);
+    let s = (b1.x - b0.x, b1.y - b0.y);
+    let den = r.0 * s.1 - r.1 * s.0;
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let w = (b0.x - a0.x, b0.y - a0.y);
+    let t = (w.0 * s.1 - w.1 * s.0) / den;
+    let u = (w.0 * r.1 - w.1 * r.0) / den;
+    if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    Some((Point::new(a0.x + r.0 * t, a0.y + r.1 * t), t))
+}
+
+/// One crossing of the octagram: which side of square A it sits on, how far
+/// along that side, where it is, and the two strand directions through it.
+type MedallionCrossing = (usize, f64, Point, (f64, f64), (f64, f64));
+
+/// One run of the border, in its own frame: where it starts, the direction of
+/// travel, and the direction away from the panel.
+type Side = (Point, (f64, f64), (f64, f64));
+
+/// The two strokes and the two overshoots every border mark is drawn with.
+struct Pen {
+    outline: Stroke,
+    fill: Stroke,
+    lap: f64,
+    reach: f64,
+}
+
+fn stroke_strand(canvas: &mut Canvas, pen: &Pen, points: &[Point], ink: &Ink) {
+    if let Some(path) = polyline_path(points) {
+        canvas.stroke_path_with_stroke(&path, ink.band_edge, &pen.outline);
+    }
+}
+
+fn fill_strand(canvas: &mut Canvas, pen: &Pen, points: &[Point], ink: &Ink) {
+    if let Some(path) = polyline_path(points) {
+        canvas.stroke_path_with_stroke(&path, ink.border_band, &pen.fill);
+    }
+}
+
+/// Redraw one strand across a crossing, so that it passes over the other.
+///
+/// The fill runs a hair further than its outline (`lap`), so the outline's butt
+/// end cannot leave a tick across the band.
+fn over_pass(canvas: &mut Canvas, pen: &Pen, at: Point, dir: (f64, f64), ink: &Ink) {
+    let a = Point::new(at.x - dir.0 * pen.reach, at.y - dir.1 * pen.reach);
+    let b = Point::new(at.x + dir.0 * pen.reach, at.y + dir.1 * pen.reach);
+    let far = pen.reach + pen.lap;
+    let c = Point::new(at.x - dir.0 * far, at.y - dir.1 * far);
+    let d = Point::new(at.x + dir.0 * far, at.y + dir.1 * far);
+    if let Some(path) = polyline_path(&[a, b]) {
+        canvas.stroke_path_with_stroke(&path, ink.band_edge, &pen.outline);
+    }
+    if let Some(path) = polyline_path(&[c, d]) {
+        canvas.stroke_path_with_stroke(&path, ink.border_band, &pen.fill);
+    }
+}
+
+/// A woven octagram: two squares at 45° to each other, interlaced. Eight
+/// crossings, so the alternation closes.
+fn medallion(canvas: &mut Canvas, pen: &Pen, centre: Point, radius: f64, ink: &Ink, phase: bool) {
+    let corners = |offset: f64| -> Vec<Point> {
+        let mut out: Vec<Point> = (0..4)
+            .map(|k| {
+                let angle = core::f64::consts::TAU * (f64::from(k) / 4.0) + offset;
+                Point::new(
+                    centre.x + radius * libm::cos(angle),
+                    centre.y + radius * libm::sin(angle),
+                )
+            })
+            .collect();
+        out.push(out[0]);
+        out
+    };
+    let square_a = corners(0.0);
+    let square_b = corners(core::f64::consts::TAU / 8.0);
+
+    stroke_strand(canvas, pen, &square_a, ink);
+    stroke_strand(canvas, pen, &square_b, ink);
+    fill_strand(canvas, pen, &square_a, ink);
+    fill_strand(canvas, pen, &square_b, ink);
+
+    // Crossings in order along square A; eight of them, so alternating closes.
+    let mut crossings: Vec<MedallionCrossing> = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            if let Some((point, t)) =
+                intersect(square_a[i], square_a[i + 1], square_b[j], square_b[j + 1])
+            {
+                crossings.push((
+                    i,
+                    t,
+                    point,
+                    unit(square_a[i], square_a[i + 1]),
+                    unit(square_b[j], square_b[j + 1]),
+                ));
+            }
+        }
+    }
+    crossings.sort_by(|x, y| {
+        x.0.cmp(&y.0)
+            .then(x.1.partial_cmp(&y.1).unwrap_or(core::cmp::Ordering::Equal))
+    });
+    for (index, (_, _, point, dir_a, dir_b)) in crossings.iter().enumerate() {
+        let a_over = (index % 2 == 0) != phase;
+        over_pass(
+            canvas,
+            pen,
+            *point,
+            if a_over { *dir_a } else { *dir_b },
+            ink,
+        );
+    }
+}
+
+/// An eight-pointed gilded pip.
+fn pip(canvas: &mut Canvas, at: Point, radius: f64, ink: &Ink) {
+    let mut poly = Vec::with_capacity(8);
+    for k in 0..8 {
+        let angle = core::f64::consts::TAU * f64::from(k) / 8.0;
+        let rad = if k % 2 == 0 { radius } else { radius * 0.40 };
+        poly.push(Point::new(
+            at.x + rad * libm::cos(angle),
+            at.y + rad * libm::sin(angle),
+        ));
+    }
+    if let Some(path) = polygon_path(&poly) {
+        canvas.fill_path(&path, ink.gold);
+    }
+}
+
+/// Everything one border draw needs that is not a colour.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Geometry {
+    /// Canvas edge, in pixels.
+    pub size: f64,
+    /// Distance from the canvas edge to the outside of the band.
+    pub outer: f64,
+    /// Band width.
+    pub width: f64,
+    /// Repeats along one run — pinned to the band's own width by the caller.
+    pub periods: u32,
+    /// Strap width inside the band.
+    pub band: f64,
+    /// Outline width.
+    pub edge: f64,
+    /// Weave phase: `true` swaps which strand passes over.
+    pub phase: bool,
+    /// The run to omit, for the inscription band (§7.4.5).
+    pub omit_run: Option<usize>,
+}
+
+/// Draw the border into the annulus between `outer` and `outer + width`.
+pub(super) fn draw(canvas: &mut Canvas, geometry: Geometry, ink: &Ink) {
+    let Geometry {
+        size,
+        outer,
+        width,
+        periods,
+        band,
+        edge,
+        phase,
+        omit_run,
+    } = geometry;
+
+    let mid = outer + width / 2.0;
+    let amplitude = (width / 2.0 - band / 2.0 - edge * 1.8).max(width * 0.10);
+    let pen = Pen {
+        outline: band_stroke(band + 2.0 * edge),
+        fill: band_stroke(band),
+        lap: edge * 1.8,
+        reach: band * 1.5 + edge * 2.0,
+    };
+
+    let lo = outer + width;
+    let hi = size - outer - width;
+    let run_length = hi - lo;
+    if run_length <= width {
+        return;
+    }
+    let periods = periods.clamp(MIN_PERIODS, MAX_PERIODS);
+    let step = run_length / f64::from(periods);
+
+    // The four straight runs. Each is described in its own frame: `along` is
+    // the direction of travel and `out` points away from the panel.
+    let sides: [Side; 4] = [
+        (Point::new(lo, mid), (1.0, 0.0), (0.0, -1.0)),
+        (Point::new(size - mid, lo), (0.0, 1.0), (1.0, 0.0)),
+        (Point::new(hi, size - mid), (-1.0, 0.0), (0.0, 1.0)),
+        (Point::new(mid, hi), (0.0, -1.0), (-1.0, 0.0)),
+    ];
+
+    for (index, (start, along, out)) in sides.into_iter().enumerate() {
+        if omit_run == Some(index) {
+            continue;
+        }
+        let mut strand_a = Vec::with_capacity(periods as usize * 2 + 1);
+        let mut strand_b = Vec::with_capacity(periods as usize * 2 + 1);
+        for n in 0..=(periods * 2) {
+            let s = step * f64::from(n) / 2.0;
+            let swing = if n % 2 == 0 {
+                0.0
+            } else if n % 4 == 1 {
+                amplitude
+            } else {
+                -amplitude
+            };
+            let base = Point::new(start.x + along.0 * s, start.y + along.1 * s);
+            strand_a.push(Point::new(base.x + out.0 * swing, base.y + out.1 * swing));
+            strand_b.push(Point::new(base.x - out.0 * swing, base.y - out.1 * swing));
+        }
+        stroke_strand(canvas, &pen, &strand_a, ink);
+        stroke_strand(canvas, &pen, &strand_b, ink);
+        fill_strand(canvas, &pen, &strand_a, ink);
+        fill_strand(canvas, &pen, &strand_b, ink);
+
+        // Crossings sit where the two strands are both on the centreline.
+        for n in 0..=periods {
+            let slot = n as usize * 2;
+            let at = Point::new(
+                start.x + along.0 * step * f64::from(n),
+                start.y + along.1 * step * f64::from(n),
+            );
+            let a_over = (n % 2 == 0) != phase;
+            let strand = if a_over { &strand_a } else { &strand_b };
+            let from = strand[slot.saturating_sub(1).min(strand.len() - 1)];
+            let to = strand[(slot + 1).min(strand.len() - 1)];
+            if from.distance(to) < 1e-9 {
+                continue;
+            }
+            over_pass(canvas, &pen, at, unit(from, to), ink);
+        }
+
+        // A gilded pip in each eye of the interlace.
+        for n in 0..periods {
+            let at = Point::new(
+                start.x + along.0 * step * (f64::from(n) + 0.5),
+                start.y + along.1 * step * (f64::from(n) + 0.5),
+            );
+            pip(canvas, at, amplitude * 0.40, ink);
+        }
+    }
+
+    // Corner medallions: the knot that turns the corner.
+    let radius = width / 2.0 - band / 2.0 - edge * 1.5;
+    for (cx, cy) in [
+        (mid, mid),
+        (size - mid, mid),
+        (size - mid, size - mid),
+        (mid, size - mid),
+    ] {
+        medallion(canvas, &pen, Point::new(cx, cy), radius, ink, phase);
+        pip(canvas, Point::new(cx, cy), amplitude * 0.55, ink);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plates::girih::scheme::{Ink, SCHEMES};
+
+    fn geometry(omit_run: Option<usize>) -> Geometry {
+        Geometry {
+            size: 512.0,
+            outer: 16.0,
+            width: 30.0,
+            periods: 12,
+            band: 5.0,
+            edge: 1.2,
+            phase: false,
+            omit_run,
+        }
+    }
+
+    fn drawn(geometry: Geometry) -> Canvas {
+        let mut canvas = Canvas::new(512).expect("a canvas");
+        canvas.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
+        draw(&mut canvas, geometry, &Ink::resolve(&SCHEMES[0]));
+        canvas
+    }
+
+    /// How much ink a horizontal strip of the canvas carries.
+    fn marked_in_rows(canvas: &Canvas, rows: core::ops::Range<u32>) -> usize {
+        let width = canvas.size() as usize;
+        canvas
+            .pixmap()
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(index, pixel)| {
+                let y = (index / width) as u32;
+                rows.contains(&y) && (pixel.red(), pixel.green(), pixel.blue()) != (0, 0, 0)
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_border_draws_on_all_four_sides() {
+        let canvas = drawn(geometry(None));
+        assert!(marked_in_rows(&canvas, 16..46) > 500, "no top run");
+        assert!(marked_in_rows(&canvas, 466..496) > 500, "no bottom run");
+    }
+
+    #[test]
+    fn omitting_a_run_clears_the_strip_the_inscription_uses() {
+        // §7.4.5's inscription band: the bottom run is omitted and the corner
+        // medallions stay, so the strip is empty *between* the corners.
+        let full = drawn(geometry(None));
+        let omitted = drawn(geometry(Some(BOTTOM_RUN)));
+        let middle = 466..496;
+        assert!(
+            marked_in_rows(&omitted, middle.clone()) < marked_in_rows(&full, middle),
+            "omitting the bottom run did not remove any ink"
+        );
+        // The other three runs are untouched.
+        assert!(marked_in_rows(&omitted, 16..46) > 500, "the top run moved");
+    }
+
+    #[test]
+    fn a_degenerate_band_draws_nothing_rather_than_panicking() {
+        let mut canvas = Canvas::new(512).expect("a canvas");
+        let ink = Ink::resolve(&SCHEMES[0]);
+        for (outer, width, periods) in [(0.0, 0.0, 0), (250.0, 200.0, 3), (10.0, 4.0, u32::MAX)] {
+            draw(
+                &mut canvas,
+                Geometry {
+                    size: 512.0,
+                    outer,
+                    width,
+                    periods,
+                    band: 2.0,
+                    edge: 0.5,
+                    phase: true,
+                    omit_run: None,
+                },
+                &ink,
+            );
+        }
+    }
+}

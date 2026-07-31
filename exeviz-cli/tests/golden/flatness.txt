@@ -36,3 +36,7 @@ tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64  1322
 tapestry     elf/elf64-x86_64-codegen.elf                    2.374   71.95  13225  MF
 tapestry     elf/elf64-x86_64-sparse.elf                     4.594   45.76  13225  MF
 tapestry     pe/pe64-x86_64.exe                              1.126   86.84  13225  MF
+girih        elf/elf64-x86_64-dyn.elf                       43.098   31.90  15376  MF
+girih        elf/elf64-x86_64-codegen.elf                   33.922   37.28  15376  MF
+girih        elf/elf64-x86_64-sparse.elf                    54.096   30.72  15376  MF
+girih        pe/pe64-x86_64.exe                             49.085   35.71  15376  MF

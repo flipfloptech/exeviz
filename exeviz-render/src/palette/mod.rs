@@ -199,6 +199,23 @@ impl Oklch {
     }
 }
 
+/// Is this colour inside sRGB with no gamut mapping at all? (§7.4.2.)
+///
+/// Test-only, and `pub(crate)` so that a **plate's own authored palette** can be
+/// held to the same guard as the eight families: "every anchor of every family
+/// **and every authored palette in `plates/*/`** stays inside sRGB at all 25 hue
+/// nudges lane 1 can produce and at the chroma perturbation's bound". An anchor
+/// that needs mapping is drawn desaturated, so the value someone signs off in
+/// print would not be the value drawn.
+///
+/// Adding it is not a [`FOUNDATION_VERSION`](crate::FOUNDATION_VERSION) event:
+/// a `#[cfg(test)]` item is not compiled into a shipping build, so it provably
+/// cannot move a pixel in any plate (PR plan, Phase A item 3).
+#[cfg(test)]
+pub(crate) fn is_in_gamut(color: Oklch) -> bool {
+    convert::is_in_gamut(color)
+}
+
 /// Wrap an angle into `[0, 360)`.
 ///
 /// `rem_euclid` is exact remainder arithmetic, not a transcendental.

@@ -301,8 +301,23 @@ struct Claim {
 /// §12.3", a vocabulary in which this bound has no entry. The tapestry's one
 /// §12.3 row — `cells ≤ 4^11` — *is* reported, as `tapestry_cells`
 /// ([`CellGeometry::cells_capped`], [`super::CAP_CELLS`]); this one is a
-/// defence against a hand-edited sidecar's cost, changes no pixel when it
-/// binds, and names nothing for a consumer to read.
+/// defence against a hand-edited sidecar's cost, and it names nothing for a
+/// consumer to read.
+///
+/// **What is not claimed: that a render on which this bound binds looks the
+/// same as one without it.** An earlier version of this comment said the plate
+/// draws nothing differently, and that is untested and probably false — the
+/// selection rule below holds a claim *out of the tally at that cell*, so the
+/// cell's majority owner can differ, and a different owner is a different seam
+/// (§7.3.7) and therefore different pixels. What the tests here do establish is
+/// narrower and is the part the design needs: the candidate set stays bounded
+/// and every cell still has an owner when it binds
+/// (`the_candidate_set_is_bounded_however_many_claims_overlap`), it does not
+/// bind at 64 claims or on disjoint real analysis output
+/// (`the_cap_does_not_bind_below_its_own_threshold`), and reaching it at all
+/// needs sections whose *file* ranges overlap or a hand-edited sidecar, since
+/// §4.4.2's first-claim byte ownership stops distinct functions from
+/// overlapping in VA space.
 ///
 /// **Selection rule.** Claims are considered strictly in sweep order —
 /// `(start asc, end asc, function asc)`, the total order [`OwnerSweep::new`]
@@ -350,8 +365,10 @@ pub(super) struct OwnerSweep {
     /// Which entries of `tally` the current cell touched, so the reset is
     /// `O(|active|)` and not `O(functions)`.
     touched: Vec<u32>,
-    /// Did [`MAX_CELL_CANDIDATE_CLAIMS`] ever bind? Observable by tests; the
-    /// plate draws nothing differently when it does.
+    /// Did [`MAX_CELL_CANDIDATE_CLAIMS`] ever bind? Observable by tests, and
+    /// read by nothing the plate draws — which is *not* the same as the
+    /// picture being unchanged when it binds; see
+    /// [`MAX_CELL_CANDIDATE_CLAIMS`] on what is and is not known there.
     capped: bool,
 }
 

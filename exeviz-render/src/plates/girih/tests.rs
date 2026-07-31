@@ -835,6 +835,16 @@ fn rosettes_are_the_largest_compartments_and_not_the_highest_class() {
 ///   `girih_corpus.rs`, which checks the render and the probe agree on all 20+
 ///   fixtures.
 ///
+/// What this test deliberately does **not** assert is
+/// `stats.caps == panel.caps()`: [`Panel::stats`] calls [`Panel::caps`] on the
+/// same panel, so that comparison restates the call graph and cannot fail. The
+/// value here is the pair it *does* assert — an empty report **and** measured
+/// headroom, from the same panel, at the parameter extremes. The render-versus-
+/// probe agreement is worth asserting only where the two build their panels
+/// independently, which is `girih_corpus.rs` (`girih::describe` and
+/// `Girih::render`, one fixture at a time) and `girih.rs`'s canvas-size test
+/// (where `describe` has no size to take, so it is a size-free oracle).
+///
 /// The plate's own bounds decide the headroom: `across ≤ 16.5` gives a built
 /// radius of about 26 tile edges, and the 8,192-tile cap needs about 70.
 /// Measured at the densest reachable panel on this build: **26% / 19% / 19%**
@@ -860,11 +870,6 @@ fn no_cap_can_bind_at_the_shipped_parameter_range() {
                 let panel = Panel::build(&params);
                 let stats = panel.stats(&params);
                 assert!(stats.caps.is_empty(), "a cap bound: {:?}", stats.caps);
-                // The probe and the render report the one value: `stats.caps`
-                // *is* `Panel::caps`, which is what `Plate::render` hands back
-                // (§7.4.4). Asserted here because these parameters are the
-                // ones no fixture reaches, so `girih_corpus.rs` cannot.
-                assert_eq!(stats.caps, panel.caps());
                 #[allow(clippy::cast_precision_loss)]
                 let fraction = |value: usize, cap: usize| value as f64 / cap as f64;
                 worst = (

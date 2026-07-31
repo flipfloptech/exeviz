@@ -76,9 +76,20 @@ fn the_composition_does_not_depend_on_the_canvas_size() {
     let features = sample_features();
     let stats = girih::describe(&features).expect("it describes");
     for size in [512_u32, 768, 1024] {
-        let pixmap = render(&features, size, true);
-        assert_eq!(pixmap.width(), size);
-        assert!(distinct_colors(&pixmap) > 32);
+        let rendered = Girih
+            .render(&features, &RenderOpts::new(size, true))
+            .expect("girih renders");
+        assert_eq!(rendered.pixmap.width(), size);
+        assert!(distinct_colors(&rendered.pixmap) > 32);
+        // …and so is the §12.3 report, which §12.3 permits to depend on
+        // `RenderOpts` and which girih's does not: the panel is built in
+        // tiling units from `Params::derive`, so the same sidecar caps the
+        // same way at every canvas. One provenance row per size can therefore
+        // stand for both sizes (§11.3) — for *this* plate, checked here.
+        assert_eq!(
+            rendered.caps, stats.caps,
+            "the panel's caps moved with the canvas at {size}²"
+        );
     }
     // The geometry is computed in tiling units, so `describe` has no size to
     // take — which is the same statement from the other side.

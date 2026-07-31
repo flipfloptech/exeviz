@@ -159,6 +159,13 @@ fn the_plate_is_registered_with_its_documented_identity() {
 ///   failure, one layer further out.
 /// * `order_is_capped` using `>=`: fails at 4,194,304 bytes with `a cap that
 ///   did not bind was reported: ["tapestry_cells"]`.
+/// * a cap made canvas-dependent —
+///   `record_if(geometry.cells_capped && opts.size < 1_024, ..)`, which keeps
+///   every 512² answer right — fails the size-invariance assertion with
+///   `the cell cap is a function of file_size, not of the canvas or the
+///   furniture: left: CapReport { bound: [] } right: CapReport { bound:
+///   ["tapestry_cells"] }`. (`record_if(opts.size >= 2_048, ..)`, the cruder
+///   version, is caught earlier, at the 4,194,305-byte assertion.)
 #[test]
 fn the_cell_cap_is_reported_only_when_it_binds() {
     const FOUR_MIB: u64 = 4 * 1_024 * 1_024;
@@ -194,9 +201,22 @@ fn the_cell_cap_is_reported_only_when_it_binds() {
         "one byte past 4 MiB the cell cap binds and must be reported"
     );
 
+    // **The report is the same at another canvas size, and with the furniture
+    // off.** §12.3 permits a cap to depend on `RenderOpts` (orrery's stipple
+    // budget will), so "this plate's caps come from `Features` alone" is a
+    // claim about *this* plate that has to be checked rather than assumed —
+    // it is what lets one provenance row per size stand for both. One extra
+    // render, varying both axes at once: if either mattered, the report would
+    // move.
+    let elsewhere = render_output(&over, opts(1_024, false));
+    assert_eq!(
+        elsewhere.caps, capped.caps,
+        "the cell cap is a function of file_size, not of the canvas or the furniture"
+    );
+
     // …and it reaches the file, in §7.4.4's slot 11, only in the capped case.
     // Encoded from the pixmaps already rendered above: a k = 11 render is 4.2
-    // million cells and this test does two of them as it is.
+    // million cells and this test does three of them as it is.
     let chunks = |features: &Features, rendered: &RenderOutput| {
         let metadata = PngMetadata::new(features, &Tapestry, &rendered.caps);
         let bytes = png::encode(&rendered.pixmap, &metadata).expect("it encodes");

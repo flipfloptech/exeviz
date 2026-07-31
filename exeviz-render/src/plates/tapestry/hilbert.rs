@@ -57,22 +57,35 @@ pub(super) fn order_for(file_size: u64) -> u32 {
 
 /// Did §12.3's `cells ≤ 4^11 = 4,194,304` cap bind for this file size?
 ///
-/// **The *upper* clamp only.** §12.3's row is a ceiling, so the cap binds when
-/// the order rule asked for a finer grid than [`MAX_ORDER`] and was held to it
-/// — resolution the picture would otherwise have had. [`MIN_ORDER`] is a floor
-/// on a small file, which grants resolution rather than removing it and is not
-/// a §12.3 cap at all.
+/// **The *upper* clamp only, and stated as the clamp rather than as its
+/// current bound.** §12.3's row is a ceiling, so the cap binds exactly when the
+/// order rule asked for a finer grid than [`order_for`] returned — resolution
+/// the picture would otherwise have had. Comparing the two functions rather
+/// than comparing against [`MAX_ORDER`] is the same answer today and cannot
+/// drift tomorrow: if §7.3.1's clamp ever moves, this moves with it, and a
+/// plate cannot end up reporting a cap at a grid it did not get or missing one
+/// it did. [`MIN_ORDER`] needs no special case for the same reason — the floor
+/// raises the order, so `unclamped < order_for` there and the answer is `false`
+/// without a second branch. A floor grants resolution rather than removing it,
+/// and is not a §12.3 cap at all.
 ///
-/// The boundary is therefore `file_size > 2^22` = 4 MiB, exactly: at 4,194,304
-/// bytes the rule asks for `k = 11` and gets it, so the grid *equals* the cap's
-/// value with nothing lost and nothing to report; at 4,194,305 it asks for
-/// `k = 12` and the clamp takes 3 of every 4 cells away. Above the boundary a
-/// cell holds more than one byte and the plate is resampling the file rather
-/// than resolving it (§7.3.1's own "1 byte for files ~4 MiB"), which is the
-/// fact `exeviz:caps` exists to record.
+/// The boundary is `file_size > 2^22` = 4 MiB, exactly, and the arithmetic is
+/// worth writing down because it is what the sweep below checks against:
+/// `ceil_log2(n)` is the bit length of `n − 1`, so the cap binds iff
+/// `⌈bits/2⌉ > 11` iff `bits ≥ 23` iff `n > 2^22`. At 4,194,304 bytes the rule
+/// asks for `k = 11` and gets it, so the grid *equals* the cap's value with
+/// nothing lost and nothing to report; at 4,194,305 it asks for `k = 12` and
+/// the clamp takes 3 of every 4 cells away. Above the boundary a cell holds
+/// more than one byte and the plate is resampling the file rather than
+/// resolving it (§7.3.1's own "1 byte for files ~4 MiB"), which is the fact
+/// `exeviz:caps` exists to record.
+///
+/// Depends on `Features` alone — the file size — and not on
+/// [`RenderOpts`](crate::plate::RenderOpts), which §12.3's contract permits but
+/// does not require (see [`CapReport`](crate::plate::CapReport)).
 #[must_use]
 pub(super) fn order_is_capped(file_size: u64) -> bool {
-    unclamped_order_for(file_size) > MAX_ORDER
+    unclamped_order_for(file_size) > order_for(file_size)
 }
 
 /// Grid side `2^k` for an order.
@@ -171,9 +184,14 @@ mod tests {
     /// corpus lands on.
     ///
     /// Mutation: `order_is_capped` comparing `>=` instead of `>` reports a cap
-    /// wherever the rule asked for `k = 11` and *got* it — every size from
-    /// 2^20 + 1 to 2^22 — and the sweep fails at the first of them, with
-    /// `1048577: reported true, wanted false`.
+    /// wherever the rule got the order it asked for — which, now that the
+    /// comparison is against [`order_for`] rather than [`MAX_ORDER`], is every
+    /// size the clamp leaves alone; the sweep fails at the first of them, with
+    /// `1025: reported true, wanted false`. Against the old
+    /// `> MAX_ORDER` form the same mutation failed at 1048577, the first size
+    /// asking for `k = 11` — one mutation, two failure points, because the two
+    /// formulations are equivalent only on the answer and not on the way it is
+    /// wrong.
     #[test]
     fn the_cell_cap_binds_exactly_above_four_mebibytes() {
         let mut sizes = vec![0_u64, 1, 2, 3, (1 << 22) - 1, 1 << 22, (1 << 22) + 1];

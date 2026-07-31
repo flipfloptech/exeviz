@@ -2556,6 +2556,23 @@ A plate whose caps still cannot bind keeps §11.8.1 rule 3's test for the half o
 not replace: reporting is not detection, so the day a cap starts binding is a red build only if
 something asserts the headroom (girih: 26% / 19% / 19% of its three limits, failing at 90%).
 
+**What a cap may depend on, stated because the next plate needs the permissive answer.** A cap may
+bind as a function of `Features`, of `RenderOpts`, or of **both**. The stronger rule — caps are a
+function of the sidecar alone — describes the two plates that exist and is false as a contract: this
+table gives orrery "1.1 M stipple candidates per 2048² scaled by area", a budget on render cost whose
+binding depends on the canvas, and forbidding it would leave that plate unable to report the cap it is
+most likely to hit.
+
+The obligation that comes with it falls on the plate author, because nothing else can check it: **a
+plate whose report can differ between two canvas sizes must have provenance goldens at every size
+where the answer differs.** §11.3's provenance table is keyed by `(plate, size, fixture)`, so it can
+carry a row per size; what it cannot do is notice that the row proving the *other* answer was never
+committed, and a cap that binds only at a size the golden set never renders is a cap whose reporting
+is untested. The two plates in the tree today decide from `Features` alone — the tapestry from
+`input.file_size`, girih from its parameter derivation, neither reading `RenderOpts` on that path — so
+their 512² and 2048² rows agree by construction, and that is a property of those two plates rather
+than a rule the next one inherits.
+
 ### 12.4 Sidecar sizing (honest numbers)
 
 Byte-tier fields are input-size-independent after their caps: digram field 256 KiB raw ≈ 342 KiB base64 (always), trigram cloud ≤ 768 KiB raw ≈ 1 MiB encoded (cap), **value curve ≤ 128 KiB raw ≈ 175 KB base64 (cap, §3.4.1)**, class map RLE typically tens of KiB, `CodeTexture` ~160 KiB encoded for 5 MiB of code — the byte tier totals ≲ 1.7 MiB regardless of input. The value curve is the only field added since those numbers were measured, and it moves the byte tier by +0.5–2.8% depending on input size (measured: +2.3% on `ls`, +2.4% on `kernel32.dll`, +2.8% on `bat`, +0.5% on a 144 MB library), which is the cheapest new measurement in the schema per unit of visual consequence. Measured against the finished byte pass (PR 4), the digram field is **349,528 bytes in every sidecar** and the byte tier lands at 1.08–1.35 MiB for inputs from 4 KiB to 194 MiB.

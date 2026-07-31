@@ -194,18 +194,25 @@ impl PngMetadata {
     /// did — and then invisible again, because the golden would simply record
     /// the row without the key.
     ///
-    /// [`for_plate`](Self::for_plate) remains for callers with no `Plate` impl
-    /// and no render to report on; it is a test surface, and its caps are
-    /// empty until [`with_caps`](Self::with_caps) says otherwise.
+    /// **This is the only way to build a `PngMetadata` from outside this
+    /// module.** `for_plate` — the caps-free form PR 10's harness used — is
+    /// private as of PR 14c: leaving one public constructor that does not ask
+    /// about caps would have left the hole open in exactly one place, and it
+    /// had no caller outside this file.
     #[must_use]
     pub fn new(features: &Features, plate: &dyn Plate, caps: &CapReport) -> Self {
         PngMetadata::for_plate(features, plate.id(), plate.version()).with_caps(caps.names())
     }
 
-    /// Metadata for a plate identified by id and version — the form PR 10's
-    /// harness and any test surface can use without a `Plate` impl.
+    /// Metadata for a plate identified by id and version, with no caps.
+    ///
+    /// Private: [`new`](Self::new) is the constructor, and it takes a
+    /// [`CapReport`] precisely so that a caller cannot skip the question. This
+    /// is the shared body underneath it and the id/version surface this
+    /// module's own tests build metadata from without a `Plate` impl; a test
+    /// that needs caps chains [`with_caps`](Self::with_caps).
     #[must_use]
-    pub fn for_plate(features: &Features, plate_id: &str, plate_version: u32) -> Self {
+    fn for_plate(features: &Features, plate_id: &str, plate_version: u32) -> Self {
         PngMetadata {
             tool_version: features.tool_version.clone(),
             analysis_version: features.analysis_version,

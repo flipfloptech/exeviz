@@ -320,6 +320,35 @@ impl std::error::Error for RenderError {}
 /// allocate), and a name cannot be built at run time from a count — which
 /// would put a data-dependent string into a `tEXt` key that §7.4.4 specifies
 /// as a fixed vocabulary.
+///
+/// # What a cap may depend on — read this before writing the eleventh plate
+///
+/// **A cap may bind as a function of `Features`, of [`RenderOpts`], or of
+/// both.** The tempting stronger rule — "caps are a function of the sidecar
+/// alone" — happens to describe the two plates that exist and is *false* as a
+/// contract: §12.3 gives orrery "1.1 M stipple candidates **per 2048² scaled by
+/// area**", which is a budget on render cost and therefore a cap whose binding
+/// depends on the canvas. Forbidding that would leave the plate unable to
+/// report the cap it is most likely to hit, which is the opposite of why this
+/// channel exists.
+///
+/// **What that obliges, and it is on the plate author because nothing else can
+/// check it:** a plate whose report can differ between two canvas sizes must
+/// have provenance goldens (§11.3) at every size where the answer differs. The
+/// table is keyed by `(plate, size, fixture)`, so it can hold a row per size —
+/// what it cannot do is notice that the row proving the *other* answer was
+/// never committed. A cap that binds only at 8192² and is never rendered at
+/// 8192² in the golden set is a cap whose reporting is untested, and the golden
+/// diff will not say so.
+///
+/// The two plates in the tree today decide from `Features` alone — the tapestry
+/// from `input.file_size` through `hilbert::order_is_capped`, girih from
+/// `Params::derive`, and neither reads `opts` on that path — so their 512² and
+/// 2048² provenance rows agree by construction. That is a property of these two
+/// plates, checked by their own tests
+/// (`the_cell_cap_is_reported_only_when_it_binds`,
+/// `the_composition_does_not_depend_on_the_canvas_size`), not a rule the next
+/// plate inherits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CapReport {
     /// Cap names in the order the plate recorded them, de-duplicated.
@@ -425,6 +454,10 @@ pub struct RenderOutput {
     /// The picture.
     pub pixmap: Pixmap,
     /// The §12.3 caps that bound, in this plate's own order (§7.4.4).
+    ///
+    /// A cap may depend on `Features`, on [`RenderOpts`], or on both, and a
+    /// plate whose answer varies with the canvas owes a provenance golden at
+    /// each size — see [`CapReport`], which states the contract in full.
     pub caps: CapReport,
 }
 

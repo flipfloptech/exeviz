@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 53 digest b063b82e41489c4bd03b16dfb895e5eef8727cc3cbc92ed3b6bbdc725a9027da
+# regenerated at analysis_version 6 normalization_version 1 rows 64 digest e059b2078aea0a0e6ebde59cfd782c28bf03e3a6b5bb056987421cd2beb10caf
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -62,6 +62,17 @@ orrery       full   512   elf/elf32-i386-dyn.elf                       be7d32fba
 orrery       full   512   pe/pe32-i386.dll                             af68593a0b23827363f59a63fbdc5e0548526937aadb8dcb5d000a62240c7016
 orrery       full   2048  elf/elf64-x86_64-pie-unstripped.elf          a774ff3378d574b8433f0614ff440fec94dbca8b6051d254f0a6a17dbe9402ba
 orrery       full   2048  elf/elf64-x86_64-sparse.elf                  27fe8ffe11a019f12d9c52073df658acdf073c48a329d1113624e4ab456e0667
+cartography  fast   512   elf/elf64-x86_64-dyn.elf                     78ad34a40ec1c7eb276638562e19949d3060a67ac6f2bc3249dc5383ffac2821
+cartography  fast   512   elf/elf64-x86_64-codegen.elf                 91b22f393491c3143aab9050de39d1b8e3fc6987226386a99e6d090dc578b71e
+cartography  fast   512   elf/elf64-x86_64-sparse.elf                  f3f21cc6bca91c7bfd504a756b00fe80165ba77b20ebd39473da15b5a4406230
+cartography  fast   512   pe/pe64-x86_64.exe                           bc5cb9bc90a30b5882cb46b4a835dda33597fd4fd6d3892ed7cb8a76b75b3217
+cartography  full   512   elf/elf64-x86_64-so.elf                      dc807f8d2755baafc33dd7ca5e4fe95c7112b9a83cdb368e7e394bc217ccd9eb
+cartography  full   512   elf/elf64-x86_64-so-noentry.elf              70a62d3db7f19399f05efc486ce9958bec7098baa3ed20f1cf2d58b011388323
+cartography  full   512   elf/elf64-x86_64-static-stripped.elf         9383f39651a5e429079b720fa88987eacbdab78df059dba34799cf74a9cab781
+cartography  full   512   elf/elf64-x86_64-pie-unstripped.elf          9cacd9c1d31e45857c8b71d43d1ab468b4915adb88b058b281963e5e290c36b0
+cartography  full   512   elf/elf32-i386-dyn.elf                       69504eac7aa8c788abbd352dd0450fc3d38858eea6678c59939042127875fd9b
+cartography  full   512   pe/pe32-i386.dll                             9624786ca5f248c25b6cde3d57dcf47fb053e421e7bcf46f1b36ca0285090aa0
+cartography  full   2048  elf/elf64-x86_64-pie-unstripped.elf          f0c9d032bb02930b59cd738e2dc4f0d0ed9a78bed7a1423baeebe65f2c6cc884
 girih        fast   512   elf/elf64-x86_64-dyn.elf                     c3444d66595b22efd322f00853daa0388f2d8c783cfb783fdc7d5dcf4deb8747
 girih        fast   512   elf/elf64-x86_64-codegen.elf                 706f32420ea080a85cdfb5655af97799dbfacc6208cc69007d8ad94211520bfa
 girih        fast   512   elf/elf64-x86_64-sparse.elf                  72795b1cdc12f7ece7985785021c57e3215da1066c24eac8e91add6f6130293e

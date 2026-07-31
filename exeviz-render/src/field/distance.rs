@@ -67,7 +67,7 @@ pub const BACKWARD_NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (-1, 1
 /// **Two, and it is a fixed count rather than a convergence** (§10 mechanism
 /// 4): the second sweep is run unconditionally and nothing tests whether the
 /// field stopped moving. Two rather than one because one is measurably wrong
-/// and two measurably is not — over the twelve masks of
+/// and two measurably is not — over the sixteen masks of
 /// `the_two_pass_transform_is_exact_on_the_masks_measured`, one pair leaves
 /// **12 of 18,056 cells** carrying the wrong source, peaking at **0.5084
 /// cells** of error, and two pairs leave **none**. A single pair is the
@@ -346,9 +346,9 @@ mod tests {
                     let exact = brute_force(&mask, side);
                     let one = Nearest::with_sweeps(&mask, side, 1);
                     let shipped = Nearest::from_mask(&mask, side);
-                    for index in 0..side * side {
+                    for (index, truth) in exact.iter().enumerate() {
                         for (slot, field) in [&one, &shipped].into_iter().enumerate() {
-                            let error = field.distances()[index] - exact[index];
+                            let error = field.distances()[index] - truth;
                             assert!(
                                 error >= -1e-6,
                                 "the transform under-reports at {index}, which would be a \

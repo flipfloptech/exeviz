@@ -790,9 +790,10 @@ fn loop_count(terrain: &Terrain) -> usize {
 /// thirteen levels at 1×, 4× and 8× the shipped crinkle. That curve is the
 /// fur.
 ///
-/// Mutation: `CRINKLE_AMP` 0.030 → 0.24 (8× — the last row of the sweep) fails
-/// the bound; the printed loop counts say what the sheet looks like when it
-/// does.
+/// Mutation: `CRINKLE_AMP` 0.030 → 0.240 — the ×8 row, made permanent — fails
+/// with `the crinkle reaches 3.5403 of a contour interval, so it can spawn a
+/// loop of its own`, and the printed sweep says what that costs: 45 closed
+/// loops become 196.
 #[test]
 fn fine_detail_stays_under_one_contour_interval() {
     let shipped = shipped_terrain();
@@ -868,9 +869,11 @@ fn fine_detail_stays_under_one_contour_interval() {
 /// histogram. Whoever reads `EQUALIZE = 0.25` next and thinks it looks like a
 /// half-finished job finds this.
 ///
-/// Mutation: `EQUALIZE` 0.25 → 1.0 raises the crinkle's amplitude on the
-/// densest ground by the printed ratio, and the plate's own invariant bound is
-/// what that eats into.
+/// Mutation: `EQUALIZE` 0.25 → 1.0 fails with `full equalisation lifts the
+/// fine term from 0.2169 to 0.2169 intervals` — the degenerate form, because
+/// the plate and the control are then the same field, and 0.2169 is the
+/// amplitude 1.0 produces against the shipped 0.1868. Either way the pair is
+/// the finding: ×1.16 everywhere and ×1.30 on the densest ground.
 #[test]
 fn histogram_equalisation_is_applied_at_a_quarter_because_one_would_amplify_the_flats() {
     let full = terrain_at(Tuning {
@@ -926,7 +929,14 @@ fn warp_candidates() -> [(&'static str, Warping); 6] {
             "displacement 0.075 (the prototype)",
             Warping::Displacement(field::WARP_AMP),
         ),
-        ("flow, three octaves — shipped", Warping::Flow(field::WARP)),
+        // Read out of `Tuning::SHIPPED` and not out of `field::WARP`, because
+        // those are two different claims: this row has to be *the plate's*
+        // warp, so that changing the plate's warp changes what is measured.
+        // Measured — the first version of this row named `field::WARP`
+        // directly and stayed green when `Tuning::SHIPPED` was set to
+        // `Warping::None`, which is §11.8.1 rule 1's nearly-vacuous
+        // assertion caught by doing the mutation.
+        ("the shipped stage 3", Tuning::SHIPPED.warp),
         (
             "flow, four octaves",
             Warping::Flow(Curl {
@@ -1505,9 +1515,10 @@ fn the_foundations_noise_is_the_prototypes_own_field() {
 /// the control here is the walk removed: the same subject, the same terrain,
 /// the same fold, with the settlement left where its address put it.
 ///
-/// Mutation: dropping the `ashore` call in `places::settlements` reproduces
-/// the control row exactly — the printed share is what §7.10's "~40%" looks
-/// like on this subject.
+/// Mutation: dropping the `ashore` call in `places::settlements` fails with
+/// `166 settlements stand in the sea`, which is the control row exactly —
+/// 69.2% of this subject's addresses fold onto water, against §7.10's "~40%"
+/// on real material.
 #[test]
 fn no_settlement_stands_in_the_sea() {
     let survey = survey();
@@ -1555,10 +1566,13 @@ fn no_settlement_stands_in_the_sea() {
 /// so a *test build* of the whole render is the assertion. This test renders,
 /// which is what arms it.
 ///
-/// Mutation: routing every curve through `polyline_path` — the prototype's own
+/// Mutation: routing every curve through `stroke_points` — the prototype's own
 /// code, which never looked at `Curve::closed` — panics in this test build
-/// with `polyline_path was handed a closed ring`. Routing every curve through
-/// `ring_path` panics with `ring_path wants a closed ring`.
+/// with `polyline_path was handed a closed ring`, which is where the province
+/// borders' real defect was caught during the corpus sweep. (Note the
+/// mutation that does *not* fail it: forcing only the first arm of
+/// `draw_run_with` false still closes the ring through the second, which is
+/// the arm that exists for a producer whose ends do not meet to the bit.)
 #[test]
 fn a_closed_contour_is_stroked_closed_and_an_open_arc_is_not() {
     let stats = stats();
@@ -1597,9 +1611,10 @@ fn a_closed_contour_is_stroked_closed_and_an_open_arc_is_not() {
 /// Swept over the whole population range a real subject can produce, not the
 /// one the fixtures land on.
 ///
-/// Mutation: quoting the reach in canvas units instead — a constant 0.055 —
-/// makes the ratio between the sparse and dense sheets 1.0 and fails the
-/// monotonicity assertion.
+/// Mutation: quoting the reach in canvas units instead — a constant
+/// `REACH_BOUNDS.0` — fails with `assertion failed: (reaches[0].1 -
+/// places::REACH_BOUNDS.1).abs() < 1e-12`, because a gauge that does not move
+/// with the population never reaches its own ceiling.
 #[test]
 fn the_road_reach_is_the_subject_gauge_and_not_a_canvas_length() {
     let reaches: Vec<(usize, f64)> = [4_usize, 40, 327, 1_000, 4_265, 65_536]
@@ -1640,9 +1655,12 @@ fn the_road_reach_is_the_subject_gauge_and_not_a_canvas_length() {
 ///
 /// Mutation: dropping the `.then_with(|| library asc)` tie-break leaves the
 /// order dependent on the import table's own order, which is stable for a
-/// given binary and therefore looks fine until two libraries swap — this fails
-/// with the ports out of order on the synthetic subject, whose 96 libraries
-/// include ties by construction.
+/// given binary and therefore *looks* fine. Measured: on the ordinary sample
+/// it fails nothing at all — its three libraries carry 103, 95 and 89 call
+/// sites and no tie arises — so the sweep below drives the crowded subject
+/// too, whose 96 libraries share their counts by construction, and **that**
+/// is the row the mutation fails on. A tie-break tested only on a subject
+/// with no ties is a tie-break not tested.
 #[test]
 fn ports_are_chosen_by_traffic_and_named_by_their_library() {
     let survey = survey();
@@ -1677,6 +1695,43 @@ fn ports_are_chosen_by_traffic_and_named_by_their_library() {
             .collect::<Vec<_>>()
             .join(", ")
     );
+
+    // The crowded subject, where the traffic counts repeat and the name is
+    // what decides — the only place the tie-break is exercised at all.
+    let crowded = Survey::build_with(
+        &raw_features(Subject {
+            imports: 96,
+            thunks: 96,
+            libraries: 96,
+            ..Subject::default()
+        }),
+        probe(Tuning::SHIPPED),
+    )
+    .expect("a survey");
+    let ties = crowded
+        .ports
+        .windows(2)
+        .filter(|pair| pair[0].traffic == pair[1].traffic)
+        .count();
+    assert!(
+        ties > 0,
+        "the crowded subject produced no equal-traffic pair, so the tie-break is untested"
+    );
+    for pair in crowded.ports.windows(2) {
+        assert!(
+            pair[0].traffic > pair[1].traffic
+                || (pair[0].traffic == pair[1].traffic && pair[0].name < pair[1].name),
+            "a tie is not broken by name: {} ({}) before {} ({})",
+            pair[0].name,
+            pair[0].traffic,
+            pair[1].name,
+            pair[1].traffic
+        );
+    }
+    eprintln!(
+        "crowded subject: {} ports, {ties} of them tied on traffic",
+        crowded.ports.len()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1697,8 +1752,13 @@ fn ports_are_chosen_by_traffic_and_named_by_their_library() {
 /// rather than through a render, because the cap is a property of the ranking
 /// and a 4,097-town *picture* costs a terrain to say the same thing.
 ///
-/// Mutation: `MAX_SETTLEMENTS` 4,096 → 4,097 fails with `the cap did not bind
-/// at 4,097`; `>` → `>=` fails with `the cap bound at 4,096`.
+/// Mutation: `scored.len() > MAX_SETTLEMENTS` → `>=` fails with `the cap
+/// bound at 4,096`. Note which mutation does **not** fail it, because it is
+/// the one a reader expects: moving `MAX_SETTLEMENTS` to 4,097 leaves this
+/// green, since the subject is built from the constant and the boundary moves
+/// with it. This test defends the *comparison*; the **value** 4,096 is §12.3's
+/// and is pinned by `every_number_the_design_states_is_the_number_the_code_uses`,
+/// which fails on that mutation instead. Two claims, two tests (rule 2).
 #[test]
 fn the_town_cap_binds_at_one_past_it_and_not_at_it() {
     let terrain = shipped_terrain();
@@ -1736,8 +1796,10 @@ fn the_town_cap_binds_at_one_past_it_and_not_at_it() {
 /// (the tier floor drops hamlet-to-hamlet edges) on a short spiral, so every
 /// edge is inside the reach and becomes a road.
 ///
-/// Mutation: `MAX_ROADS` 8,192 → 16,384 fails with `the cap did not bind at
-/// 8,193 candidate roads`.
+/// Mutation: `local.len() > MAX_ROADS` → `>=` fails with `the cap bound at
+/// 8,192 candidate roads`. As with the towns, moving `MAX_ROADS` itself leaves
+/// this green and fails
+/// `every_number_the_design_states_is_the_number_the_code_uses` instead.
 #[test]
 fn the_road_cap_binds_at_one_past_it_and_not_at_it() {
     let noise = crate::field::noise::Noise::from_u64(0x0CAB_1E17);
@@ -1850,10 +1912,14 @@ fn the_caps_are_reported_in_the_designs_row_order() {
 /// `Survey::build` — which is where every cap is decided — takes no
 /// `RenderOpts` at all; the measured half is below.
 ///
-/// Mutation: making a cap depend on `opts.size` (scaling `MAX_SETTLEMENTS` by
-/// the canvas area, which is what a "budget on render cost" cap would look
-/// like) fails here, and the failure is the instruction to add the witness
-/// row.
+/// Mutation, and it is a different shape from the others in this file: this
+/// claim cannot be broken by moving a constant, because there is no canvas in
+/// scope to move it against — `Survey::build` takes `&Features` and a `Tuning`
+/// and nothing else. Making a cap size-dependent means giving that function a
+/// `RenderOpts`, which is a compile error at every call site until it is
+/// threaded through, and *that* is the check. The loop adds the other half: a
+/// plate that decided a cap while rasterising rather than while surveying
+/// fails with `the cap report moved between the probe and a N² render`.
 #[test]
 fn the_cap_report_does_not_depend_on_the_canvas_size() {
     let features = sample();
@@ -2051,9 +2117,9 @@ fn the_cartouche_interval_is_a_measurement_not_a_constant() {
 /// `--no-furniture` suppresses the plate's own caption and **nothing else**
 /// (§7.4.5's `Integral`).
 ///
-/// Mutation: gating the frame on `opts.furniture` as well fails the second
-/// assertion — the sheet's edge is the plate mark, not the caption, and a
-/// full-bleed engraving still has one.
+/// Mutation: gating the frame on `opts.furniture` as well fails with `the
+/// border rule is gone with --no-furniture` — the sheet's edge is the plate
+/// mark, not the caption, and a full-bleed engraving still has one.
 #[test]
 fn no_furniture_suppresses_the_cartouche_and_nothing_else() {
     let with = render_at(sample(), 512, true);
@@ -2100,9 +2166,11 @@ fn no_furniture_suppresses_the_cartouche_and_nothing_else() {
 /// bounds = **975** colours, against the ten the plate draws.
 ///
 /// Mutation: raising [`ink::ACCENT`]'s chroma from 0.1395 to 0.20 — the
-/// plausible "make the capital pop" edit — fails with the accent needing gamut
-/// mapping, which would silently desaturate the one saturated mark on the
-/// sheet and make the print proof a different picture from the signed-off one.
+/// plausible "make the capital pop" edit — fails with `accent at nudge -6,
+/// chroma +0 needs gamut mapping: Oklch { l: 0.4836, chroma: 0.2, hue_deg:
+/// 26.3 }`. The one saturated mark on the sheet would be silently
+/// desaturated, and the print proof would not be the picture anyone signed
+/// off.
 #[test]
 fn the_authored_palette_stays_in_gamut_at_every_nudge() {
     let nudges: Vec<f64> = (0..HUE_NUDGE_MODULUS)
@@ -2144,7 +2212,7 @@ fn the_authored_palette_stays_in_gamut_at_every_nudge() {
 /// grey-cream sea", which is a sentence no pixel golden can check.
 ///
 /// Mutation: giving the sea `chroma = 0.004` — a "neutral, more like paper"
-/// edit — fails with `the sea is grey, not blue`.
+/// edit — fails with `the sea is grey, not blue: sea`.
 #[test]
 fn the_tonal_hierarchy_is_the_one_the_design_fixes() {
     // Read out of [`ink::SWATCHES`] by name rather than off the constants, so
@@ -2216,9 +2284,9 @@ fn the_render_is_reproducible() {
 /// coast and provinces but no towns or roads".
 ///
 /// Mutation: placing a port at the sheet's centre when its library has no
-/// thunks — the prototype's `(0.5, 0.5)` fallback — fails the port assertion,
-/// and would put every library's harbour on one spot in the middle of the
-/// country.
+/// thunks — the prototype's `(0.5, 0.5)` fallback — fails with `a port with no
+/// thunk has no position: left: 3, right: 0`, and would put every library's
+/// harbour on one spot in the middle of the country.
 #[test]
 fn an_empty_code_tier_is_still_a_country() {
     let features = features_for(Subject {
@@ -2330,8 +2398,9 @@ fn degenerate_sidecars_render() {
 ///
 /// Mutation: reading the percentile over the whole sheet instead — the first
 /// recorded failure, where "the picture's strongest line was an artefact of
-/// the page" — drowns the country: the drowned rim is a third of the sheet on
-/// its own, so sea level lands inside the fall and the coast becomes the
+/// the page" — fails with `the interior is 0.3% water`. The drowned rim is
+/// more than a third of the sheet on its own, so sea level lands inside the
+/// fall, the interior never floods, and the only coastline left is the
 /// superellipse.
 #[test]
 fn sea_level_is_the_thirty_fourth_percentile_of_the_interior() {

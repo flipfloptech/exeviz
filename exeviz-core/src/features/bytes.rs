@@ -302,6 +302,14 @@ impl ValueCurve {
     /// Returns `None` when `index` is past the end of the curve, or when the
     /// packed field does not decode.
     ///
+    /// **Cost:** O(1) — it reads the window count off the *encoded* length
+    /// (see [`ValueCurve::len`]) and never decodes. That matters because the
+    /// obvious consumer loop is per rendered cell: §7.3.4's interpolated read
+    /// evaluates this at every cell midpoint, which is 262,144 calls at 512²
+    /// and 4.2 million at 2048². A consumer that also needs the *values*
+    /// should call [`ValueCurve::values`] **once** and index the result rather
+    /// than decoding 128 KiB per cell.
+    ///
     /// # Errors
     /// [`CodecError`] if `values_b64` is not base64 of whole 2-byte pairs.
     pub fn window_range(
@@ -398,6 +406,45 @@ impl ValueCurve {
         Some((mean, u8::try_from(mad2).unwrap_or(u8::MAX)))
     }
 
+    /// §3.4.1's curve over a whole buffer: the window rule applied to
+    /// `bytes.len()`, each window's pair from [`ValueCurve::window_values`].
+    ///
+    /// **Test support only.** The shipping producer is the fused pass (§4.2),
+    /// which never materializes a window's bytes and computes this
+    /// incrementally; this is for hand-built `Features` samples, which need a
+    /// curve that satisfies §3.9's geometry check and were otherwise
+    /// re-implementing the window walk once per test tree. One implementation,
+    /// for the reason §3.4.1 gives about the window-count rule: two copies is
+    /// how they drift apart.
+    ///
+    /// Behind the `test-support` feature rather than public, because invariant
+    /// B1 (§2.2) says a renderer consumes `Features` and never bytes — no
+    /// shipped render build resolves this function.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_bytes(bytes: &[u8]) -> Self {
+        let file_size = bytes.len() as u64;
+        let window = Self::window_size_for(file_size);
+        let count = Self::window_count_for(file_size);
+        let width = u64::from(window);
+        let pairs: Vec<(u8, u8)> = (0..count)
+            .map(|index| {
+                let start = index * width;
+                let end = if index + 1 == count {
+                    file_size
+                } else {
+                    start + width
+                };
+                let mut histogram = [0u64; 256];
+                for byte in &bytes[start as usize..end as usize] {
+                    histogram[usize::from(*byte)] += 1;
+                }
+                Self::window_values(&histogram).expect("a window is never empty")
+            })
+            .collect();
+        Self::from_pairs(window, &pairs)
+    }
+
     /// Pack a pair list.
     #[must_use]
     pub fn from_pairs(window: u32, pairs: &[(u8, u8)]) -> Self {
@@ -425,12 +472,46 @@ impl ValueCurve {
             .collect())
     }
 
-    /// Number of packed windows, without materializing the pairs.
+    /// Number of packed windows, in O(1): base64 length → byte length is exact
+    /// arithmetic (§3.8 pins the standard alphabet *with* padding, so the
+    /// encoded length is `4·ceil(bytes/3)` and the padding says which of the
+    /// three residues it is).
+    ///
+    /// **This does not validate the payload.** A field of the right length
+    /// carrying characters outside the alphabet reports a count here and fails
+    /// in [`ValueCurve::values`], which is what
+    /// [`Features::verify`](crate::features::Features::verify) calls — so a
+    /// hostile sidecar is still rejected before any consumer sees it, and the
+    /// per-cell accessors stay free. Any shape the arithmetic cannot account
+    /// for falls back to the decoder, so the error a caller gets is the exact
+    /// one the codec would have produced.
     ///
     /// # Errors
-    /// As [`ValueCurve::values`].
+    /// As [`ValueCurve::values`], for a field the arithmetic rejects.
     pub fn len(&self) -> Result<usize, CodecError> {
-        Ok(self.raw()?.len() / VALUE_PAIR_BYTES)
+        match self.encoded_pair_count() {
+            Some(count) => Ok(count),
+            None => Ok(self.raw()?.len() / VALUE_PAIR_BYTES),
+        }
+    }
+
+    /// The window count implied by the *encoded* length, or `None` when the
+    /// text is not canonical padded base64 of an even number of bytes.
+    fn encoded_pair_count(&self) -> Option<usize> {
+        let encoded = self.values_b64.len();
+        if encoded % 4 != 0 {
+            return None;
+        }
+        let padding = self
+            .values_b64
+            .as_bytes()
+            .iter()
+            .rev()
+            .take(2)
+            .take_while(|byte| **byte == b'=')
+            .count();
+        let bytes = (encoded / 4) * 3 - padding;
+        (bytes % VALUE_PAIR_BYTES == 0).then_some(bytes / VALUE_PAIR_BYTES)
     }
 
     /// True when no window is packed — the state [`ValueCurve::empty`] carries
@@ -1294,6 +1375,53 @@ mod tests {
             values_b64: "not base64!!".to_owned(),
         };
         assert!(matches!(bogus.values(), Err(CodecError::Base64 { .. })));
+    }
+
+    /// [`ValueCurve::len`] reads the window count off the *encoded* length, so
+    /// it must agree with the decoder for every base64 padding residue — and
+    /// must fall back to the decoder for a shape the arithmetic cannot account
+    /// for.
+    ///
+    /// The cost is the point: §7.3.4's interpolated read evaluates
+    /// `window_range` per rendered cell, which is 262,144 calls at 512², so a
+    /// whole-field decode per call would be 32 GiB of base64 work per render.
+    #[test]
+    fn the_window_count_is_read_off_the_encoded_length() {
+        for windows in [0usize, 1, 2, 3, 4, 5, 6, 7, 100, 4_095, 65_536] {
+            let curve = ValueCurve::from_pairs(16, &vec![(7, 9); windows]);
+            assert_eq!(curve.len().unwrap(), windows, "{windows} windows");
+            assert_eq!(
+                curve.len().unwrap(),
+                codec::decode_bytes("t", &curve.values_b64).unwrap().len() / 2,
+                "{windows} windows: the O(1) count disagrees with the decode"
+            );
+        }
+        // An odd packed length has no whole pair count, so the arithmetic
+        // declines and the decoder names the failure.
+        let ragged = ValueCurve {
+            window: 16,
+            values_b64: codec::encode_bytes(&[1, 2, 3]),
+        };
+        assert!(matches!(
+            ragged.len(),
+            Err(CodecError::Misaligned {
+                unit: 2,
+                bytes: 3,
+                ..
+            })
+        ));
+        // A field whose *length* is right but whose payload is not base64
+        // counts here and fails in `values()` — the documented split, and the
+        // reason `Features::verify` decodes rather than counting.
+        let shaped = ValueCurve {
+            window: 16,
+            values_b64: "!!!!!!!!".to_owned(), // 8 chars → 6 bytes → 3 pairs
+        };
+        assert_eq!(shaped.len().unwrap(), 3);
+        assert!(matches!(shaped.values(), Err(CodecError::Base64 { .. })));
+        assert_eq!(shaped.window_range(0, 40).unwrap(), Some((0, 16)));
+        assert_eq!(shaped.window_range(2, 40).unwrap(), Some((32, 40)));
+        assert_eq!(shaped.window_range(3, 40).unwrap(), None);
     }
 
     /// A histogram of a window's bytes, for the arithmetic tests.

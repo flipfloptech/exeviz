@@ -22,17 +22,21 @@
 # makes palette per plate anyway. Read this table as "what the code currently
 # draws", not as "what was chosen".
 #
-# The stamp below is written by the regeneration and read by
-# scripts/golden-version-rule.sh. §11.9's staleness rule asks an upstream bump to
-# show its moved pixels, on the stated ground that "any fingerprint movement
-# reseeds every layer" — which is true of a bump that moves identity and false of
-# an *additive* one. PR 12 is the first: `bytes.value_curve` is a new field no
-# plate reads until PR 13, so every one of these hashes was re-cut and every one
-# came back identical. The stamp is what tells "re-cut, unchanged" apart from
-# "never re-cut": only `--ignored regenerate` writes it, and
-# `the_pixel_table_records_the_current_versions` fails the moment it is stale.
+# THE STAMP. §11.9's staleness rule asks an upstream bump to show its moved
+# pixels, on the stated ground that "any fingerprint movement reseeds every
+# layer" — true of a bump that moves identity, false of an *additive* one. PR 12
+# is the first: `bytes.value_curve` is a field no plate reads until PR 13, so
+# every hash here was re-cut and every one came back identical. The stamp records
+# the constants the table was regenerated under **and a digest over those
+# constants and every row below**, so it cannot be moved to a new version by
+# editing this line, and a row cannot be edited without invalidating it. It is
+# written only by `--ignored regenerate`, checked by
+# `the_pixel_table_stamp_is_evidence_of_regeneration` on every PR, and read by
+# scripts/golden-version-rule.sh (rule 4b). The premise it stands for — that the
+# renders really are unchanged — is *verified* by the full-set CI leg, which runs
+# on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1
+# regenerated at analysis_version 6 normalization_version 1 rows 30 digest a6663b965c8c05a8bc9f662e11575b879edc08c542d5abb602db17c7aaa2c48f
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     fa1f0b3d5231e8f33b125d536f1bd61abca71cc86f4a8921e8f7431d65f5b316

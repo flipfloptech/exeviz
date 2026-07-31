@@ -94,33 +94,12 @@ pub(crate) fn digram_of(bytes: &[u8]) -> DigramField {
     DigramField::from_counts(dense)
 }
 
-/// The byte-value curve of `bytes` (§3.4.1): §3.4.1's window geometry over the
-/// buffer, with each window's pair from the schema's own arithmetic.
-///
-/// Hand-built like everything else here, but *derived* rather than invented —
-/// `Features::verify` holds the window and the count to §3.4.1's rule, and a
-/// sample whose curve disagreed with its own bytes would pin nothing.
+/// The byte-value curve of `bytes` (§3.4.1), through the schema's own
+/// test-support constructor — one implementation of the window walk for every
+/// hand-built sample in the tree (§3.4.1, and `ValueCurve::for_bytes`).
 #[must_use]
 pub(crate) fn value_curve_of(bytes: &[u8]) -> ValueCurve {
-    let file_size = bytes.len() as u64;
-    let window = ValueCurve::window_size_for(file_size);
-    let count = ValueCurve::window_count_for(file_size);
-    let pairs: Vec<(u8, u8)> = (0..count)
-        .map(|index| {
-            let start = index * u64::from(window);
-            let end = if index + 1 == count {
-                file_size
-            } else {
-                start + u64::from(window)
-            };
-            let mut histogram = [0u64; 256];
-            for byte in &bytes[start as usize..end as usize] {
-                histogram[usize::from(*byte)] += 1;
-            }
-            ValueCurve::window_values(&histogram).expect("windows are non-empty")
-        })
-        .collect();
-    ValueCurve::from_pairs(window, &pairs)
+    ValueCurve::for_bytes(bytes)
 }
 
 /// The stride-sampled trigram cloud of `bytes` (§3.4).

@@ -18,31 +18,6 @@ use exeviz_core::features::{
     TOOL_VERSION,
 };
 
-/// §3.4.1's byte-value curve over `bytes`, derived so the sample satisfies
-/// `finalize()`'s geometry check (§3.9) the way real output does.
-fn value_curve_of(bytes: &[u8]) -> ValueCurve {
-    let file_size = bytes.len() as u64;
-    let window = ValueCurve::window_size_for(file_size);
-    let count = ValueCurve::window_count_for(file_size) as usize;
-    let width = window as usize;
-    let pairs: Vec<(u8, u8)> = (0..count)
-        .map(|index| {
-            let start = index * width;
-            let end = if index + 1 == count {
-                bytes.len()
-            } else {
-                start + width
-            };
-            let mut histogram = [0_u64; 256];
-            for byte in &bytes[start..end] {
-                histogram[usize::from(*byte)] += 1;
-            }
-            ValueCurve::window_values(&histogram).expect("windows are non-empty")
-        })
-        .collect();
-    ValueCurve::from_pairs(window, &pairs)
-}
-
 /// A finalized, verifiable `Features` for a 256-byte container-less input.
 pub(crate) fn sample_features() -> Features {
     let file: Vec<u8> = (0..256_u32)
@@ -101,7 +76,7 @@ pub(crate) fn sample_features() -> Features {
                 window: EntropyCurve::window_size_for(file_size),
                 values_q: vec![3_072],
             },
-            value_curve: value_curve_of(&file),
+            value_curve: ValueCurve::for_bytes(&file),
             digram: DigramField::from_counts(&counts),
             trigram: TrigramCloud::from_points(stride, &points),
             class_map: class_map.finish(),

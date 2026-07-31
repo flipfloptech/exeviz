@@ -40,6 +40,11 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
         ("noise, 4 KiB", pseudo_random(1, 4 * 1024)),
         ("noise, 300 KiB", pseudo_random(2, 300 * 1024)),
         ("noise, tail-merged", pseudo_random(3, 4 * 1024 * 1024 + 17)),
+        // 1 MiB + 8: the *coarse* curve's tail merges while the fine curve's
+        // does not, so `n_c·C` lands inside the merged coarse window. That
+        // coincidence is what a width-aligned chunk plan split (see
+        // `chunk_boundaries_are_window_ends`), and no other shape here has it.
+        ("noise, merged coarse tail", pseudo_random(8, 1_048_584)),
     ];
 
     // All 256 byte values once, twice over: exactly 8 bits of entropy.
@@ -116,6 +121,48 @@ fn windows_tile_the_file_exactly() {
     }
 }
 
+/// Every chunk boundary is the **end of a window in both curves** — not merely
+/// a multiple of a window width, which is the weaker property that let a chunk
+/// begin inside a merged tail (see [`chunk_boundaries_are_window_ends`] for
+/// the sweep, and `ChunkPlan::new` for why the two differ).
+fn assert_partition_is_sound(curves: Curves, plan: &ChunkPlan, label: &str) {
+    let size = curves.file_size;
+    // Window `i` of a curve starts at `i·width` for `i < count`, and the last
+    // one ends at `file_size` — so the boundary set is
+    // `{i·width : i < count} ∪ {file_size}`, tested in O(1) rather than
+    // materialised (65,536 value windows × tens of thousands of sizes is not a
+    // unit test, it is a sweep).
+    let is_boundary = |curve: Curve, offset: u64| {
+        offset == size
+            || (curve.width > 0 && offset % curve.width == 0 && offset / curve.width < curve.count)
+    };
+
+    let mut cursor = 0u64;
+    let mut window = 0u64;
+    for chunk in &plan.chunks {
+        assert_eq!(chunk.start, cursor, "{label}: chunks must be contiguous");
+        assert_eq!(chunk.first_window, window, "{label}");
+        assert!(chunk.windows > 0, "{label}: an empty chunk");
+        assert!(chunk.end > chunk.start, "{label}: an empty chunk");
+        // The property that matters: a boundary that is not a window end
+        // splits that window's histogram across two chunks.
+        assert!(
+            is_boundary(curves.entropy, chunk.start),
+            "{label}: chunk start {} is not an entropy-window boundary",
+            chunk.start
+        );
+        assert!(
+            is_boundary(curves.value, chunk.start),
+            "{label}: chunk start {} is not a value-window boundary",
+            chunk.start
+        );
+        cursor = chunk.end;
+        window += chunk.windows;
+    }
+    assert_eq!(window, plan.window_count, "{label}: fine windows must tile");
+    assert_eq!(cursor, size, "{label}: the last chunk must end at EOF");
+}
+
 #[test]
 fn the_chunk_plan_is_a_function_of_file_size_alone() {
     for size in [0u64, 1, 4_096, 1 << 20, (1 << 20) + 50, 300 << 20, 4 << 30] {
@@ -123,31 +170,8 @@ fn the_chunk_plan_is_a_function_of_file_size_alone() {
         let plan = ChunkPlan::new(curves, CHUNK_TARGET_BYTES);
         assert_eq!(plan, ChunkPlan::new(curves, CHUNK_TARGET_BYTES));
         assert!(plan.chunks.len() <= MAX_CHUNKS, "{size} bytes");
-        let mut cursor = 0u64;
-        let mut window = 0u64;
-        for chunk in &plan.chunks {
-            assert_eq!(chunk.start, cursor);
-            assert_eq!(chunk.first_window, window);
-            assert!(chunk.windows > 0);
-            // Neither curve may be split across chunks: a boundary inside a
-            // window would give that window two partial histograms.
-            assert_eq!(chunk.start % curves.entropy.width, 0, "{size} bytes");
-            assert_eq!(chunk.start % curves.value.width, 0, "{size} bytes");
-            cursor = chunk.end;
-            window += chunk.windows;
-        }
-        assert_eq!(window, plan.window_count);
-        assert_eq!(cursor, size, "the last chunk must end at EOF ({size})");
+        assert_partition_is_sound(curves, &plan, &format!("{size} bytes"));
     }
-    // The merged tail window belongs to one chunk, whole: a boundary inside it
-    // would split a window across chunks and change its entropy.
-    let size = (1 << 20) + 50; // W_e = 256, W_v = 32, tail of 50 bytes
-    let plan = ChunkPlan::new(Curves::for_file(size), CHUNK_TARGET_BYTES);
-    let width = u64::from(EntropyCurve::window_size_for(size));
-    for chunk in &plan.chunks {
-        assert_eq!(chunk.start % width, 0);
-    }
-    assert_eq!(plan.chunks.last().expect("chunks").end, size);
 
     // Above 4 GiB the value curve is the coarser one (§3.4.1) and the
     // alignment duty swaps with it. No such file is analyzed here — this is
@@ -156,14 +180,132 @@ fn the_chunk_plan_is_a_function_of_file_size_alone() {
         let curves = Curves::for_file(size);
         assert!(curves.value.width > curves.entropy.width, "{size} bytes");
         let plan = ChunkPlan::new(curves, CHUNK_TARGET_BYTES);
-        for chunk in &plan.chunks {
-            assert_eq!(
-                chunk.start % curves.value.width,
-                0,
-                "{size} bytes: a chunk boundary split a value window"
-            );
+        assert_partition_is_sound(curves, &plan, &format!("{size} bytes, value coarser"));
+    }
+}
+
+/// The regression sweep for the partition bug: **a chunk may never begin
+/// inside a window of either curve.**
+///
+/// The defect this pins was a boundary at a multiple of the coarse *width*
+/// rather than at a coarse window *end*: when the final coarse window's tail
+/// merged, `n_c·C` lay inside it, and a chunk starting there split it — the
+/// previous chunk emitting a partial window and the last chunk a spurious
+/// extra one. It produced a curve one window too long, which `finalize()`
+/// rejects with exit 4, on roughly **one file size in a hundred between 8 MiB
+/// and 512 MiB**, and at a comparable rate above 4 GiB with the value curve as
+/// the victim.
+///
+/// The sweep is over the *plan*, not over data, so it costs arithmetic rather
+/// than traversals and can afford to be wide: the six sizes measured on the
+/// defect, every rule boundary, and a deterministic sample across nine decades
+/// including the > 4 GiB regime no real test can allocate.
+#[test]
+fn chunk_boundaries_are_window_ends() {
+    let mut sizes: Vec<u64> = vec![
+        // The sizes the defect was measured on.
+        1_048_584,
+        1_048_696,
+        2_097_168,
+        3_145_983,
+        4_194_336,
+        113_250_973,
+        // Their controls, one byte short of the shape.
+        1_048_583,
+        4_194_321,
+    ];
+    // Every power of two ±1 to 64 GiB, and every entropy/value rule boundary.
+    for exponent in 0..=36u32 {
+        let size = 1u64 << exponent;
+        sizes.extend([size.saturating_sub(1), size, size + 1]);
+        sizes.extend([size * 256, size * 4_096, size * 65_536]);
+    }
+    // …and a deterministic sample, since the failing shape is a coincidence
+    // between three rules and hand-picked sizes are exactly what missed it.
+    let mut state = 0x1234_9876_abcd_1234u64;
+    let mut next = move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for _ in 0..3_000 {
+        sizes.push(next() % (512 << 20)); // ≤ 512 MiB, where the rate is ~1%
+        sizes.push((4u64 << 30) + next() % (60 << 30)); // the swapped regime
+    }
+    sizes.retain(|size| *size > 0 && *size < (1 << 40));
+    sizes.sort_unstable();
+    sizes.dedup();
+
+    // The sweep runs at the shipped chunk target; the sizes the defect was
+    // measured on run at three, since chunk geometry is the other half of the
+    // coincidence. Charged deliberately: the wide list is ~6,000 sizes and the
+    // narrow one eight.
+    for size in &sizes {
+        let curves = Curves::for_file(*size);
+        let plan = ChunkPlan::new(curves, CHUNK_TARGET_BYTES);
+        assert!(plan.chunks.len() <= MAX_CHUNKS, "{size} bytes");
+        assert_partition_is_sound(curves, &plan, &format!("{size} bytes"));
+    }
+    for size in &sizes[..8] {
+        let curves = Curves::for_file(*size);
+        for target in [1u64 << 16, 1 << 20, 1 << 24] {
+            let plan = ChunkPlan::new(curves, target);
+            assert_partition_is_sound(curves, &plan, &format!("{size} bytes at target {target}"));
         }
-        assert_eq!(plan.chunks.last().expect("chunks").end, size);
+    }
+}
+
+/// The same defect, end to end on real data at the two smallest sizes that
+/// trigger it: the parallel pass must equal the serial one, and the curves
+/// must have the count §3.4/§3.4.1's geometry gives — which is what
+/// `finalize()` checks and what exited 4 before the fix.
+#[test]
+fn merged_coarse_tails_survive_the_parallel_pass() {
+    for size in [1_048_584usize, 2_097_168, 3_145_983] {
+        let data = pseudo_random(51, size);
+        let serial = run_serial(&data);
+        let parallel = run(&data);
+        assert!(
+            serial == parallel,
+            "{size} bytes: the parallel pass split a merged tail window"
+        );
+        let file_size = size as u64;
+        // …at the shipped geometry and at three others, since which boundary
+        // lands inside the merged window depends on the chunk target too.
+        let mut split_somewhere = ChunkPlan::new(Curves::for_file(file_size), CHUNK_TARGET_BYTES)
+            .chunks
+            .len()
+            > 1;
+        for target in [1u64 << 16, 1 << 18, 1 << 22] {
+            let chunked = run_chunked(&data, target, true);
+            assert!(
+                chunked == serial,
+                "{size} bytes at chunk target {target}: the chunked pass differs"
+            );
+            split_somewhere |= ChunkPlan::new(Curves::for_file(file_size), target)
+                .chunks
+                .len()
+                > 1;
+        }
+        assert_eq!(
+            serial.entropy.values_q.len() as u64,
+            EntropyCurve::window_count_for(file_size),
+            "{size} bytes: entropy window count"
+        );
+        assert_eq!(
+            parallel.entropy.values_q.len() as u64,
+            EntropyCurve::window_count_for(file_size),
+            "{size} bytes: entropy window count, parallel"
+        );
+        assert_eq!(
+            parallel.value_curve.len().expect("decodes") as u64,
+            ValueCurve::window_count_for(file_size),
+            "{size} bytes: value window count, parallel"
+        );
+        // …and the work really was split somewhere, or this proves nothing.
+        assert!(split_somewhere, "{size} bytes: every plan was one chunk");
     }
 }
 

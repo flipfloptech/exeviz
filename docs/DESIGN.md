@@ -689,7 +689,7 @@ Imports that share a `(library, symbol)` after step 0 are merged here into one r
 
 2. Assigns `index` fields **after** sorting: `sections[i].index = i`, likewise segments, imports, functions. All cross-references (`CallEdge.from`, `CallEdge.to`, `Thunk.import`, `TextureRun.section`) are rewritten to post-sort indices inside `finalize()`. No pre-sort index ever escapes.
 3. Recomputes aggregates that depend on final indices (`Import.call_count`, `Function.callers_in/callees_out`).
-4. Verifies invariants and panics on violation — such a panic is a bug, exit code 4 (§9.6). Structural: class map covers the file and its runs are maximal, ranges sorted/coalesced, no index out of bounds, no cap exceeded, hashes canonical lower-case hex, packed fields the length the schema fixes. Derived geometry, checked rather than trusted because a producer that gets it wrong draws wrong pixels rather than failing: the entropy curve's `window` and window count follow §3.4's rule for `input.file_size`; the value curve's `window` and window count follow §3.4.1's rule for the same size, its packed length is exactly twice its window count, and no `mad2` exceeds 255 (which the codec enforces and the check restates, because the saturation is a real case rather than an impossible one); every `Section.entropy_q` equals the coverage-weighted window mean over that section's file range (§3.3), and its file range lies inside the file (§4.1's clamp); every `TextureRun` covers an executable section, starts at that section's VA, and carries `ceil(min(vsize, file_size) / 256)` spans (§3.5); every segment's file range lies inside the file, like a section's; and every `Function.cyclomatic` equals §4.5.1's `max(1, cfg_edges − basic_blocks + 2)`.
+4. Verifies invariants and panics on violation — such a panic is a bug, exit code 4 (§9.6). Structural: class map covers the file and its runs are maximal, ranges sorted/coalesced, no index out of bounds, no cap exceeded, hashes canonical lower-case hex, packed fields the length the schema fixes. Derived geometry, checked rather than trusted because a producer that gets it wrong draws wrong pixels rather than failing: the entropy curve's `window` and window count follow §3.4's rule for `input.file_size`; the value curve's `window` and window count follow §3.4.1's rule for the same size, its packed length is exactly twice its window count, and `mad2` is bounded by 255 — which the codec enforces **structurally**, since it decodes a `u8`, so `finalize()` states no runtime check for it: §3.4.1's clamp is a bound proof rather than a reachable case (brute-forced there and in `ValueCurve::window_values`'s tests, maximum exactly 255), and a comparison that can never fail is not an invariant; every `Section.entropy_q` equals the coverage-weighted window mean over that section's file range (§3.3), and its file range lies inside the file (§4.1's clamp); every `TextureRun` covers an executable section, starts at that section's VA, and carries `ceil(min(vsize, file_size) / 256)` spans (§3.5); every segment's file range lies inside the file, like a section's; and every `Function.cyclomatic` equals §4.5.1's `max(1, cfg_edges − basic_blocks + 2)`.
 
 ### 3.10 Canonical serialization
 
@@ -2096,11 +2096,21 @@ it is worth, so the set is split by *what a golden is for*, keyed off `Plate::co
 **A full-set regeneration is ~10 minutes of wall clock** at 2048²-dominated cost (measured: marbling
 62 s, interference 28 s, everything else well under; the 120 renders at 512² are a few minutes
 together). That is short enough that the answer to "who runs the full set for a PR that bumps
-`FOUNDATION_VERSION`" is: **that PR does, on demand.** The CI workflow exposes the full set as a
-manually-triggered leg, a `FOUNDATION_VERSION` or `ANALYSIS_VERSION` bump requires it to have been run
-on the head commit (the script records the commit it regenerated from), and the nightly leg then
-catches anything the author skipped. A golden failure in the nightly set blocks the release, not the
-next PR.
+`FOUNDATION_VERSION`" is: **that PR does, on demand.** The CI workflow runs the full set
+automatically on exactly the changes that need it — `scripts/golden-version-rule.sh needs-full-set`
+answers "did `ANALYSIS_VERSION`, `NORMALIZATION_VERSION` or `FOUNDATION_VERSION` move against the
+merge base", and the leg is gated on that answer, so the condition lives beside the coupling rule it
+serves rather than being restated in the workflow. The nightly leg runs it unconditionally and
+catches anything that went stale between bumps. A golden failure in the nightly set blocks the
+release, not the next PR.
+
+The pixel table records what it was regenerated under, in a stamp the regeneration writes:
+`# regenerated at analysis_version N normalization_version M rows R digest D`, where the digest is
+BLAKE3 over those constants and every row of the table. An earlier draft of this sentence asked for
+"the commit it regenerated from", which proves less than it appears to: regeneration runs on a dirty
+tree, before the commit it would name exists. The digest is the checkable form of the same intent —
+`the_pixel_table_stamp_is_evidence_of_regeneration` recomputes it on every PR, so a stamp advanced by
+hand and a row edited by hand are both loud, and §11.9's rule 4b reads it.
 
 ### 11.4 Cross-process determinism harness
 
@@ -2134,7 +2144,7 @@ A CI script enforces golden↔version coupling in both directions, with an owner
 
 **Provenance goldens** may change alongside *any* stamped constant, `FEATURES_FORMAT_VERSION` included. This is the row that deadlocked before the golden was split: `exeviz:features_format_version` is `tEXt` key 4, so a schema-shape bump necessarily changes every encoded PNG, while the rule forbade image goldens from changing without an `ANALYSIS_VERSION` bump — which made §12.4's own sanctioned mitigation (short serde field names) unmergeable. With pixels and provenance hashed separately, a pure shape bump touches every provenance golden and **no** pixel golden, which is exactly what happened to the pictures.
 
-The inverse (staleness) rule, per constant: a `PLATE_VERSION` bump with that plate's pixel goldens untouched is stale; a `FOUNDATION_VERSION` bump with *any* pixel golden untouched is stale; an `ANALYSIS_VERSION` or `NORMALIZATION_VERSION` bump with feature goldens or any pixel golden untouched is stale; a `FEATURES_FORMAT_VERSION`-only bump requires touched feature **and provenance** goldens and must leave every pixel golden untouched — the strongest form of the rule, since it asserts that a shape change moved no pixel; a `SCORE_VERSION` bump with the score artifacts or the score plate's pixel goldens untouched is stale, **and one with any *other* plate's pixel goldens touched is a bug rather than a staleness failure** — it means something outside the musical model moved.
+The inverse (staleness) rule, per constant: a `PLATE_VERSION` bump with that plate's pixel goldens untouched is stale; a `FOUNDATION_VERSION` bump with *any* pixel golden untouched is stale; an `ANALYSIS_VERSION` or `NORMALIZATION_VERSION` bump with feature goldens untouched is stale, and so is one with any pixel golden untouched — **with one exemption, for the case the rule's own justification does not cover.** "Any fingerprint movement reseeds every layer" is true of a bump that moves identity and of one that moves a value a plate draws; it is false of an **additive** analysis change. PR 12 is the first: `bytes.value_curve` (§3.4.1) is a field no plate reads until PR 13, so `ANALYSIS_VERSION` 5 → 6 moved every feature golden and, measured by regenerating all thirty, not one pixel. Rule 4 as first written made that unmergeable for telling the truth — the same shape of deadlock `FEATURES_FORMAT_VERSION` was in before the golden split. So an **`ANALYSIS_VERSION`-only** bump (`NORMALIZATION_VERSION` unchanged, hence no fingerprint movement) may leave pixel goldens untouched when the pixel table carries a regeneration stamp for the current constants (§11.3). The stamp is a claim; two other things make it evidence: its digest covers the constants *and* every row, so it cannot be advanced by editing the line, and the full-set CI leg re-renders every committed row on exactly the bumps this exempts. A `NORMALIZATION_VERSION` bump keeps the absolute form; a `FEATURES_FORMAT_VERSION`-only bump requires touched feature **and provenance** goldens and must leave every pixel golden untouched — the strongest form of the rule, since it asserts that a shape change moved no pixel; a `SCORE_VERSION` bump with the score artifacts or the score plate's pixel goldens untouched is stale, **and one with any *other* plate's pixel goldens touched is a bug rather than a staleness failure** — it means something outside the musical model moved.
 
 **What a shared-infrastructure change costs, honestly.** Before `FOUNDATION_VERSION` existed the answer was "twelve `PLATE_VERSION` bumps in one commit, eleven of them lying about what changed". With it:
 
@@ -2667,7 +2677,7 @@ Classification is a fixed committed table from iced-x86 mnemonic → class; chan
 
 ### 14.3 Version constants (current)
 
-`FEATURES_FORMAT_VERSION = 2` (the `value_curve` addition, §3.4.1) · `ANALYSIS_VERSION = 2` (same change) · `NORMALIZATION_VERSION = 1` (frozen; identity is untouched by anything in this revision) · `FOUNDATION_VERSION = 1` · `SCORE_VERSION = 2` · `PLATE_VERSION`: tapestry **2**, every other plate **1**.
+`FEATURES_FORMAT_VERSION = 2` (the `value_curve` addition, §3.4.1) · `ANALYSIS_VERSION = 6` (same change; the constant is monotonic and the tree reached 5 across PRs 4–8, so PR 12's bump is 5 → 6 — the PR plan's "`ANALYSIS_VERSION` 2" was this section's own numbering from a draft in which PR 12 followed PR 4) · `NORMALIZATION_VERSION = 1` (frozen; identity is untouched by anything in this revision) · `FOUNDATION_VERSION = 1` · `SCORE_VERSION = 2` · `PLATE_VERSION`: tapestry **2**, every other plate **1**.
 
 ### 14.4 Crate versions
 

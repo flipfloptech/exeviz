@@ -24,5 +24,15 @@ png.workspace = true
 rand_chacha.workspace = true
 tiny-skia.workspace = true
 
+[dev-dependencies]
+# Test builds only: `ValueCurve::for_bytes` (§3.4.1's window walk, one
+# implementation) for the hand-built sidecar samples. `cargo check -p
+# exeviz-render` resolves core without it, which is what keeps the B1 gate
+# meaningful — a plate that reached for it would fail that step.
+exeviz-core = { path = "../exeviz-core", default-features = false, features = [
+    "types-only",
+    "test-support",
+] }
+
 [lints]
 workspace = true

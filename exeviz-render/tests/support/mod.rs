@@ -88,30 +88,11 @@ fn digram_of(bytes: &[u8]) -> DigramField {
     DigramField::from_counts(&counts)
 }
 
-/// §3.4.1's byte-value curve over `bytes`, derived rather than invented so
-/// that `finalize()`'s geometry check (§3.9) passes for the same reason a real
-/// sidecar's does.
+/// §3.4.1's byte-value curve over `bytes`, through the schema's own
+/// test-support constructor, so this sample and the analysis pipeline agree
+/// about the window walk by construction.
 pub(crate) fn value_curve_of(bytes: &[u8]) -> ValueCurve {
-    let file_size = bytes.len() as u64;
-    let window = ValueCurve::window_size_for(file_size);
-    let count = ValueCurve::window_count_for(file_size) as usize;
-    let width = window as usize;
-    let pairs: Vec<(u8, u8)> = (0..count)
-        .map(|index| {
-            let start = index * width;
-            let end = if index + 1 == count {
-                bytes.len()
-            } else {
-                start + width
-            };
-            let mut histogram = [0_u64; 256];
-            for byte in &bytes[start..end] {
-                histogram[usize::from(*byte)] += 1;
-            }
-            ValueCurve::window_values(&histogram).expect("windows are non-empty")
-        })
-        .collect();
-    ValueCurve::from_pairs(window, &pairs)
+    ValueCurve::for_bytes(bytes)
 }
 
 fn trigram_of(bytes: &[u8]) -> TrigramCloud {

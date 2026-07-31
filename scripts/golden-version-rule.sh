@@ -59,18 +59,26 @@
 #
 #        So: an **ANALYSIS_VERSION-only** bump (NORMALIZATION_VERSION unchanged,
 #        so no fingerprint moved) may leave pixel goldens untouched *if the pixel
-#        table's `# regenerated at …` stamp was rewritten in this change and names
-#        the current constants*. Only `cargo test -p exeviz-cli --test golden_images
-#        -- --ignored regenerate` writes that line, which is what tells "re-cut and
-#        identical" apart from "never re-cut" — the distinction a diff cannot make
-#        and the only thing rule 4 was ever really asking about. A
-#        NORMALIZATION_VERSION bump keeps the absolute form: identity reseeds every
-#        layer, so unchanged pixels there are a defect, not an additive change.
-#     5. A FEATURES_FORMAT_VERSION-only bump requires touched *feature* and
-#        *provenance* goldens and must leave every pixel golden untouched —
-#        the strongest form of the rule, since it asserts that a shape change
-#        moved no pixel. §12.4's sanctioned short-field-name migration is
-#        exactly that.
+#        table's stamp names the current constants and carries a digest*. The
+#        stamp is written only by `cargo test -p exeviz-cli --test golden_images
+#        -- --ignored regenerate`, and its digest covers the constants **and every
+#        row**, so it cannot be advanced to a new version by editing the line and
+#        a row cannot be edited without invalidating it. Two other things carry
+#        this rule, because a stamp alone is a claim and not a proof:
+#
+#          * `the_pixel_table_stamp_is_evidence_of_regeneration` recomputes the
+#            digest on every PR on every triple, so a hand-advanced stamp is a
+#            red build rather than an accepted exemption;
+#          * the **full-set CI leg** re-renders every committed row on exactly the
+#            bumps that can license this (§11.3: "a FOUNDATION_VERSION or
+#            ANALYSIS_VERSION bump requires it to have been run on the head
+#            commit"). That leg is what *verifies* the premise; `needs-full-set`
+#            below is the condition it keys off, so the rule and the leg cannot
+#            disagree about when it applies.
+#
+#        A NORMALIZATION_VERSION bump keeps the absolute form: identity reseeds
+#        every layer, so unchanged pixels there are a defect, not an additive
+#        change.
 #
 # Three exemptions, all structural rather than convenient:
 #
@@ -99,8 +107,10 @@
 #     fires.
 #
 # Usage:
-#   scripts/golden-version-rule.sh [BASE]     # BASE defaults to origin/main
-#   scripts/golden-version-rule.sh selftest   # prove the rules fire
+#   scripts/golden-version-rule.sh [BASE]            # BASE defaults to origin/main
+#   scripts/golden-version-rule.sh selftest          # prove the rules fire
+#   scripts/golden-version-rule.sh needs-full-set B  # "yes"/"no": must CI re-render
+#                                                    # every golden row against B?
 #
 # The comparison is BASE against the **working tree**, so it is the same check
 # locally with uncommitted work as in CI against a merge base.
@@ -169,7 +179,7 @@ image_rows() {
     table_rows "$1" "$PIXEL_GOLDEN"
 }
 
-# The pixel table's regeneration stamp, as `analysis_version N normalization_version M`.
+# The pixel table's regeneration stamp, verbatim from `# regenerated at …`.
 #
 # Written only by the golden harness's `regenerate` (a comment line, so it is
 # not a row), and read here for rule 4b. Prints nothing when the table has no
@@ -183,8 +193,20 @@ pixel_stamp() {
     else
         text=$(git show "$ref:$PIXEL_GOLDEN" 2>/dev/null) || return 0
     fi
-    sed -n 's/^# regenerated at \(analysis_version [0-9]* normalization_version [0-9]*\).*/\1/p' \
-        <<<"$text" | head -n1
+    sed -n 's/^# regenerated at \(.*\)$/\1/p' <<<"$text" | head -n1
+}
+
+# Is a stamp well-formed for the given constants: the two versions, a row
+# count, and a 64-character lower-case hex digest?
+#
+# The digest is *not* recomputed here — it is blake3 over the constants and
+# every row, which the shell has no business evaluating, and
+# `the_pixel_table_stamp_is_evidence_of_regeneration` checks it on every PR.
+# What this checks is that the stamp has the shape only the regenerator writes,
+# so a hand-typed "regenerated at analysis_version 7" is not an exemption.
+stamp_is_fresh() {
+    local stamp="$1" analysis="$2" normalization="$3"
+    grep -Eq "^analysis_version ${analysis} normalization_version ${normalization} rows [0-9]+ digest [0-9a-f]{64}$" <<<"$stamp"
 }
 
 # The frozen flatness *values*: `plate fixture M F`, one per row.
@@ -359,14 +381,18 @@ check() {
             <(join_rows "$(grep -v ' error$' <<<"$rows_after")" "$common") || true)
         if [ -n "$unchanged" ]; then
             # --- rule 4b: the additive-analysis exemption ---
-            local stamp_before stamp_after stamp_wanted
-            stamp_before=$(pixel_stamp "$base")
+            local stamp_after
             stamp_after=$(pixel_stamp WORKTREE)
-            stamp_wanted="analysis_version ${analysis_after} normalization_version ${norm_after}"
             if [ "$norm_bumped" = 0 ] &&
-                [ "$stamp_after" = "$stamp_wanted" ] &&
-                [ "$stamp_after" != "$stamp_before" ]; then
-                echo "golden-version-rule: note: ANALYSIS_VERSION $analysis_before → $analysis_after with $(wc -l <<<"$unchanged") pixel golden row(s) unchanged, permitted by rule 4b: the pixel table was regenerated in this change ($stamp_wanted) and the renders came back identical, so the analysis change is additive and no fingerprint moved."
+                stamp_is_fresh "$stamp_after" "$analysis_after" "$norm_after"; then
+                # "The stamp moved in this change" is not checked, and does not
+                # need to be: a base whose stamp already named the new
+                # ANALYSIS_VERSION would have had a different constant, so it
+                # would not be a bump. The lock that does work is the digest —
+                # advancing the version in this line without regenerating
+                # leaves one that does not cover the rows, which the golden
+                # harness's own test rejects on every PR.
+                echo "golden-version-rule: note: ANALYSIS_VERSION $analysis_before → $analysis_after with $(wc -l <<<"$unchanged") pixel golden row(s) unchanged, permitted by rule 4b: the pixel table carries a regeneration stamp for the current constants ($stamp_after), so the analysis change is additive and no fingerprint moved. The renders themselves are re-checked by the full-set CI leg (§11.3)."
             else
                 fail "ANALYSIS_VERSION/NORMALIZATION_VERSION bumped, but $(wc -l <<<"$unchanged") pixel golden row(s) are unchanged — every render reseeds from the fingerprint, so all of them must move (§11.9 rule 4). If the change is additive and the renders really are identical, regenerate the pixel table so its stamp says so (rule 4b):"$'\n'"$(head -3 <<<"$unchanged")"
             fi
@@ -472,7 +498,7 @@ EOF
     echo '{"golden":1}' >"$FEATURE_GOLDEN_DIR/features.json"
     cat >"$PIXEL_GOLDEN" <<'EOF'
 # header
-# regenerated at analysis_version 5 normalization_version 1
+# regenerated at analysis_version 5 normalization_version 1 rows 3 digest 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 tapestry   fast   512   a.elf   aaaa
 tapestry   fast   512   b.elf   bbbb
 tapestry   fast   512   c.bin   error
@@ -491,6 +517,11 @@ EOF
     local base
     base=$(git rev-parse HEAD)
 
+    # The shell checks the stamp's *shape*; the digest itself is blake3 over
+    # the constants and every row, recomputed by the golden harness's own test
+    # (`the_pixel_table_stamp_is_evidence_of_regeneration`). A placeholder of
+    # the right shape is therefore exactly what this self-test needs.
+    local FAKE_DIGEST=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     local checked=0 wrong=0
     expect() {
         local want="$1" what="$2"
@@ -539,36 +570,80 @@ EOF
 
     # --- rule 4b: the additive-analysis exemption -------------------------
     # The PR 12 shape: feature goldens move, every pixel is re-cut and comes
-    # back identical, and the table's stamp is what says so.
+    # back identical, and the table's regeneration stamp is what says so. Here
+    # the whole stamp is rewritten, as `--ignored regenerate` rewrites it.
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
-    sed -i 's/analysis_version 5 normalization/analysis_version 6 normalization/' "$PIXEL_GOLDEN"
+    sed -i "s/^# regenerated at .*/# regenerated at analysis_version 6 normalization_version 1 rows 3 digest ${FAKE_DIGEST}/" "$PIXEL_GOLDEN"
     expect pass "an ANALYSIS_VERSION-only bump whose regenerated pixels are identical (rule 4b)"
     reset
 
     # A stamp naming the *old* constants is exactly the case rule 4 is for.
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
-    sed -i 's/analysis_version 5 normalization/analysis_version 4 normalization/' "$PIXEL_GOLDEN"
-    expect fail "a stamp that names the wrong analysis_version is not a regeneration (rule 4b)"
+    expect fail "an ANALYSIS_VERSION bump with the stamp left at the old version (rule 4)"
     reset
 
-    # …and neither is one that did not move at all, even at the right value:
-    # the exemption is "regenerated in this change", not "was once correct".
+    # A stamp advanced by hand, without the digest only the regenerator writes.
+    # This is the forgery the first version of this rule accepted: one `sed` on
+    # a comment line, which a mandatory test then *required* the author to make.
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
-    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 5/' "$VERSION_FILE"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    sed -i 's/^# regenerated at .*/# regenerated at analysis_version 6 normalization_version 1/' "$PIXEL_GOLDEN"
+    expect fail "a hand-typed stamp with no digest is not a regeneration (rule 4b)"
+    reset
+
+    # …nor is one whose digest is the wrong shape.
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    sed -i 's/^# regenerated at .*/# regenerated at analysis_version 6 normalization_version 1 rows 3 digest cafe/' "$PIXEL_GOLDEN"
+    expect fail "a stamp whose digest is not 64 hex characters (rule 4b)"
+    reset
+
+    # The stamp licenses nothing on its own: rows that moved still need a bump.
+    echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/aaaa/cccc/;s/bbbb/dddd/' "$PIXEL_GOLDEN"
-    expect fail "pixel goldens moved with no version bump, stamp or no stamp (rule 2)"
+    expect fail "pixel goldens moved with no version bump, stamp present (rule 1, rule 2)"
     reset
 
     # Identity keeps the absolute form: a NORMALIZATION_VERSION bump reseeds
     # every layer, so unchanged pixels are a defect rather than an additive
-    # change, and the stamp does not excuse them.
+    # change, and a fresh stamp does not excuse them.
     echo '{"golden":2}' >"$FEATURE_GOLDEN_DIR/features.json"
     sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
     sed -i 's/NORMALIZATION_VERSION: u32 = 1/NORMALIZATION_VERSION: u32 = 2/' "$VERSION_FILE"
-    sed -i 's/analysis_version 5 normalization_version 1/analysis_version 6 normalization_version 2/' "$PIXEL_GOLDEN"
+    sed -i "s/^# regenerated at .*/# regenerated at analysis_version 6 normalization_version 2 rows 3 digest ${FAKE_DIGEST}/" "$PIXEL_GOLDEN"
     expect fail "a NORMALIZATION_VERSION bump with unchanged pixels is still stale (rule 4)"
+    reset
+
+    # `needs-full-set` and rule 4b must agree about when a bump is in play: the
+    # leg that re-renders every row is what verifies rule 4b's premise, so a
+    # bump the rule can excuse is a bump the leg must run on.
+    if [ "$(bash "$script" needs-full-set "$base")" != "no" ]; then
+        echo "golden-version-rule selftest: needs-full-set said yes on an untouched tree" >&2
+        wrong=$((wrong + 1))
+    fi
+    checked=$((checked + 1))
+    sed -i 's/ANALYSIS_VERSION: u32 = 5/ANALYSIS_VERSION: u32 = 6/' "$VERSION_FILE"
+    if [ "$(bash "$script" needs-full-set "$base")" != "yes" ]; then
+        echo "golden-version-rule selftest: needs-full-set missed an ANALYSIS_VERSION bump" >&2
+        wrong=$((wrong + 1))
+    fi
+    checked=$((checked + 1))
+    reset
+    sed -i 's/FOUNDATION_VERSION: u32 = 1/FOUNDATION_VERSION: u32 = 2/' "$FOUNDATION_FILE"
+    if [ "$(bash "$script" needs-full-set "$base")" != "yes" ]; then
+        echo "golden-version-rule selftest: needs-full-set missed a FOUNDATION_VERSION bump" >&2
+        wrong=$((wrong + 1))
+    fi
+    checked=$((checked + 1))
+    reset
+    sed -i 's/PLATE_VERSION: u32 = 1/PLATE_VERSION: u32 = 2/' exeviz-render/src/plates/tapestry/mod.rs
+    if [ "$(bash "$script" needs-full-set "$base")" != "no" ]; then
+        echo "golden-version-rule selftest: needs-full-set fired on a plate-only bump" >&2
+        wrong=$((wrong + 1))
+    fi
+    checked=$((checked + 1))
     reset
 
     # --- the PR 11 rules ---
@@ -658,6 +733,33 @@ EOF
 if [ "${1:-}" = "selftest" ]; then
     selftest
     exit $?
+fi
+
+# `needs-full-set BASE` — does CI have to re-render every committed pixel row
+# on this change?
+#
+# §11.3: "a FOUNDATION_VERSION or ANALYSIS_VERSION bump requires [the full set]
+# to have been run on the head commit". That leg is what verifies rule 4b's
+# premise, so the condition lives here, next to the rule, rather than being
+# re-derived in the workflow where the two could drift apart. A constant that
+# did not exist at the base counts as introduced, not bumped — and introducing
+# one licenses golden movement, so the leg runs then too.
+if [ "${1:-}" = "needs-full-set" ]; then
+    needs_base=${2:-origin/main}
+    repo_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+    [ -n "$repo_root" ] && cd "$repo_root"
+    for constant in ANALYSIS_VERSION NORMALIZATION_VERSION; do
+        if [ "$(const_at "$needs_base" "$VERSION_FILE" "$constant")" != "$(const_at WORKTREE "$VERSION_FILE" "$constant")" ]; then
+            echo yes
+            exit 0
+        fi
+    done
+    if [ "$(const_at "$needs_base" "$FOUNDATION_FILE" FOUNDATION_VERSION)" != "$(const_at WORKTREE "$FOUNDATION_FILE" FOUNDATION_VERSION)" ]; then
+        echo yes
+        exit 0
+    fi
+    echo no
+    exit 0
 fi
 
 # The repository the *invocation* is in, not the one this file lives in: the

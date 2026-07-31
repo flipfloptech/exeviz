@@ -19,6 +19,13 @@ analysis = ["dep:gimli", "dep:iced-x86", "dep:object", "dep:rayon"]
 # a whole-workspace build (Cargo unifies features across the graph), so the
 # actual enforcement is the isolated `cargo check -p exeviz-render` CI step.
 types-only = []
+# Hand-built `Features` samples need a `ValueCurve` that satisfies §3.9's
+# geometry check, and three test trees were re-implementing §3.4.1's window
+# walk to get one. This gate carries the single implementation
+# (`ValueCurve::for_bytes`) into test builds — including `exeviz-render`'s,
+# through a dev-dependency — while keeping it out of every shipped one: a
+# renderer consumes `Features`, never bytes (B1, §2.2).
+test-support = []
 
 [dependencies]
 # Schema-side: always compiled, including under `types-only`.
@@ -34,6 +41,9 @@ object = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
+# This crate's own test targets, with the test-only helpers enabled (§2.3's
+# feature gate is about shipped builds, not about tests).
+exeviz-core = { path = ".", features = ["test-support"] }
 # In-memory adversarial inputs for the cap and budget tests (§9.6, §12.1).
 # The corpus generator owns every byte-writer in the tree; duplicating one in
 # `tests/` would be a second implementation to keep honest. Dev-only, so it

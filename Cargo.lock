@@ -247,6 +247,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "blake3",
+ "exeviz-core",
  "exeviz-fixtures",
  "gimli",
  "iced-x86",

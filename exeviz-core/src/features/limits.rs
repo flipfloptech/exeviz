@@ -176,11 +176,14 @@ pub const VALUE_WINDOW_TARGET_COUNT: u64 = 65_536;
 /// The largest window count §3.4.1's rule can produce, and therefore the bound
 /// the whole field rests on.
 ///
-/// `ceil(size / W_v) ≤ 65,536` for every size, because `W_v` is
-/// `next_pow2(ceil(size / 65_536))` with no ceiling: doubling the input
-/// doubles the window rather than the count. Verified by
-/// `value_curve_is_bounded_from_one_byte_to_a_tebibyte` and, past the sizes
-/// anyone will meet, by [`VALUE_WINDOW_MAX`]'s note.
+/// `ceil(size / W_v) ≤ 65,536` **for every size at or below 128 TiB** —
+/// because `W_v` is `next_pow2(ceil(size / 65_536))` with no ceiling, so
+/// doubling the input doubles the window rather than the count. Above 128 TiB
+/// the rule asks for a window wider than the `u32` schema field and
+/// [`VALUE_WINDOW_MAX`] takes over, at which point the count does start to
+/// grow: that boundary is stated there rather than left to contradict this
+/// one. Verified over 1 byte … 1 TiB by
+/// `value_curve_is_bounded_from_one_byte_to_a_tebibyte`.
 pub const MAX_VALUE_WINDOWS: u64 = 65_536;
 
 /// The largest `W_v` the `u32` schema field can carry: the greatest power of

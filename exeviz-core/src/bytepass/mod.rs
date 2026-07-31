@@ -544,8 +544,10 @@ fn bytes_of(data: &[u8], start: u64, end: u64) -> impl Iterator<Item = (u64, u8,
     })
 }
 
-/// One chunk: a contiguous group of whole **fine** windows, aligned to a whole
-/// number of coarse ones so that neither curve is ever split across chunks.
+/// One chunk: a contiguous group of whole **coarse** windows — and therefore
+/// of whole fine ones too, since one width divides the other — so that neither
+/// curve is ever split across chunks. Boundaries are coarse window *ends*, not
+/// multiples of the coarse width; see [`ChunkPlan::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Chunk {
     /// First byte (also the first byte of its first window).
@@ -567,50 +569,70 @@ struct ChunkPlan {
 }
 
 impl ChunkPlan {
+    /// The partition, in **coarse-window index space**.
+    ///
+    /// Counting in coarse windows rather than in bytes or in fine windows is
+    /// what makes the boundaries right, and the reason is §3.4's tail rule.
+    /// A boundary at a multiple of the coarse *width* is not the same thing as
+    /// a boundary at the end of a coarse *window*: the final coarse window
+    /// runs from `(n_c − 1)·C` to `file_size`, which is past `n_c·C` whenever
+    /// its tail merged. A partition that only kept boundaries at multiples of
+    /// `C` could therefore start a chunk at `n_c·C` — *inside* the merged
+    /// window — which splits it across two chunks, and split windows are
+    /// exactly what this partition exists to prevent. Chunking by index cannot
+    /// express that boundary at all: the last chunk owns coarse window
+    /// `n_c − 1` and ends at `file_size`, absorbing the merged coarse tail the
+    /// same way it already absorbs the merged fine one.
     fn new(curves: Curves, chunk_target: u64) -> Self {
         let file_size = curves.file_size;
         let fine = curves.fine();
         let coarse = curves.coarse();
-        let count = fine.count;
-        if count == 0 || fine.width == 0 {
+        if fine.count == 0 || fine.width == 0 || coarse.count == 0 || coarse.width == 0 {
             return ChunkPlan {
                 chunks: Vec::new(),
                 window_count: 0,
             };
         }
-        // Whole fine windows per chunk: enough to reach the target, then
-        // enough to stay under MAX_CHUNKS, then rounded up to a whole number
-        // of *coarse* windows. All three are functions of `file_size` alone,
-        // which is what keeps the partition invisible in the output.
-        let mut per_chunk = chunk_target.div_ceil(fine.width).max(1);
+        // Whole coarse windows per chunk: enough to reach the byte target,
+        // then enough to stay under MAX_CHUNKS. Both are functions of
+        // `file_size` alone, which is what keeps the partition invisible in
+        // the output.
+        let mut per_chunk = chunk_target.div_ceil(coarse.width).max(1);
         let cap = u64::try_from(MAX_CHUNKS).unwrap_or(u64::MAX);
-        per_chunk = per_chunk.max(count.div_ceil(cap));
-        let ratio = (coarse.width / fine.width).max(1);
-        per_chunk = per_chunk.div_ceil(ratio).saturating_mul(ratio);
+        per_chunk = per_chunk.max(coarse.count.div_ceil(cap));
 
-        let chunk_count = count.div_ceil(per_chunk);
+        let chunk_count = coarse.count.div_ceil(per_chunk);
         let mut chunks = Vec::with_capacity(usize::try_from(chunk_count).unwrap_or(0));
-        let mut first_window = 0u64;
-        while first_window < count {
-            let windows = per_chunk.min(count - first_window);
-            let last_window = first_window + windows - 1;
-            let start = first_window * fine.width;
-            let end = if last_window + 1 == count {
-                file_size
+        let mut first_coarse = 0u64;
+        while first_coarse < coarse.count {
+            let coarse_windows = per_chunk.min(coarse.count - first_coarse);
+            let last_coarse = first_coarse + coarse_windows - 1;
+            let start = coarse.range(first_coarse, file_size).0;
+            let end = coarse.range(last_coarse, file_size).1;
+            // Fine windows in `[start, end)`. Interior boundaries are ends of
+            // coarse windows below the last, so they are multiples of `C` and
+            // hence of `F`, and every fine window before one is full width —
+            // the merged fine tail lives in the final chunk, whose fine range
+            // therefore runs to `fine.count`.
+            let first_window = start / fine.width;
+            let fine_end = if last_coarse + 1 == coarse.count {
+                fine.count
             } else {
-                (last_window + 1) * fine.width
+                end / fine.width
             };
+            debug_assert_eq!(start % fine.width, 0, "a chunk began inside a fine window");
+            debug_assert!(fine_end > first_window, "an empty chunk");
             chunks.push(Chunk {
                 start,
                 end,
                 first_window,
-                windows,
+                windows: fine_end - first_window,
             });
-            first_window += windows;
+            first_coarse += coarse_windows;
         }
         ChunkPlan {
             chunks,
-            window_count: count,
+            window_count: fine.count,
         }
     }
 }

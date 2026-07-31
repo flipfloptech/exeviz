@@ -544,40 +544,130 @@ fn fast_pixel_goldens_match() {
     );
 }
 
-/// The pixel table's `# regenerated at …` stamp names the constants the tables
-/// were last re-cut under (§11.3, §11.9).
+/// The pixel table's stamp is evidence that the table was regenerated under
+/// the constants it names (§11.3, §11.9 rule 4b).
 ///
 /// §11.9's staleness rule wants an upstream bump to *show* its moved pixels,
 /// and gives the reason: "any fingerprint movement reseeds every layer (§6.1),
-/// so such a bump necessarily moves every one". That reason holds for a bump
-/// that moves identity or moves a value a plate draws. It does not hold for an
+/// so such a bump necessarily moves every one". That holds for a bump that
+/// moves identity or moves a value a plate draws. It does not hold for an
 /// **additive** analysis change — PR 12's `bytes.value_curve` is a field no
 /// plate reads until PR 13, so `ANALYSIS_VERSION` 5 → 6 moved every feature
-/// golden and, measurably, not one pixel.
+/// golden and, measurably, not one pixel. Without a stamp, "regenerated and
+/// identical" and "never regenerated" are the same diff.
 ///
-/// Without a stamp the two cases are indistinguishable in a diff: "regenerated
-/// and identical" and "never regenerated" both look like an untouched table.
-/// With it they are not, because only `--ignored regenerate` writes it — and
-/// this test is the loud half, failing on the PR rather than in the nightly
-/// leg. `scripts/golden-version-rule.sh` reads the same line.
+/// The stamp's first form recorded only the constants, and that was worse than
+/// nothing: *this* test forced every author to hand-edit it on any bump, which
+/// is exactly the edit the rule then accepted as evidence. The digest is the
+/// repair — it covers the constants **and every row**, so:
+///
+/// * bumping the constants without regenerating leaves a digest that does not
+///   match, and this test fails;
+/// * editing a row by hand (to silence a pixel mismatch) invalidates it too,
+///   which is a check the tree did not have at all;
+/// * the honest path — run the regeneration — is now also the *only*
+///   convenient one.
+///
+/// It is evidence rather than proof: the digest is computable by hand by
+/// someone determined to lie. The premise itself is verified by the full-set
+/// CI leg (`.github/workflows/ci.yml`), which renders every row on exactly the
+/// bumps rule 4b can excuse.
 #[test]
-fn the_pixel_table_records_the_current_versions() {
+fn the_pixel_table_stamp_is_evidence_of_regeneration() {
     let path = golden_path("pixels.txt");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("reading {}: {error}\n{REGENERATE}", path.display()));
-    let stamp = pixel_table_stamp(&text).unwrap_or_else(|| {
-        panic!("pixels.txt carries no `# regenerated at …` stamp; {REGENERATE}")
+    let stamp = Stamp::parse(&text).unwrap_or_else(|| {
+        panic!("pixels.txt carries no parseable `# regenerated at …` stamp; {REGENERATE}")
     });
+    let rows = read_golden("pixels.txt");
+    let expected = Stamp::for_rows(&rows);
+
     assert_eq!(
-        stamp,
-        (
-            exeviz_core::features::ANALYSIS_VERSION,
-            exeviz_core::features::NORMALIZATION_VERSION
-        ),
-        "pixels.txt was last regenerated at analysis_version {} / normalization_version {}, \
-         and the constants have moved since; {REGENERATE}",
-        stamp.0,
-        stamp.1
+        (stamp.analysis, stamp.normalization),
+        (expected.analysis, expected.normalization),
+        "pixels.txt was regenerated at analysis_version {} / normalization_version {}, and the \
+         constants have moved since; {REGENERATE}",
+        stamp.analysis,
+        stamp.normalization
+    );
+    assert_eq!(
+        stamp.rows,
+        rows.len(),
+        "the stamp counts {} rows and the table has {}; {REGENERATE}",
+        stamp.rows,
+        rows.len()
+    );
+    assert_eq!(
+        stamp.digest, expected.digest,
+        "the stamp's digest does not cover this table's rows and constants — the stamp or a row \
+         was edited by hand rather than regenerated; {REGENERATE}"
+    );
+}
+
+/// The stamp's digest actually binds what it claims to bind: change a
+/// constant, change a row, or change the row count, and it moves.
+///
+/// Without this, "the digest covers the constants and every row" is a comment.
+#[test]
+fn the_stamp_digest_binds_every_row_and_both_constants() {
+    let rows = read_golden("pixels.txt");
+    let base = Stamp::for_rows(&rows);
+
+    let mut edited = rows.clone();
+    let last = edited.len() - 1;
+    edited[last] = edited[last].replace(char::is_numeric, "0");
+    assert_ne!(
+        Stamp::for_rows(&edited).digest,
+        base.digest,
+        "editing a row must invalidate the stamp"
+    );
+
+    let mut dropped = rows.clone();
+    dropped.pop();
+    assert_ne!(
+        Stamp::for_rows(&dropped).digest,
+        base.digest,
+        "dropping a row must invalidate the stamp"
+    );
+
+    let mut reordered = rows.clone();
+    reordered.swap(0, 1);
+    assert_ne!(
+        Stamp::for_rows(&reordered).digest,
+        base.digest,
+        "reordering rows must invalidate the stamp"
+    );
+
+    // …and the constants, which is the half rule 4b leans on. The digest is
+    // recomputed here with the version lines substituted, exactly as
+    // `Stamp::for_rows` composes them.
+    let preimage = |analysis: u32, normalization: u32| {
+        let mut text = format!(
+            "{STAMP_PREIMAGE}\nanalysis_version {analysis}\nnormalization_version \
+             {normalization}\nrows {}\n",
+            rows.len()
+        );
+        for row in &rows {
+            text.push_str(row);
+            text.push('\n');
+        }
+        blake3::hash(text.as_bytes()).to_hex().to_string()
+    };
+    assert_eq!(
+        preimage(base.analysis, base.normalization),
+        base.digest,
+        "the preimage is what `Stamp::for_rows` hashes"
+    );
+    assert_ne!(
+        preimage(base.analysis + 1, base.normalization),
+        base.digest,
+        "bumping ANALYSIS_VERSION must invalidate the stamp"
+    );
+    assert_ne!(
+        preimage(base.analysis, base.normalization + 1),
+        base.digest,
+        "bumping NORMALIZATION_VERSION must invalidate the stamp"
     );
 }
 
@@ -1033,7 +1123,89 @@ fn tool_version_normalization_is_not_a_no_op() {
 // Regeneration
 // ---------------------------------------------------------------------------
 
-fn pixels_header() -> String {
+/// The stamp's preimage header — a domain separator, so the digest cannot be
+/// confused with any other blake3 in the tree.
+const STAMP_PREIMAGE: &str = "exeviz pixel golden stamp v1";
+
+/// The stamp the pixel table carries: the constants it was regenerated under,
+/// the number of rows, and a digest binding the two together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    analysis: u32,
+    normalization: u32,
+    rows: usize,
+    digest: String,
+}
+
+impl Stamp {
+    /// The stamp for a set of rows under the current constants.
+    ///
+    /// The digest covers **the constants and every row**, which is the whole
+    /// point: a stamp whose version numbers were edited by hand no longer
+    /// matches its rows, and neither does a table whose rows were edited by
+    /// hand to silence a mismatch. Producing a valid stamp for new constants
+    /// means running the regeneration — which re-renders every row — rather
+    /// than touching a comment line.
+    ///
+    /// It is *evidence*, not proof: a determined author could compute this
+    /// digest without rendering anything. What makes the premise checkable is
+    /// the CI leg that runs `full_pixel_goldens_match` on any upstream or
+    /// foundation bump (§11.3, `.github/workflows/ci.yml`); the stamp's job is
+    /// to stop the honest path from *requiring* a hand edit, which is what
+    /// made the first version of this mechanism inert.
+    fn for_rows(rows: &[String]) -> Self {
+        let analysis = exeviz_core::features::ANALYSIS_VERSION;
+        let normalization = exeviz_core::features::NORMALIZATION_VERSION;
+        let mut hasher = blake3::Hasher::new();
+        let mut preimage = format!(
+            "{STAMP_PREIMAGE}\nanalysis_version {analysis}\nnormalization_version \
+             {normalization}\nrows {}\n",
+            rows.len()
+        );
+        for row in rows {
+            preimage.push_str(row);
+            preimage.push('\n');
+        }
+        hasher.update(preimage.as_bytes());
+        Stamp {
+            analysis,
+            normalization,
+            rows: rows.len(),
+            digest: hasher.finalize().to_hex().to_string(),
+        }
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "# regenerated at analysis_version {} normalization_version {} rows {} digest {}",
+            self.analysis, self.normalization, self.rows, self.digest
+        )
+    }
+
+    /// The stamp a committed table carries.
+    ///
+    /// `None` when the table has no stamp or the line does not parse — both of
+    /// which read as "not regenerated", which is the safe answer.
+    fn parse(text: &str) -> Option<Self> {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("# regenerated at analysis_version"))?;
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // # regenerated at analysis_version N normalization_version M rows R digest D
+        // 0 1           2  3                4 5                     6 7    8 9      10
+        if fields.len() != 11 || fields[5] != "normalization_version" || fields[7] != "rows" {
+            return None;
+        }
+        Some(Stamp {
+            analysis: fields[4].parse().ok()?,
+            normalization: fields[6].parse().ok()?,
+            rows: fields[8].parse().ok()?,
+            digest: fields[10].to_owned(),
+        })
+    }
+}
+
+fn pixels_header(stamp: &Stamp) -> String {
     format!(
         "# exeviz pixel goldens (§11.3, §11.9)\n\
          #\n\
@@ -1059,38 +1231,26 @@ fn pixels_header() -> String {
          # makes palette per plate anyway. Read this table as \"what the code currently\n\
          # draws\", not as \"what was chosen\".\n\
          #\n\
-         # The stamp below is written by the regeneration and read by\n\
-         # scripts/golden-version-rule.sh. §11.9's staleness rule asks an upstream bump to\n\
-         # show its moved pixels, on the stated ground that \"any fingerprint movement\n\
-         # reseeds every layer\" — which is true of a bump that moves identity and false of\n\
-         # an *additive* one. PR 12 is the first: `bytes.value_curve` is a new field no\n\
-         # plate reads until PR 13, so every one of these hashes was re-cut and every one\n\
-         # came back identical. The stamp is what tells \"re-cut, unchanged\" apart from\n\
-         # \"never re-cut\": only `--ignored regenerate` writes it, and\n\
-         # `the_pixel_table_records_the_current_versions` fails the moment it is stale.\n\
+         # THE STAMP. §11.9's staleness rule asks an upstream bump to show its moved\n\
+         # pixels, on the stated ground that \"any fingerprint movement reseeds every\n\
+         # layer\" — true of a bump that moves identity, false of an *additive* one. PR 12\n\
+         # is the first: `bytes.value_curve` is a field no plate reads until PR 13, so\n\
+         # every hash here was re-cut and every one came back identical. The stamp records\n\
+         # the constants the table was regenerated under **and a digest over those\n\
+         # constants and every row below**, so it cannot be moved to a new version by\n\
+         # editing this line, and a row cannot be edited without invalidating it. It is\n\
+         # written only by `--ignored regenerate`, checked by\n\
+         # `the_pixel_table_stamp_is_evidence_of_regeneration` on every PR, and read by\n\
+         # scripts/golden-version-rule.sh (rule 4b). The premise it stands for — that the\n\
+         # renders really are unchanged — is *verified* by the full-set CI leg, which runs\n\
+         # on exactly the bumps that can license this (§11.3).\n\
          #\n\
-         # regenerated at analysis_version {analysis} normalization_version {normalization}\n\
+         {stamp}\n\
          #\n\
          # plate        set    size  fixture                                      \
          blake3(rgba8)\n",
-        analysis = exeviz_core::features::ANALYSIS_VERSION,
-        normalization = exeviz_core::features::NORMALIZATION_VERSION,
+        stamp = stamp.line(),
     )
-}
-
-/// The `# regenerated at …` stamp the pixel table carries, as
-/// `(analysis_version, normalization_version)`.
-///
-/// `None` when the table has no stamp, which is what a table written before
-/// the stamp existed looks like.
-fn pixel_table_stamp(text: &str) -> Option<(u32, u32)> {
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("# regenerated at analysis_version"))?;
-    let mut fields = line.split_whitespace();
-    let analysis = fields.nth(4)?.parse().ok()?;
-    let normalization = fields.nth(1)?.parse().ok()?;
-    Some((analysis, normalization))
 }
 
 fn provenance_header() -> String {
@@ -1156,9 +1316,10 @@ fn regenerate() {
     std::fs::create_dir_all(&directory)
         .unwrap_or_else(|error| panic!("creating {}: {error}", directory.display()));
 
-    let mut text = pixels_header();
-    for row in pixels {
-        let _ = writeln!(text, "{}", row.line());
+    let rows: Vec<String> = pixels.iter().map(PixelRow::line).collect();
+    let mut text = pixels_header(&Stamp::for_rows(&rows));
+    for row in &rows {
+        let _ = writeln!(text, "{row}");
     }
     write(&golden_path("pixels.txt"), &text);
 

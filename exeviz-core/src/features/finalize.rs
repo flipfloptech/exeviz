@@ -1059,11 +1059,15 @@ impl Features {
                 expected: expected_value_window,
             });
         }
-        // `len()` is the decoded byte length divided by the two-byte record,
-        // and it fails the decode outright on an odd length — so comparing it
-        // against the window count is §3.9's "packed length is exactly twice
-        // its window count", stated once.
-        let value_windows = self.bytes.value_curve.len()?;
+        // The pairs are decoded here rather than counted through
+        // `ValueCurve::len`, which is O(1) on the encoded length and by design
+        // does not validate the payload (§3.8's alphabet). This is the one
+        // place that must: a sidecar that arrived from somewhere else is
+        // rejected before a consumer sees it, and the decode fails outright on
+        // an odd length — so comparing the pair count against the window count
+        // is §3.9's "packed length is exactly twice its window count", stated
+        // once.
+        let value_windows = self.bytes.value_curve.values()?.len();
         let expected_value_windows = ValueCurve::window_count_for(self.input.file_size);
         if value_windows as u64 != expected_value_windows {
             return Err(FinalizeError::ValueCurveWindowCount {

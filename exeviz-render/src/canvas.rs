@@ -247,6 +247,51 @@ pub fn polygon_path(points: &[Point]) -> Option<tiny_skia::Path> {
     builder.finish()
 }
 
+/// Is this point run a **ring** — at least three distinct points, with the
+/// first repeated exactly as the last?
+///
+/// The one definition of "closed" the crate strokes against, so a shape cannot
+/// be a ring for [`ring_path`] and an open polyline for whatever decides to
+/// call it. Exact equality rather than a tolerance: a producer that means to
+/// close a contour can say so to the bit (the stroke font's full-turn arcs do,
+/// [`font::text_polylines`](crate::font::text_polylines)), and a tolerance
+/// would make closure a function of the size the shape happens to be drawn at.
+#[must_use]
+pub fn is_ring(points: &[Point]) -> bool {
+    points.len() >= 4 && points[0] == points[points.len() - 1]
+}
+
+/// A **closed** path through a ring whose last point repeats its first.
+///
+/// Every closed shape in the crate goes through here, because stroking one as
+/// an open polyline is a defect with a long tail: the two ends meet at the
+/// ring's start point with caps instead of a join, which leaves a
+/// half-covered pixel at exactly one corner. It was found in girih's border
+/// octagram — the corner read rgb(154,153,147) against the band's
+/// rgb(241,233,210) — and the same shape was in three more places in that
+/// plate (the frame rules, the rosette rings, the strapwork's closed loops)
+/// and in the stroke font, whose 83 full-turn contours were all stroked open
+/// (§7.4.1). It was a plate-private helper until the font needed it, which is
+/// §7.2.6's rule working as intended: shared code moves to the foundation with
+/// a `FOUNDATION_VERSION` bump.
+///
+/// The `debug_assert` is the part that keeps it a class fix rather than five
+/// instance fixes: a caller that hands over an *open* polyline is asking for
+/// the wrong thing, and in a test build it hears about it.
+#[must_use]
+pub fn ring_path(ring: &[Point]) -> Option<tiny_skia::Path> {
+    debug_assert!(
+        is_ring(ring),
+        "ring_path wants a closed ring — first point repeated as the last"
+    );
+    if !is_ring(ring) {
+        // A caller that got it wrong in a release build gets the open path it
+        // asked for rather than a panic (§9.6).
+        return polyline_path(ring);
+    }
+    polygon_path(&ring[..ring.len() - 1])
+}
+
 /// A closed annular sector — the shape every mandala ring band is made of
 /// (§7.2.2).
 ///
@@ -695,6 +740,78 @@ mod tests {
         assert!(polyline_path(&[Point::new(1.0, 1.0)]).is_none());
         assert!(polygon_path(&[Point::new(1.0, 1.0), Point::new(2.0, 2.0)]).is_none());
         assert!(polyline_path(&[Point::new(1.0, 1.0), Point::new(2.0, 2.0)]).is_some());
+    }
+
+    /// The promoted helper's own contract (PR 14b): a ring is stroked closed,
+    /// an open run is not, and `is_ring` is the single predicate both answers
+    /// come from.
+    ///
+    /// Mutated by replacing `ring_path`'s body with `polyline_path(ring)` —
+    /// which is what girih's border, the rosette rings and the stroke font all
+    /// did before the fix: the `closes(&ring)` assertion then fails with "the
+    /// ring is not a closed path", because a `Close` verb is exactly what an
+    /// open polyline does not have.
+    #[test]
+    fn a_ring_is_stroked_closed_and_an_open_run_is_not() {
+        let square = [
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(10.0, 10.0),
+            Point::new(0.0, 10.0),
+            Point::new(0.0, 0.0),
+        ];
+        assert!(is_ring(&square));
+        let ring = ring_path(&square).expect("a ring path");
+        let open = polyline_path(&square).expect("an open path");
+        let closes = |path: &tiny_skia::Path| {
+            path.segments()
+                .any(|segment| matches!(segment, tiny_skia::PathSegment::Close))
+        };
+        assert!(closes(&ring), "the ring is not a closed path");
+        assert!(
+            !closes(&open),
+            "the control is not an open path, so the assertion above says nothing"
+        );
+        // The closure drops the repeated point rather than drawing a
+        // zero-length final segment: four corners in, four corners out.
+        assert_eq!(ring.len(), 5, "four points and a close");
+
+        // …and `is_ring` is not satisfied by a run that merely comes back near
+        // its start, or by one too short to enclose anything.
+        assert!(!is_ring(&square[..4]));
+        assert!(!is_ring(&[
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(0.0, 1e-18),
+        ]));
+        assert!(!is_ring(&[Point::new(0.0, 0.0), Point::new(0.0, 0.0)]));
+    }
+
+    /// `ring_path`'s contract is enforced by its `debug_assert!`, not merely
+    /// documented — handing it an *open* polyline is a bug in the caller.
+    ///
+    /// A separate `#[should_panic]` test rather than a `catch_unwind` inside
+    /// the test above, because that version swapped the **process-global**
+    /// panic hook to silence the expected panic while seven other test threads
+    /// were running, and a global hook swap can swallow or misattribute an
+    /// unrelated test's panic. The harness already observes panics per test,
+    /// thread-safely, so the right answer is to let it: no global state is
+    /// touched here.
+    ///
+    /// `#[cfg(debug_assertions)]` because that is exactly when the assertion
+    /// exists; a release build takes `ring_path`'s polyline fallback instead of
+    /// aborting a render (§9.6), and this test correctly does not exist there.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "ring_path wants a closed ring")]
+    fn ring_path_refuses_an_open_polyline() {
+        let open = [
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(10.0, 10.0),
+            Point::new(0.0, 10.0),
+        ];
+        let _ = ring_path(&open);
     }
 
     #[test]

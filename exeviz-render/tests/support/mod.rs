@@ -30,7 +30,8 @@ use exeviz_core::features::{
     TOOL_VERSION,
 };
 use exeviz_render::canvas::{
-    annular_sector_path, arc_points, polar, polyline_path, radians, Canvas, Layout, Point, TAU,
+    annular_sector_path, arc_points, polar, polyline_path, radians, ring_path, Canvas, Layout,
+    Point, TAU,
 };
 use exeviz_render::font;
 use exeviz_render::palette::{Palette, SECTION_KINDS};
@@ -556,9 +557,18 @@ impl Plate for ProbePlate {
             canvas.stroke_path(&path, palette.accent().to_color_alpha(0.35), canvas.px(1.2));
         }
 
-        // 6. An arc-flattened ring in the accent color.
-        let ring = arc_points(center, radius * 1.04, 0.0, TAU);
-        if let Some(path) = polyline_path(&ring) {
+        // 6. An arc-flattened ring in the accent color — a *closed* shape, so
+        //    it goes through `ring_path` and joins where it meets its own start
+        //    instead of capping twice (PR 14b's survey found this one here).
+        //    `polar(c, r, TAU)` misses `polar(c, r, 0)` by about 1e-14 px
+        //    because `libm::sin(TAU)` is `-2.4e-16`, so the last point is
+        //    snapped to the first before the helper's closure check sees it.
+        let mut ring = arc_points(center, radius * 1.04, 0.0, TAU);
+        let first = ring.first().copied();
+        if let (Some(first), Some(last)) = (first, ring.last_mut()) {
+            *last = first;
+        }
+        if let Some(path) = ring_path(&ring) {
             canvas.stroke_path(&path, palette.accent().to_color_alpha(0.6), canvas.px(1.0));
         }
 

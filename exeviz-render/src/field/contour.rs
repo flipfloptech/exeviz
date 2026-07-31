@@ -29,6 +29,12 @@ pub struct Curve {
     /// The vertices, in walk order.
     pub points: Vec<(f32, f32)>,
     /// Does the last vertex meet the first?
+    ///
+    /// A consumer that strokes one of these must honour it — a closed curve
+    /// belongs in [`ring_path`](crate::canvas::ring_path), not in
+    /// `polyline_path`, or its two ends cap over each other at the seam
+    /// instead of joining (PR 14, PR 14b). Nothing in the tree draws a `Curve`
+    /// yet; the first plate that does inherits the rule from here.
     pub closed: bool,
 }
 

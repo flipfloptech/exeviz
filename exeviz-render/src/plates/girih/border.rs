@@ -22,7 +22,7 @@
 
 use tiny_skia::{LineCap, LineJoin, Stroke};
 
-use crate::canvas::{polygon_path, polyline_path, Canvas, Point};
+use crate::canvas::{polygon_path, polyline_path, ring_path, Canvas, Point};
 
 use super::scheme::Ink;
 
@@ -133,18 +133,18 @@ fn fill_strand(canvas: &mut Canvas, pen: &Pen, points: &[Point], ink: &Ink) {
 
 /// The same, for a strand that closes on itself — the octagram's squares.
 ///
-/// Through the plate's one `ring_path`, which mitres the join where the ring
+/// Through the foundation's [`ring_path`], which mitres the join where the ring
 /// meets its own start and carries the debug assertion that the caller really
 /// handed over a closed ring.
 fn stroke_ring(canvas: &mut Canvas, pen: &Pen, ring: &[Point], ink: &Ink) {
-    if let Some(path) = super::ring_path(ring) {
+    if let Some(path) = ring_path(ring) {
         canvas.stroke_path_with_stroke(&path, ink.band_edge, &pen.outline);
     }
 }
 
 /// See [`stroke_ring`].
 fn fill_ring(canvas: &mut Canvas, pen: &Pen, ring: &[Point], ink: &Ink) {
-    if let Some(path) = super::ring_path(ring) {
+    if let Some(path) = ring_path(ring) {
         canvas.stroke_path_with_stroke(&path, ink.border_band, &pen.fill);
     }
 }

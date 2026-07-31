@@ -104,7 +104,10 @@ use exeviz_core::features::{
 };
 use tiny_skia::{Color, LineCap, LineJoin, Pixmap, Rect, Stroke};
 
-use crate::canvas::{polygon_path, polyline_path, Canvas, Point, TAU};
+// `ring_path` is the foundation's (§7.2.6): PR 14 found the open-stroked
+// closed shape here, PR 14b found the same defect in the stroke font, and a
+// helper two plates need is foundation code by definition.
+use crate::canvas::{polygon_path, polyline_path, ring_path, Canvas, Point, TAU};
 use crate::font;
 use crate::plate::{CostClass, FurnitureMode, Plate, RenderError, RenderOpts, Tier};
 use crate::png::transliterate_latin1;
@@ -1145,34 +1148,6 @@ impl PanelGeometry {
 fn rect_of(x: f64, y: f64, width: f64, height: f64) -> Option<Rect> {
     #[allow(clippy::cast_possible_truncation)]
     Rect::from_xywh(x as f32, y as f32, width as f32, height as f32)
-}
-
-/// A **closed** path through a ring whose last point repeats its first.
-///
-/// Every closed shape in this plate goes through here, because stroking one as
-/// an open polyline is a defect with a long tail: the two ends meet at the
-/// ring's start point with butt caps instead of a join, which leaves a
-/// half-covered pixel at exactly one corner. It was found in the border's
-/// octagram — the corner read rgb(154,153,147) against the band's
-/// rgb(241,233,210) — and the same shape was in three more places here: this
-/// square, the rosette rings, and the strapwork's closed loops (`strap::runs`
-/// walks a loop back to its start node and pushes it again, which is 1, 1 and 2
-/// loops at m = 4, 5, 6 on the sample tilings).
-///
-/// The `debug_assert` is the part that keeps it a class fix rather than four
-/// instance fixes: a caller that hands over an *open* polyline is asking for
-/// the wrong thing, and in a test build it hears about it.
-fn ring_path(ring: &[Point]) -> Option<tiny_skia::Path> {
-    debug_assert!(
-        ring.len() >= 4 && ring[0] == ring[ring.len() - 1],
-        "ring_path wants a closed ring — first point repeated as the last"
-    );
-    if ring.len() < 4 || ring[0] != ring[ring.len() - 1] {
-        // A caller that got it wrong in a release build gets the open path it
-        // asked for rather than a panic (§9.6).
-        return polyline_path(ring);
-    }
-    polygon_path(&ring[..ring.len() - 1])
 }
 
 /// Is this run a closed loop — the same node at both ends?

@@ -67,7 +67,7 @@ pub use nib::Nib;
 
 use tiny_skia::{Path, Rect, Transform};
 
-use crate::canvas::{arc_segments, radians, Point};
+use crate::canvas::{arc_segments, is_ring, polyline_path, radians, ring_path, Point};
 
 /// Baseline-to-cap-top distance, in font units.
 pub const CAP_HEIGHT: f64 = 22.0;
@@ -236,6 +236,11 @@ pub fn text_bounds(text: &str, origin: Point, cap_px: f64) -> Option<Rect> {
 /// Exposed alongside [`text_path`] because a plate may want to transform,
 /// measure or bend the polylines itself — the mandala's rotated ring-5 labels
 /// do (§7.2.7).
+///
+/// A **closed** contour comes back with its first point repeated exactly as
+/// its last, so a caller can recognise one with [`is_ring`] and stroke it
+/// through [`ring_path`] rather than capping the seam twice. A full-turn arc
+/// is snapped shut for exactly that reason, at every size.
 #[must_use]
 pub fn text_polylines(text: &str, origin: Point, cap_px: f64) -> Vec<Vec<Point>> {
     let scale = scale_for(cap_px);
@@ -304,7 +309,28 @@ pub fn middle_truncate(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Does this arc sweep a whole turn — i.e. is it a **closed** contour?
+///
+/// Integer degrees subtracted in `i32`, so this is exact and is a property of
+/// the glyph table rather than of the size the glyph is drawn at. That matters:
+/// the alternative — asking whether the flattened endpoints coincide — answers
+/// differently at different cap heights, because `sin(2π)` is `-2.4e-16` rather
+/// than zero and the residue survives the scaling by some amounts and not
+/// others. Measured over the 191-glyph repertoire, the flattened endpoints
+/// coincide for 59 to 82 of the 83 full-turn contours depending on the cap
+/// height *and* on where the line is set — the sweep is 360° for all 83 at
+/// every size and every origin.
+/// `a_full_turn_is_a_ring_at_every_size_and_nothing_else_is` re-measures both
+/// numbers on every run.
+fn is_full_turn(start_deg: i16, end_deg: i16) -> bool {
+    (i32::from(end_deg) - i32::from(start_deg)).abs() == 360
+}
+
 /// One stroke's points in canvas space. Font `y` is up, canvas `y` is down.
+///
+/// A full-turn arc's last point is snapped to its first, bit for bit, so the
+/// contour is a ring by [`is_ring`](crate::canvas::is_ring)'s definition and
+/// [`build_path`] strokes it closed at every size.
 fn stroke_points(stroke: Stroke, pen_x: f64, baseline_y: f64, scale: f64) -> Vec<Point> {
     let place = |x: f64, y: f64| Point::new(pen_x + x * scale, baseline_y - y * scale);
     match stroke {
@@ -337,23 +363,44 @@ fn stroke_points(stroke: Stroke, pen_x: f64, baseline_y: f64, scale: f64) -> Vec
                     cy + ry * libm::sin(angle),
                 ));
             }
+            if is_full_turn(start_deg, end_deg) {
+                // The arc closes on itself by construction, and the caller may
+                // only see that if the two ends are the *same* point: the
+                // computed last point misses the first by up to 1.4e-14 px
+                // because `libm::sin(2π)` is `-2.4e-16`.
+                let first = points.first().copied();
+                if let (Some(first), Some(last)) = (first, points.last_mut()) {
+                    *last = first;
+                }
+            }
             points
         }
     }
 }
 
-fn build_path(polylines: &[Vec<Point>]) -> Option<Path> {
+/// The glyph polylines as one path, each **closed** contour closed.
+///
+/// A ring stroked as an open polyline meets itself at its start point with two
+/// caps instead of a join, which is the defect PR 14 found in girih's border
+/// and PR 14b found here: 83 of the repertoire's contours are full-turn arcs —
+/// every bowl, every dot, every diaeresis — and all of them were drawn open.
+/// The test `closed_contours_are_stroked_closed_and_it_shows_in_the_pixels`
+/// measures what that cost.
+///
+/// Shared with [`nib::skeleton_path`], which puts the same skeletons down as a
+/// hairline pass and had the same defect.
+pub(super) fn build_path(polylines: &[Vec<Point>]) -> Option<Path> {
     let mut builder = tiny_skia::PathBuilder::new();
     let mut drew = false;
     for polyline in polylines {
-        for (index, point) in polyline.iter().enumerate() {
-            let (x, y) = point.to_f32();
-            if index == 0 {
-                builder.move_to(x, y);
-            } else {
-                builder.line_to(x, y);
-                drew = true;
-            }
+        let contour = if is_ring(polyline) {
+            ring_path(polyline)
+        } else {
+            polyline_path(polyline)
+        };
+        if let Some(contour) = contour {
+            builder.push_path(&contour);
+            drew = true;
         }
     }
     if drew {
@@ -626,5 +673,396 @@ mod tests {
             let _ = text_bounds("exeviz", origin, cap);
             let _ = text_width_px("exeviz", cap);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // PR 14b: closed contours
+    //
+    // The renderer as it stood before the fix, kept in the suite as the
+    // control (§11.8.1 rule 1) so every number quoted below is re-measured on
+    // every run rather than remembered. It is `stroke_points` without the
+    // full-turn snap, and `build_path` with every contour open — the two lines
+    // the fix changed.
+    // -----------------------------------------------------------------------
+
+    fn unsnapped_stroke_points(
+        stroke: Stroke,
+        pen_x: f64,
+        baseline_y: f64,
+        scale: f64,
+    ) -> Vec<Point> {
+        let place = |x: f64, y: f64| Point::new(pen_x + x * scale, baseline_y - y * scale);
+        match stroke {
+            Stroke::Polyline(points) => points
+                .iter()
+                .map(|(x, y)| place(f64::from(*x), f64::from(*y)))
+                .collect(),
+            Stroke::Arc {
+                cx,
+                cy,
+                rx,
+                ry,
+                start_deg,
+                end_deg,
+            } => {
+                let (cx, cy) = (f64::from(cx), f64::from(cy));
+                let (rx, ry) = (f64::from(rx), f64::from(ry));
+                let start = radians(f64::from(start_deg));
+                let end = radians(f64::from(end_deg));
+                let segments = arc_segments(rx.max(ry) * scale, end - start);
+                (0..=segments)
+                    .map(|step| {
+                        let fraction = f64::from(step) / f64::from(segments);
+                        let angle = start + (end - start) * fraction;
+                        place(cx + rx * libm::cos(angle), cy + ry * libm::sin(angle))
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn unsnapped_polylines(text: &str, origin: Point, cap_px: f64) -> Vec<Vec<Point>> {
+        let scale = scale_for(cap_px);
+        let mut polylines = Vec::new();
+        let mut pen_x = origin.x;
+        for ch in text.chars() {
+            let glyph = glyph(ch);
+            for stroke in glyph.strokes() {
+                let points = unsnapped_stroke_points(stroke, pen_x, origin.y, scale);
+                if points.len() >= 2 {
+                    polylines.push(points);
+                }
+            }
+            pen_x += f64::from(glyph.advance) * scale;
+        }
+        polylines
+    }
+
+    /// The pre-fix `build_path`: every contour open, whatever it is.
+    fn open_of(polylines: &[Vec<Point>]) -> Option<Path> {
+        let mut builder = tiny_skia::PathBuilder::new();
+        let mut drew = false;
+        for polyline in polylines {
+            for (index, point) in polyline.iter().enumerate() {
+                let (x, y) = point.to_f32();
+                if index == 0 {
+                    builder.move_to(x, y);
+                } else {
+                    builder.line_to(x, y);
+                    drew = true;
+                }
+            }
+        }
+        if drew {
+            builder.finish()
+        } else {
+            None
+        }
+    }
+
+    /// The whole pre-fix renderer: unsnapped points, every contour open.
+    fn open_text_path(text: &str, origin: Point, cap_px: f64) -> Option<Path> {
+        open_of(&unsnapped_polylines(text, origin, cap_px))
+    }
+
+    /// Full-turn arcs in a glyph, straight off the table.
+    fn full_turns(ch: char) -> usize {
+        glyph(ch)
+            .strokes()
+            .filter(|stroke| match stroke {
+                Stroke::Arc {
+                    start_deg, end_deg, ..
+                } => is_full_turn(*start_deg, *end_deg),
+                Stroke::Polyline(_) => false,
+            })
+            .count()
+    }
+
+    fn closes(path: &Path) -> usize {
+        path.segments()
+            .filter(|segment| matches!(segment, tiny_skia::PathSegment::Close))
+            .count()
+    }
+
+    /// **Closure is a property of the glyph, not of the size it is set at.**
+    ///
+    /// Every full-turn arc in the table — 83 contours over the 191-glyph
+    /// repertoire, every bowl, dot, diaeresis and degree sign — comes back
+    /// from [`text_polylines`] as a ring by [`is_ring`]'s definition, and
+    /// nothing else does.
+    ///
+    /// The control is the pre-fix `stroke_points`, and it is the mutation:
+    /// without the snap, `libm::sin(2π) = -2.4e-16` leaves the last point up to
+    /// 1.4e-14 px off the first, and whether that residue survives the scaling
+    /// and the subtraction from the baseline depends on the cap height *and* on
+    /// where the line is set. Over this sweep the control closes 59 to 82 of
+    /// the 83 — 59 at cap 30 px on the pixel grid, 82 at cap 40 px off it, 71
+    /// at girih's own 5.495 px — so a per-size check would have called the fix
+    /// complete at one size and broken at the next. The run prints its worst,
+    /// re-measured rather than remembered.
+    ///
+    /// Domain: cap ≥ 2 px. Below that a 1-unit dot flattens to two segments
+    /// (`ARC_SAGITTA_PX`), and three points cannot enclose anything.
+    #[test]
+    fn a_full_turn_is_a_ring_at_every_size_and_nothing_else_is() {
+        let expected: usize = covered().map(full_turns).sum();
+        assert_eq!(expected, 83, "the table's full-turn contour count moved");
+
+        let mut control_worst = usize::MAX;
+        let mut control_best = 0;
+        let mut control_at = 0.0_f64;
+        for cap in [
+            2.0_f64, 4.0, 5.495, 8.0, 12.0, 16.0, 21.979, 30.0, 40.0, 96.0, 240.0,
+        ] {
+            // Two origins: one on the pixel grid, one off it. The snap makes
+            // the answer independent of both.
+            for origin in [
+                Point::new(0.0, cap * 2.0),
+                Point::new(13.37, cap * 3.1 + 0.5),
+            ] {
+                let mut rings = 0;
+                for ch in covered() {
+                    let contours = text_polylines(&ch.to_string(), origin, cap);
+                    let here = contours.iter().filter(|points| is_ring(points)).count();
+                    assert_eq!(
+                        here,
+                        full_turns(ch),
+                        "{ch:?} at cap {cap} from {origin:?}: {here} ring contours for \
+                         {} full-turn arcs",
+                        full_turns(ch)
+                    );
+                    rings += here;
+                }
+                assert_eq!(rings, expected, "cap {cap} from {origin:?}");
+
+                let control: usize = covered()
+                    .map(|ch| {
+                        unsnapped_polylines(&ch.to_string(), origin, cap)
+                            .iter()
+                            .filter(|points| is_ring(points))
+                            .count()
+                    })
+                    .sum();
+                control_best = control_best.max(control);
+                if control < control_worst {
+                    control_worst = control;
+                    control_at = cap;
+                }
+            }
+        }
+        eprintln!(
+            "font closure: {expected} rings at every swept cap height and origin; the pre-fix \
+             control manages {control_worst}\u{2013}{control_best} of {expected}, worst at cap \
+             {control_at} px"
+        );
+        assert!(
+            control_worst < expected,
+            "the control closed all {expected} contours too, so this test is measuring nothing"
+        );
+    }
+
+    /// **The defect, in pixels.** A ring stroked open meets itself at its
+    /// start point with two caps where a join belongs.
+    ///
+    /// The metric is a direct measurement rather than a golden: a glyph dot is
+    /// a handful of pixels, and a 512² plate golden cannot tell "the seam
+    /// moved" from "the plate moved". Three things are asserted — that the path
+    /// carries one `Close` verb per ring and the control carries none, that
+    /// closing a contour *changes pixels* wherever the metric has signal, and
+    /// that the pixels which change belong to the closed contours and to
+    /// nothing else on the line.
+    ///
+    /// Size decides how visible the defect is, which is worth stating because
+    /// it is why the shipping range is swept rather than sampled: tiny-skia
+    /// renders an anti-aliased stroke of one device pixel or less as an
+    /// alpha-modulated hairline (`treat_as_hairline` in its `painter.rs`), and
+    /// a hairline puts its caps down as ink. Below that threshold the seam is a
+    /// blot and the whole ring re-rasterises around it — over this sweep, 940
+    /// pixels move and the farthest sits 4.27 px from the seam it belongs to,
+    /// on a ring 7 px across. Above it, the two renderings differ by 7 pixels
+    /// in total. Both numbers are printed on every run.
+    ///
+    /// So the localisation asserted is the one that is true at both ends and
+    /// still says something: every pixel that moves is within half a stroke
+    /// (never less than the hairline's one pixel) plus 2 px **of the closed
+    /// contour's own ink** — measured worst case 1.73 px. Nothing else on the
+    /// line moves, which is the claim a fix that closed *every* contour, ring
+    /// or not, would fail.
+    ///
+    /// The shipping range is inside the sweep: girih's inscription sets its
+    /// 109-character line at cap 5.495 px (stroke 0.500 px) at 512² and cap
+    /// 21.979 px (stroke 1.998 px) at 2048² — one either side of the hairline
+    /// threshold. In a whole render the fix moves 235 of 262,144 pixels at 512²
+    /// and 1 of 4,194,304 at 2048² (`elf64-x86_64-pie-unstripped`, girih), all
+    /// of them in the inscription band.
+    ///
+    /// Mutation: revert [`build_path`] to the open form kept here as
+    /// `open_text_path` and the `Close`-verb assertion fails first — "0 closed
+    /// contours for 10 rings" on the girih line at cap 5.495 px. Close *every*
+    /// contour instead of only the rings and the same assertion fails the other
+    /// way, at 20 for 10; silence it and the localisation assertion is what
+    /// catches that one, at 8.02 px from the nearest ring — the open strokes it
+    /// wrongly shut. Both halves of this test therefore have teeth, which is
+    /// the thing that had to be checked rather than assumed.
+    #[test]
+    fn closed_contours_are_stroked_closed_and_it_shows_in_the_pixels() {
+        // A line of the shape girih inscribes, plus the glyphs whose whole ink
+        // is a ring or nearly so.
+        let samples = [
+            "\u{b7} girih v1 \u{b7} exeviz 0.1.0",
+            "o",
+            "8",
+            ":",
+            "i",
+            "%",
+            "\u{d6}",
+        ];
+        let mut hairline_total = 0;
+        let mut thick_total = 0;
+        let (mut worst_seam, mut worst_ink) = (0.0_f64, 0.0_f64);
+        for cap in [5.495_f64, 8.0, 11.0, 16.0, 21.979, 40.0] {
+            let width = stroke_width_px(cap);
+            for phase in [0.0_f64, 0.37, 0.71] {
+                let origin = Point::new(6.0 + phase, cap * 2.0 + phase);
+                for text in samples {
+                    let rings: Vec<Vec<Point>> = text_polylines(text, origin, cap)
+                        .into_iter()
+                        .filter(|points| is_ring(points))
+                        .collect();
+                    assert!(!rings.is_empty(), "{text:?} has no ring to close");
+                    let fixed = text_path(text, origin, cap).expect("a path");
+                    let control = open_text_path(text, origin, cap).expect("a path");
+                    assert_eq!(
+                        closes(&fixed),
+                        rings.len(),
+                        "{text:?} at cap {cap}: {} closed contours for {} rings",
+                        closes(&fixed),
+                        rings.len()
+                    );
+                    assert_eq!(
+                        closes(&control),
+                        0,
+                        "the control is not the open renderer, so the assertion above says nothing"
+                    );
+
+                    let size = (cap * 3.0 + text_width_px(text, cap)) as u32 + 12;
+                    let moved = differing_pixels(&fixed, &control, size, width);
+                    if width <= 1.0 {
+                        assert!(
+                            !moved.is_empty(),
+                            "{text:?} at cap {cap} (stroke {width:.3} px, a tiny-skia hairline): \
+                             closing {} contour(s) changed no pixel",
+                            rings.len()
+                        );
+                        hairline_total += moved.len();
+                    } else {
+                        thick_total += moved.len();
+                    }
+                    // Half a stroke — never less than the one-pixel hairline
+                    // tiny-skia falls back to — plus 2 px of anti-aliasing
+                    // skirt, measured from the ring's own vertices.
+                    let allowed = width.max(1.0) / 2.0 + 2.0;
+                    for (x, y) in moved {
+                        let centre = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                        let to_ink = rings
+                            .iter()
+                            .flat_map(|ring| ring.iter())
+                            .map(|vertex| vertex.distance(centre))
+                            .fold(f64::INFINITY, f64::min);
+                        let to_seam = rings
+                            .iter()
+                            .map(|ring| ring[0].distance(centre))
+                            .fold(f64::INFINITY, f64::min);
+                        worst_ink = worst_ink.max(to_ink);
+                        worst_seam = worst_seam.max(to_seam);
+                        assert!(
+                            to_ink <= allowed,
+                            "{text:?} at cap {cap}: pixel ({x}, {y}) moved {to_ink:.2} px from the \
+                             nearest closed contour, further than half a stroke plus 2 px \
+                             ({allowed:.2}) — the fix is touching ink that is not a ring"
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "font seams: {hairline_total} pixels move where the stroke is a tiny-skia hairline \
+             (\u{2264} 1 px), {thick_total} where it is not; the farthest sits {worst_ink:.2} px \
+             from the closed contour it belongs to and {worst_seam:.2} px from its seam"
+        );
+        assert!(
+            hairline_total > 100,
+            "only {hairline_total} pixels moved in the hairline regime"
+        );
+    }
+
+    /// **Which half of the fix moves the pixels.** Snapping a full turn shut
+    /// moves none; closing the contour moves all of them.
+    ///
+    /// Worth its own test because the two changes are easy to confuse and the
+    /// snap is the one that looks alarming — it edits a rendered coordinate.
+    /// It does not edit it by anything: `libm::sin(2π)` is `-2.4e-16`, so the
+    /// last point misses the first by at most 1.4e-14 px, which is 12 orders of
+    /// magnitude below an `f32` coordinate's resolution at these sizes. Over
+    /// the sweep below — 126 renders — the snapped-but-open path and the
+    /// pre-fix path are byte-identical pixmaps.
+    ///
+    /// Mutation: snap the *first* point to the last rather than the last to the
+    /// first and this still passes, correctly (it is the same 1.4e-14); snap to
+    /// a visibly different point — `Point::new(first.x + 0.5, first.y)` — and
+    /// it fails with a pixmap difference on the first sample.
+    #[test]
+    fn snapping_a_full_turn_shut_moves_no_pixel_by_itself() {
+        let samples = [
+            "\u{b7} girih v1 \u{b7} exeviz 0.1.0",
+            "o",
+            "8",
+            ":",
+            "i",
+            "%",
+            "\u{d6}",
+        ];
+        let mut compared = 0;
+        for cap in [5.495_f64, 8.0, 11.0, 16.0, 21.979, 40.0] {
+            let width = stroke_width_px(cap);
+            for phase in [0.0_f64, 0.37, 0.71] {
+                let origin = Point::new(6.0 + phase, cap * 2.0 + phase);
+                for text in samples {
+                    let size = (cap * 3.0 + text_width_px(text, cap)) as u32 + 12;
+                    // Same topology as the pre-fix path — every contour open —
+                    // over the *snapped* points. The only difference from
+                    // `open_text_path` is the snap itself.
+                    let snapped_open = open_of(&text_polylines(text, origin, cap)).expect("a path");
+                    let control = open_text_path(text, origin, cap).expect("a path");
+                    assert!(
+                        differing_pixels(&snapped_open, &control, size, width).is_empty(),
+                        "{text:?} at cap {cap}, phase {phase}: the snap alone moved a pixel"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 126, "the sweep did not run");
+    }
+
+    /// Stroke both paths onto a white canvas and return the pixels that differ.
+    fn differing_pixels(fixed: &Path, control: &Path, size: u32, width: f64) -> Vec<(u32, u32)> {
+        let ink = |path: &Path| {
+            let mut canvas = crate::canvas::Canvas::new(size).expect("a canvas");
+            canvas.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+            canvas.stroke_path(path, tiny_skia::Color::from_rgba8(0, 0, 0, 255), width);
+            canvas.pixmap().data().to_vec()
+        };
+        let (a, b) = (ink(fixed), ink(control));
+        let mut moved = Vec::new();
+        for y in 0..size {
+            for x in 0..size {
+                let at = ((y * size + x) * 4) as usize;
+                if a[at..at + 4] != b[at..at + 4] {
+                    moved.push((x, y));
+                }
+            }
+        }
+        moved
     }
 }

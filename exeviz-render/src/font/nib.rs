@@ -179,31 +179,18 @@ pub fn layers(polylines: &[Vec<Point>], nib: Nib, outline_px: f64) -> (Option<Pa
     (outline, nib_path(polylines, nib))
 }
 
-/// The skeleton itself as an open path.
+/// The skeleton itself as a stroked path.
 ///
 /// The hairline pass that keeps a nib's near-parallel strokes connected at
 /// small sizes — the *documented* exception to "never stroke", because it
 /// strokes the skeleton and not the track.
+///
+/// The same builder [`super::text_path`] uses, so a closed contour is closed
+/// here too (PR 14b): this was a second copy of that function, and it carried
+/// the same defect.
 #[must_use]
 pub fn skeleton_path(polylines: &[Vec<Point>]) -> Option<Path> {
-    let mut builder = PathBuilder::new();
-    let mut drew = false;
-    for line in polylines {
-        for (index, point) in line.iter().enumerate() {
-            let (x, y) = point.to_f32();
-            if index == 0 {
-                builder.move_to(x, y);
-            } else {
-                builder.line_to(x, y);
-                drew = true;
-            }
-        }
-    }
-    if drew {
-        builder.finish()
-    } else {
-        None
-    }
+    super::build_path(polylines)
 }
 
 /// Set `text` at `origin` with cap height `cap_px`, swept by `nib`.

@@ -2774,7 +2774,7 @@ Classification is a fixed committed table from iced-x86 mnemonic → class; chan
 
 ### 14.3 Version constants (current)
 
-`FEATURES_FORMAT_VERSION = 2` (the `value_curve` addition, §3.4.1) · `ANALYSIS_VERSION = 6` (same change; the constant is monotonic and the tree reached 5 across PRs 4–8, so PR 12's bump is 5 → 6 — the PR plan's "`ANALYSIS_VERSION` 2" was this section's own numbering from a draft in which PR 12 followed PR 4) · `NORMALIZATION_VERSION = 1` (frozen; identity is untouched by anything in this revision) · `FOUNDATION_VERSION = 1` · `SCORE_VERSION = 2` · `PLATE_VERSION`: tapestry **2**, every other plate **1**.
+`FEATURES_FORMAT_VERSION = 2` (the `value_curve` addition, §3.4.1) · `ANALYSIS_VERSION = 6` (same change; the constant is monotonic and the tree reached 5 across PRs 4–8, so PR 12's bump is 5 → 6 — the PR plan's "`ANALYSIS_VERSION` 2" was this section's own numbering from a draft in which PR 12 followed PR 4) · `NORMALIZATION_VERSION = 1` (frozen; identity is untouched by anything in this revision) · `FOUNDATION_VERSION = 2` (PR 14b: the stroke font's closed contours) · `SCORE_VERSION = 2` · `PLATE_VERSION`: tapestry **2**, every other plate **1**.
 
 ### 14.4 Crate versions
 

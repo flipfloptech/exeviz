@@ -43,7 +43,8 @@
 /// | value | what moved |
 /// |---|---|
 /// | 1 | the constant itself, plus the shared numerics it arrived with: `field/`, `tone/`, the `Plate` trait's three self-descriptions, the registry form, the broad-nib sweep, and the `exeviz:caps` key replacing the two mandala-specific ones (PR 11) |
-pub const FOUNDATION_VERSION: u32 = 1;
+/// | 2 | the stroke font draws its **closed** contours closed: 83 full-turn arcs over the 191-glyph repertoire — every bowl, dot and diaeresis — were stroked as open polylines and capped twice where they met their own start (PR 14b). `ring_path` moved from girih into [`canvas`](crate::canvas) with it, unchanged, so both plates and the font stroke a ring the same way |
+pub const FOUNDATION_VERSION: u32 = 2;
 
 #[cfg(test)]
 mod tests {
@@ -51,9 +52,10 @@ mod tests {
 
     #[test]
     fn the_foundation_version_is_the_one_the_design_fixes() {
-        // §14.3. A bump here regenerates all 132 pixel goldens (§11.9's table),
-        // so it is a deliberate act with a wall-clock price, and the number is
-        // pinned rather than merely declared.
-        assert_eq!(FOUNDATION_VERSION, 1);
+        // §14.3, as PR 14b left it. A bump here regenerates every pixel golden
+        // (§11.9's table — all 41 rows in the two-plate tree, 132 at twelve
+        // plates), so it is a deliberate act with a wall-clock price, and the
+        // number is pinned rather than merely declared.
+        assert_eq!(FOUNDATION_VERSION, 2);
     }
 }

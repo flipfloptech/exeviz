@@ -861,32 +861,6 @@ fn no_cap_can_bind_at_the_shipped_parameter_range() {
     );
 }
 
-/// `ring_path`'s contract is enforced by its `debug_assert!`, not merely
-/// documented — handing it an *open* polyline is a bug in the caller.
-///
-/// A separate `#[should_panic]` test rather than a `catch_unwind` inside the
-/// test above, because that version swapped the **process-global** panic hook
-/// to silence the expected panic while seven other test threads were running,
-/// and a global hook swap can swallow or misattribute an unrelated test's
-/// panic. The harness already observes panics per test, thread-safely, so the
-/// right answer is to let it: no global state is touched here.
-///
-/// `#[cfg(debug_assertions)]` because that is exactly when the assertion
-/// exists; a release build takes `ring_path`'s polyline fallback instead of
-/// aborting a render (§9.6), and this test correctly does not exist there.
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "ring_path wants a closed ring")]
-fn ring_path_refuses_an_open_polyline() {
-    let open = [
-        Point::new(0.0, 0.0),
-        Point::new(10.0, 0.0),
-        Point::new(10.0, 10.0),
-        Point::new(0.0, 10.0),
-    ];
-    let _ = ring_path(&open);
-}
-
 /// **The faithfulness check the tile tally could not be.**
 ///
 /// Review was right that "this build's `kernel32` tally is within 2% of
@@ -1040,8 +1014,10 @@ fn closed_shapes_are_drawn_as_rings() {
         "the control is not an open path, so the assertion above says nothing"
     );
     // The contract is enforced rather than documented — see
-    // `ring_path_refuses_an_open_polyline`, which is its own test because the
-    // only thread-safe way to observe a panic is to let the harness observe it.
+    // `canvas::tests::ring_path_refuses_an_open_polyline`, which lives beside
+    // the helper now that PR 14b has promoted it into the foundation, and which
+    // is its own test because the only thread-safe way to observe a panic is to
+    // let the harness observe it.
 
     // The strapwork's closed loops are real, and `is_closed_run` finds them.
     let mut seen_closed = 0;

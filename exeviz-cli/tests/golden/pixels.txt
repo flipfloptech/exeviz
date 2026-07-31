@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 41 digest 5b6486f55be23f460ed5598ab7d2fb78d81d39f30ea00527b9a06f56dcf12ca2
+# regenerated at analysis_version 6 normalization_version 1 rows 41 digest c1a64187bd3b1cf204efd1064c863ea792ace0ca17ee761c8688b7ea87012fe5
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -50,17 +50,17 @@ tapestry     full   512   elf/elf64-x86_64-pie-unstripped.elf          676d91381
 tapestry     full   512   elf/elf32-i386-dyn.elf                       aeda8993a6fbf45c6bc7fee96516d90f0c03134113f78120c14f495f7d6d2e82
 tapestry     full   512   pe/pe32-i386.dll                             0e6b4946f825caf3bbf63547c47adb7711ffe22bb63172e3048b8bf96b7896c4
 tapestry     full   2048  elf/elf64-x86_64-pie-unstripped.elf          c1bbb7454ff4c5d494f6f1e784111bfaec0930d9d7d8b7c86f9d2536b1f04b08
-girih        fast   512   elf/elf64-x86_64-dyn.elf                     952a7f1ef7fc6e6bf6aed145b0368f7ee3e50b37ec0255e54e9a3f0f541acf5c
-girih        fast   512   elf/elf64-x86_64-codegen.elf                 a6892d5b9a2fb98eae4a4970b19fb0e1070685c704a396fb6bc9f1037b492333
-girih        fast   512   elf/elf64-x86_64-sparse.elf                  82bfefdae91a75b756f63c65c81ad1c9031952d10953bf0b1a947ed7f05b8a5f
-girih        fast   512   pe/pe64-x86_64.exe                           0e3f748bcf3210c78746622f81dad8be272c3dbfb502bdaeef2e2b72bfec20cb
-girih        full   512   elf/elf64-x86_64-so.elf                      756f2b76f57914c67e0ab9457ebe9dcb2197bda45926bcee3be4c8c723f808ad
-girih        full   512   elf/elf64-x86_64-so-noentry.elf              020e756f26bdacac3b970f251ea61b98d267793d64b393bb487a60f3b67f7e5e
-girih        full   512   elf/elf64-x86_64-static-stripped.elf         c79b4db7565befcba49003f295a4230664ae9a6049124c04cdfe2c8aeef9767d
-girih        full   512   elf/elf64-x86_64-pie-unstripped.elf          80244cdfca3117071a03846c2f0a0de23e999840c4d5978a0f198d65f55eb558
-girih        full   512   elf/elf32-i386-dyn.elf                       fa3e0760039cf72df04e2c6128f40e0fe54988185e7da3b630a9e7cd0a8bfef2
-girih        full   512   pe/pe32-i386.dll                             74600dd8a5058877699695c79bda7ecb2ff4e562b17db85b360adf084331a42d
-girih        full   2048  elf/elf64-x86_64-pie-unstripped.elf          cfd1026e3d8b9a226211e062dc5a0b4ac22662d1781f176db27192a59fc08fb5
+girih        fast   512   elf/elf64-x86_64-dyn.elf                     6b34f0cd060f8d8ad2d25e87422c65b5493e98ef00184be567d16647effc8803
+girih        fast   512   elf/elf64-x86_64-codegen.elf                 97777da1f3897646285c63b4dace33fcf553d7ca274a34918185e372c79b56df
+girih        fast   512   elf/elf64-x86_64-sparse.elf                  97373acc47967b00adb69f23e46f6e021e62c1fe4621d43d55f0c7dcf9b97af0
+girih        fast   512   pe/pe64-x86_64.exe                           05132b3376d5aa8634d7ed3a75db4dd6f52036a91a6ae701cdbaaf931b09b5b4
+girih        full   512   elf/elf64-x86_64-so.elf                      d4cbf583eb94f7c0e4f6f293abcf84b9b8aec8e6240a94d8608fd3ac6e393ab5
+girih        full   512   elf/elf64-x86_64-so-noentry.elf              8138612ae2c9035042fa19fdd895282e98cdd1f0dc698f4b4440c7d9949d2a51
+girih        full   512   elf/elf64-x86_64-static-stripped.elf         38566a91734bdf6e06b4ecc405daa0039b14ebe9ba56f67593d373741df3f838
+girih        full   512   elf/elf64-x86_64-pie-unstripped.elf          3edb9467c3c2326087e300e1e97b328628f8b6b21038812ff514a81923c15dec
+girih        full   512   elf/elf32-i386-dyn.elf                       10217902a1b0d1ee6e17d5044dc48ea77508e1c7fdc82e197f4545ee1a665838
+girih        full   512   pe/pe32-i386.dll                             40891b5ba24b8a01f01d484bfe03580c8a7c445dd0299142b079451088955033
+girih        full   2048  elf/elf64-x86_64-pie-unstripped.elf          2d7cf59ced5adfee87d2c22f4bac59d6d6ad081511e54be75268e2fa75e9441c
 tapestry     sweep  512   elf/elf64-aarch64-dyn.elf                    2ef218b696c0ea35821d5a4063296dcaa5a187d1cf89273727a24ef99b266c0e
 tapestry     sweep  512   elf/elf64be-ppc64-exec.elf                   6bc166d59ceac4445fcb366d3008b531acab5694bac30a3159ce723d2baddc3b
 tapestry     sweep  512   elf/elf64-x86_64-codegen-rebased.elf         9aebb0e4d1203435520ca98aaa2ee9d249839539992de6d99564c2889736b42d

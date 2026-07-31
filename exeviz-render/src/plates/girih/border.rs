@@ -33,6 +33,27 @@ pub(super) const BOTTOM_RUN: usize = 2;
 /// Fewest repeats a run may have; below this the motif is a knot, not a run.
 const MIN_PERIODS: u32 = 2;
 
+/// Distance from an octagram crossing to the nearer corner of **its own
+/// square**, as a fraction of the circumradius.
+///
+/// Two squares of circumradius `R` at 45°: a side of one meets a side of the
+/// other at `0.293 R` from the corner in each axis, so `√2 − 1` of `R` along
+/// the strand.
+const MEDALLION_CORNER_SPAN: f64 = core::f64::consts::SQRT_2 - 1.0;
+
+/// Distance between the **two crossings on one side** of the octagram, as a
+/// fraction of the circumradius: `2 − √2`.
+const MEDALLION_CROSSING_SPAN: f64 = 2.0 - core::f64::consts::SQRT_2;
+
+/// The angle at which the two squares cross — 45°, by construction.
+const MEDALLION_CROSSING_ANGLE: f64 = core::f64::consts::FRAC_PI_4;
+
+/// How far past its outline an over-pass's fill runs, in outline widths.
+///
+/// The outline is drawn first and wider; without the overshoot its butt end
+/// leaves a tick across the band it is meant to pass over.
+const LAP_EDGES: f64 = 1.8;
+
 /// Most repeats a run may have.
 ///
 /// A bound rather than a taste: the strand arrays are sized from it, and the
@@ -127,9 +148,101 @@ fn over_pass(canvas: &mut Canvas, pen: &Pen, at: Point, dir: (f64, f64), ink: &I
     }
 }
 
+/// The pen the octagram is drawn with, derived from **its own geometry**
+/// rather than from the straight runs'.
+///
+/// This is the repair for the defect review found at `547d195`: the runs' pen
+/// is sized for crossings ~130 px apart at 2048², and the octagram's are 14 px
+/// apart, so every over-pass overshot the corner it was heading for by ~29% and
+/// — painting its dark outline before its fill — *erased* the neighbouring
+/// strand's corner. Four corners of every panel came out as a pinwheel of eight
+/// severed bars instead of two interlaced squares. At 512², the golden size, the
+/// whole medallion is ~30 px across and reads as a blob, which is why no golden
+/// and no gate row noticed: **the fast set cannot see a defect finer than a few
+/// pixels at 512², and that is a property of the set, not of this plate.**
+///
+/// Two numbers fix it, and both are the octagram's, not taste:
+///
+/// * an over-pass reaches **half way to the next crossing along its own
+///   strand** ([`MEDALLION_CROSSING_SPAN`]`/2 · R` = 0.293 R), so two
+///   neighbouring over-passes meet exactly and neither reaches the corner at
+///   [`MEDALLION_CORNER_SPAN`]` · R` = 0.414 R;
+/// * the strap is narrowed, if it must be, until an over-pass of that length
+///   **covers the strand it crosses** — the two squares meet at 45°, so a band
+///   of total width `w` needs `w / (2·sin 45°)` of reach on either side. Solving
+///   for `w` gives the cap below, and coverage then holds by construction
+///   rather than by luck.
+///
+/// The lap is cut to the slack between the two spans, so even the fill's
+/// overshoot stops short of the corner.
+fn medallion_pen(band: f64, edge: f64, radius: f64) -> Option<Pen> {
+    let reach = 0.5 * MEDALLION_CROSSING_SPAN * radius;
+    let sin_cross = libm::sin(MEDALLION_CROSSING_ANGLE);
+    // Widest strap this reach can carry across its own crossing.
+    let cover_limit = 2.0 * reach * sin_cross - 2.0 * edge;
+    if !cover_limit.is_finite() || cover_limit <= edge {
+        // No room for a woven knot at this band width: the caller draws the two
+        // squares plain rather than shredding them, which is what the defect
+        // above looked like.
+        return None;
+    }
+    let band = band.min(cover_limit);
+    let slack = (MEDALLION_CORNER_SPAN - 0.5 * MEDALLION_CROSSING_SPAN) * radius;
+    Some(Pen {
+        outline: band_stroke(band + 2.0 * edge),
+        fill: band_stroke(band),
+        lap: (edge * LAP_EDGES).min(slack * 0.5),
+        reach,
+    })
+}
+
 /// A woven octagram: two squares at 45° to each other, interlaced. Eight
 /// crossings, so the alternation closes.
-fn medallion(canvas: &mut Canvas, pen: &Pen, centre: Point, radius: f64, ink: &Ink, phase: bool) {
+///
+/// The two squares are drawn at the border's own strap width; the over-passes
+/// get [`medallion_pen`], because the knot's crossings are an order of
+/// magnitude closer together than the runs'.
+fn medallion(
+    canvas: &mut Canvas,
+    band: f64,
+    edge: f64,
+    centre: Point,
+    radius: f64,
+    ink: &Ink,
+    phase: bool,
+) {
+    let (square_a, square_b) = octagram(centre, radius);
+
+    // The squares are stroked at the border's own width; only the over-passes
+    // need the knot's tighter pen.
+    let squares = Pen {
+        outline: band_stroke(band + 2.0 * edge),
+        fill: band_stroke(band),
+        lap: 0.0,
+        reach: 0.0,
+    };
+    stroke_strand(canvas, &squares, &square_a, ink);
+    stroke_strand(canvas, &squares, &square_b, ink);
+    fill_strand(canvas, &squares, &square_a, ink);
+    fill_strand(canvas, &squares, &square_b, ink);
+
+    let Some(knot) = medallion_pen(band, edge, radius) else {
+        // No room to weave: two plain overlapping squares, which is a knot a
+        // reader can still read. The defect this replaces was the opposite —
+        // over-passes drawn anyway, at a length the knot has no room for.
+        return;
+    };
+    weave(
+        canvas,
+        &knot,
+        &octagram_crossings(&square_a, &square_b),
+        ink,
+        phase,
+    );
+}
+
+/// The two squares of the octagram, each as a closed ring of five points.
+fn octagram(centre: Point, radius: f64) -> (Vec<Point>, Vec<Point>) {
     let corners = |offset: f64| -> Vec<Point> {
         let mut out: Vec<Point> = (0..4)
             .map(|k| {
@@ -143,15 +256,12 @@ fn medallion(canvas: &mut Canvas, pen: &Pen, centre: Point, radius: f64, ink: &I
         out.push(out[0]);
         out
     };
-    let square_a = corners(0.0);
-    let square_b = corners(core::f64::consts::TAU / 8.0);
+    (corners(0.0), corners(core::f64::consts::TAU / 8.0))
+}
 
-    stroke_strand(canvas, pen, &square_a, ink);
-    stroke_strand(canvas, pen, &square_b, ink);
-    fill_strand(canvas, pen, &square_a, ink);
-    fill_strand(canvas, pen, &square_b, ink);
-
-    // Crossings in order along square A; eight of them, so alternating closes.
+/// The eight crossings, ordered along square A — an even number, so the
+/// alternation closes on itself.
+fn octagram_crossings(square_a: &[Point], square_b: &[Point]) -> Vec<MedallionCrossing> {
     let mut crossings: Vec<MedallionCrossing> = Vec::new();
     for i in 0..4 {
         for j in 0..4 {
@@ -172,11 +282,16 @@ fn medallion(canvas: &mut Canvas, pen: &Pen, centre: Point, radius: f64, ink: &I
         x.0.cmp(&y.0)
             .then(x.1.partial_cmp(&y.1).unwrap_or(core::cmp::Ordering::Equal))
     });
+    crossings
+}
+
+/// Redraw alternate strands over their crossings.
+fn weave(canvas: &mut Canvas, knot: &Pen, crossings: &[MedallionCrossing], ink: &Ink, phase: bool) {
     for (index, (_, _, point, dir_a, dir_b)) in crossings.iter().enumerate() {
         let a_over = (index % 2 == 0) != phase;
         over_pass(
             canvas,
-            pen,
+            knot,
             *point,
             if a_over { *dir_a } else { *dir_b },
             ink,
@@ -239,7 +354,7 @@ pub(super) fn draw(canvas: &mut Canvas, geometry: Geometry, ink: &Ink) {
     let pen = Pen {
         outline: band_stroke(band + 2.0 * edge),
         fill: band_stroke(band),
-        lap: edge * 1.8,
+        lap: edge * LAP_EDGES,
         reach: band * 1.5 + edge * 2.0,
     };
 
@@ -320,7 +435,7 @@ pub(super) fn draw(canvas: &mut Canvas, geometry: Geometry, ink: &Ink) {
         (size - mid, size - mid),
         (mid, size - mid),
     ] {
-        medallion(canvas, &pen, Point::new(cx, cy), radius, ink, phase);
+        medallion(canvas, band, edge, Point::new(cx, cy), radius, ink, phase);
         pip(canvas, Point::new(cx, cy), amplitude * 0.55, ink);
     }
 }
@@ -385,6 +500,175 @@ mod tests {
         );
         // The other three runs are untouched.
         assert!(marked_in_rows(&omitted, 16..46) > 500, "the top run moved");
+    }
+
+    /// The proportions the shipped plate draws a corner knot at, taken from
+    /// `/bin/ls` at 2048²: band 12.15 px, edge 3.65 px, circumradius 47.85 px.
+    ///
+    /// Quoted rather than derived so the test is a statement about a *real*
+    /// panel; `the_medallion_proportions_are_the_ones_the_plate_draws` holds
+    /// them against the plate's own arithmetic.
+    const KNOT: (f64, f64, f64) = (12.15, 3.65, 47.85);
+
+    /// Connected components of strand-coloured pixels, 4-connected.
+    ///
+    /// A woven octagram is **one** component: the two squares overlap at every
+    /// crossing, so their strands are one piece of ink. A shredded one — an
+    /// over-pass that erases the corner it overshoots — is eight.
+    fn strand_components(canvas: &Canvas) -> usize {
+        let size = canvas.size() as usize;
+        let pixels = canvas.pixmap().pixels();
+        let strand: Vec<bool> = pixels
+            .iter()
+            .map(|pixel| {
+                let colour = pixel.demultiply();
+                colour.red() > 150 && colour.green() > 150 && colour.blue() > 150
+            })
+            .collect();
+        let mut seen = vec![false; strand.len()];
+        let mut components = 0;
+        for start in 0..strand.len() {
+            if !strand[start] || seen[start] {
+                continue;
+            }
+            components += 1;
+            let mut stack = vec![start];
+            seen[start] = true;
+            while let Some(index) = stack.pop() {
+                let (x, y) = (index % size, index / size);
+                let push = |nx: usize, ny: usize, stack: &mut Vec<usize>, seen: &mut Vec<bool>| {
+                    let next = ny * size + nx;
+                    if strand[next] && !seen[next] {
+                        seen[next] = true;
+                        stack.push(next);
+                    }
+                };
+                if x > 0 {
+                    push(x - 1, y, &mut stack, &mut seen);
+                }
+                if x + 1 < size {
+                    push(x + 1, y, &mut stack, &mut seen);
+                }
+                if y > 0 {
+                    push(x, y - 1, &mut stack, &mut seen);
+                }
+                if y + 1 < size {
+                    push(x, y + 1, &mut stack, &mut seen);
+                }
+            }
+        }
+        components
+    }
+
+    fn knot_canvas() -> (Canvas, Ink) {
+        let mut canvas = Canvas::new(160).expect("a canvas");
+        let ink = Ink::resolve(&SCHEMES[0]);
+        canvas.fill(ink.border_ground);
+        (canvas, ink)
+    }
+
+    /// **Issue 1's regression test.** The corner medallion is a woven octagram,
+    /// not a pinwheel of severed bars.
+    ///
+    /// Both halves matter. The first draws the knot the way the plate does and
+    /// asserts its ink is *one* connected piece. The second draws the same knot
+    /// with the straight runs' pen — which is exactly the defect review found —
+    /// and asserts it falls apart, so the first half cannot pass vacuously.
+    #[test]
+    fn the_corner_medallion_is_one_woven_knot_and_not_eight_bars() {
+        let (band, edge, radius) = KNOT;
+        let centre = Point::new(80.0, 80.0);
+
+        let (mut canvas, ink) = knot_canvas();
+        medallion(&mut canvas, band, edge, centre, radius, &ink, false);
+        assert_eq!(
+            strand_components(&canvas),
+            1,
+            "the knot's ink is in pieces — an over-pass is erasing a corner"
+        );
+
+        // The defect, reproduced: the runs' pen weaving the knot's crossings.
+        let (mut broken, ink) = knot_canvas();
+        let (square_a, square_b) = octagram(centre, radius);
+        let runs_pen = Pen {
+            outline: band_stroke(band + 2.0 * edge),
+            fill: band_stroke(band),
+            lap: edge * LAP_EDGES,
+            reach: band * 1.5 + edge * 2.0,
+        };
+        stroke_strand(&mut broken, &runs_pen, &square_a, &ink);
+        stroke_strand(&mut broken, &runs_pen, &square_b, &ink);
+        fill_strand(&mut broken, &runs_pen, &square_a, &ink);
+        fill_strand(&mut broken, &runs_pen, &square_b, &ink);
+        weave(
+            &mut broken,
+            &runs_pen,
+            &octagram_crossings(&square_a, &square_b),
+            &ink,
+            false,
+        );
+        assert!(
+            strand_components(&broken) > 1,
+            "the mutation did not break the knot, so the assertion above proves nothing"
+        );
+    }
+
+    /// The over-pass length is bounded by the octagram's own two spans, so it
+    /// covers the strand it crosses and stops short of the corner.
+    #[test]
+    fn the_knot_pen_covers_its_crossing_and_stops_short_of_the_corner() {
+        let (band, edge, radius) = KNOT;
+        let pen = medallion_pen(band, edge, radius).expect("a knot fits at these proportions");
+
+        let corner = MEDALLION_CORNER_SPAN * radius;
+        let half_span = 0.5 * MEDALLION_CROSSING_SPAN * radius;
+        assert!(
+            pen.reach + pen.lap < corner,
+            "the over-pass reaches {} past a corner at {corner}",
+            pen.reach + pen.lap
+        );
+        assert!(
+            (pen.reach - half_span).abs() < 1e-9,
+            "the over-pass does not stop half way to the next crossing"
+        );
+        // Coverage: the two squares meet at 45°, so crossing a band of total
+        // width `w` costs `w / (2 sin 45°)` of reach on either side.
+        let needed = (band + 2.0 * edge) / (2.0 * libm::sin(MEDALLION_CROSSING_ANGLE));
+        assert!(
+            pen.reach >= needed,
+            "reach {} does not cover the {needed} the crossing needs",
+            pen.reach
+        );
+
+        // A band too fat for its knot is narrowed until it does fit, rather
+        // than drawn at a length that shreds the corners…
+        let fat = medallion_pen(band * 3.0, edge, radius).expect("still a knot");
+        let cover = 2.0 * fat.reach * libm::sin(MEDALLION_CROSSING_ANGLE) - 2.0 * edge;
+        assert!(
+            cover > 0.0 && cover < band * 3.0,
+            "the fat band was not narrowed"
+        );
+        // …and a knot with no room at all declines to weave rather than
+        // shredding itself.
+        assert!(medallion_pen(band, edge, edge * 2.0).is_none());
+    }
+
+    /// The proportions `KNOT` quotes are the ones `draw` computes at 2048²
+    /// for a panel like `/bin/ls`, so the test above is about a real panel.
+    #[test]
+    fn the_medallion_proportions_are_the_ones_the_plate_draws() {
+        // From `mod.rs::render`: margin 0.030·size, border 0.058·size, the
+        // border band 0.17 of the border width or 0.85 of the field's strap,
+        // whichever is smaller, and the medallion radius what is left.
+        let size = 2048.0_f64;
+        let border_w = size * 0.058;
+        let field_strap = 12.15 / 0.85;
+        let band = (border_w * 0.17).min(field_strap * 0.85);
+        let edge = 4.29 * 0.85;
+        let radius = border_w / 2.0 - band / 2.0 - edge * 1.5;
+        assert!((band - KNOT.0).abs() < 0.05, "band {band}");
+        assert!((edge - KNOT.1).abs() < 0.05, "edge {edge}");
+        assert!((radius - KNOT.2).abs() < 0.2, "radius {radius}");
     }
 
     #[test]

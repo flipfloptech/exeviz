@@ -40,7 +40,22 @@
 //!    the merged polygon one edge sideways and tearing a hole in the tiling.
 //!
 //! Both were found as holes in a rendered panel, which is why they are stated
-//! as guards rather than as conditions.
+//! as guards rather than as conditions — and they are tested differently,
+//! because they fail differently:
+//!
+//! * **guard 1** is caught by its consequence: without it a cluster emits a
+//!   zonogon *and* the rhombi it is made of, so two tiles land on one centroid
+//!   (`the_completeness_guard_keeps_two_tiles_off_one_centroid`);
+//! * **guard 2** is caught directly (`…refuses_a_cluster_whose_cell_is_ambiguous`,
+//!   on a hand-built cluster with a foreign line through it) and by an A/B on
+//!   the tiling it changes (`…changes_the_tiling_it_guards`). It gets a
+//!   different treatment because review looked for its defect over 1,200 draws
+//!   with the guard off — three orders × five tolerances × eighty offsets — and
+//!   found **no** difference in edge sharing, coincident corners or covered
+//!   area. The guard is §7.14 normative and it demonstrably changes which
+//!   clusters merge; what is *not* demonstrated is a visible defect in the
+//!   shipped parameter range, and saying so is better than a test named after a
+//!   failure it does not reproduce.
 
 use std::collections::BTreeMap;
 
@@ -120,6 +135,46 @@ pub(super) struct Tiling {
     pub edges: Vec<TEdge>,
     /// Whether §12.3's tile cap bound this tiling.
     pub tiles_capped: bool,
+    /// How often each merge guard refused a cluster.
+    pub rejections: Rejections,
+}
+
+/// How often each of the two merge guards refused a cluster (§7.14).
+///
+/// Counted rather than inferred, because a guard whose effect nothing observes
+/// is a guard nobody can test. Review found the shipped centroid test catching
+/// guard **1** and not guard 2 — these counters plus a direct unit test on
+/// `no_stray_line` are the repair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Rejections {
+    /// Guard 1: the cluster was missing some of its `C(q,2)` pairwise
+    /// crossings, so its `q` rhombi do not tile the zonogon.
+    pub incomplete: usize,
+    /// Guard 2: a grid line from another family passes through the cluster, so
+    /// the arrangement cell its base corner is read from is ambiguous.
+    pub stray: usize,
+}
+
+/// Which merge guards a build applies.
+///
+/// `Guards::BOTH` is the only value production uses; the tests build the same
+/// tiling with one guard disabled, which is how the A/B in
+/// `the_stray_line_guard_changes_the_tiling_it_guards` is honest about what the
+/// guard is worth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Guards {
+    /// Apply guard 1 (all `C(q,2)` crossings present).
+    pub complete: bool,
+    /// Apply guard 2 (no stray line through the cluster).
+    pub stray: bool,
+}
+
+impl Guards {
+    /// Both guards — what `build` uses.
+    pub(super) const BOTH: Guards = Guards {
+        complete: true,
+        stray: true,
+    };
 }
 
 impl Tiling {
@@ -147,6 +202,18 @@ impl Tiling {
 /// single zonogon, subject to the two guards above.
 #[must_use]
 pub(super) fn build(grids: usize, offsets: &[f64], radius: f64, merge_tolerance: f64) -> Tiling {
+    build_with(grids, offsets, radius, merge_tolerance, Guards::BOTH)
+}
+
+/// [`build`], with the guards selectable — the seam the guard tests use.
+#[must_use]
+fn build_with(
+    grids: usize,
+    offsets: &[f64],
+    radius: f64,
+    merge_tolerance: f64,
+    guards: Guards,
+) -> Tiling {
     let m = grids.clamp(MIN_GRIDS, MAX_GRIDS);
     // A radius that is negative, NaN or absurd reaches here from `Features`
     // arithmetic, and `radius²` would happily accept the first two (§9.6
@@ -163,8 +230,10 @@ pub(super) fn build(grids: usize, offsets: &[f64], radius: f64, merge_tolerance:
 
     let hits = crossings(m, &dir, &gamma, radius);
     let tolerance = merge_tolerance.clamp(CONCURRENCY_EPS, MERGE_TOLERANCE_MAX);
-    let clusters = cluster(&hits, m, &dir, &gamma, tolerance);
-    dualise(m, &dir, &gamma, radius, &clusters)
+    let (clusters, rejections) = cluster(&hits, m, &dir, &gamma, tolerance, guards);
+    let mut tiling = dualise(m, &dir, &gamma, radius, &clusters);
+    tiling.rejections = rejections;
+    tiling
 }
 
 /// The `m` grid normals, at `π·j/m`.
@@ -242,7 +311,8 @@ fn cluster(
     dir: &[(f64, f64); MAX_GRIDS],
     gamma: &[f64],
     tolerance: f64,
-) -> Vec<Cluster> {
+    guards: Guards,
+) -> (Vec<Cluster>, Rejections) {
     #[allow(clippy::cast_possible_truncation)]
     let bucket_of = |x: f64, y: f64| -> (i64, i64) {
         (
@@ -261,6 +331,7 @@ fn cluster(
 
     let mut assigned = vec![false; hits.len()];
     let mut clusters: Vec<Cluster> = Vec::new();
+    let mut rejections = Rejections::default();
     for seed in 0..hits.len() {
         if assigned[seed] {
             continue;
@@ -295,14 +366,20 @@ fn cluster(
         let q = lines.len();
         // Guard 1: all C(q,2) pairwise crossings present, each on the lines
         // the cluster claims.
-        let mut valid = members.len() == q * (q - 1) / 2
+        let complete = members.len() == q * (q - 1) / 2
             && q <= m
             && members.iter().all(|&member| {
                 let (_, _, j, kj, l, kl) = hits[member];
                 lines.get(&j) == Some(&kj) && lines.get(&l) == Some(&kl)
             });
-        if valid {
-            valid = no_stray_line(hits, &members, &lines, m, dir, gamma);
+        if !complete && members.len() > 1 {
+            rejections.incomplete += 1;
+        }
+        let mut valid = !guards.complete || complete;
+        // Guard 2: the cluster sits in one arrangement cell.
+        if valid && members.len() > 1 && !no_stray_line(hits, &members, &lines, m, dir, gamma) {
+            rejections.stray += 1;
+            valid = !guards.stray;
         }
         if !valid {
             // Not a zonogon: keep the seed's own rhombus and let the rest be
@@ -327,7 +404,7 @@ fn cluster(
         let count = members.len() as f64;
         clusters.push((sx / count, sy / count, lines));
     }
-    clusters
+    (clusters, rejections)
 }
 
 /// Guard 2: no grid line from a family the cluster does not contain passes
@@ -503,6 +580,7 @@ fn dualise(
         tiles,
         edges,
         tiles_capped,
+        rejections: Rejections::default(),
     }
 }
 
@@ -662,12 +740,17 @@ mod tests {
         );
     }
 
+    /// **Guard 1**, and named for what it actually catches.
+    ///
+    /// Review measured that this assertion — no two tiles at one centroid —
+    /// fires when the `C(q,2)` completeness check is removed and *not* when the
+    /// stray-line check is, so the previous name ("the stray-line guard…") was
+    /// wrong about which guard it defends. A cluster missing some of its
+    /// pairwise crossings emits a zonogon whose pieces are also emitted as
+    /// rhombi, and those land on top of each other; a *slid* zonogon does not,
+    /// which is why the two guards need two different tests.
     #[test]
-    fn the_stray_line_guard_rejects_the_clusters_that_tore_holes() {
-        // Guard 2, exercised through the geometry it protects: every merged
-        // polygon's base corner must be the cell *all* its members sit in, so
-        // no merged tile may overlap another tile. Overlap is detected as two
-        // tiles claiming the same centroid.
+    fn the_completeness_guard_keeps_two_tiles_off_one_centroid() {
         for grids in MIN_GRIDS..=MAX_GRIDS {
             let tiling = sample(grids);
             let mut centres: BTreeMap<(i64, i64), usize> = BTreeMap::new();
@@ -679,28 +762,156 @@ mod tests {
                 );
                 assert!(
                     centres.insert(key, index).is_none(),
-                    "m = {grids}: two tiles at one centroid — a merged polygon slid sideways"
+                    "m = {grids}: two tiles at one centroid — a merged polygon overlaps its \
+                     own pieces"
                 );
             }
         }
     }
 
+    /// **Guard 2**, tested directly, because the geometry it prevents is not
+    /// reproducible through the tiling's own output.
+    ///
+    /// Review looked for the defect with the guard off over 1,200 draws — three
+    /// orders × five tolerances × eighty offsets — and found *no* difference in
+    /// edge sharing, coincident corners or covered area. So the honest test is
+    /// not "find the hole" but "the predicate says what §7.14 says it says":
+    /// a cluster with a foreign grid line through it is refused, and the same
+    /// cluster without one is admitted.
+    ///
+    /// The hit list is hand-built, so the ambiguity is exact rather than hoped
+    /// for: three lines meeting at the origin, and a fourth family whose line
+    /// `k = 0` passes through it when `γ = 0` and misses it when `γ = 0.5`.
     #[test]
-    fn the_tiling_covers_its_disc_without_gaps() {
-        // Area is the cheap global check that no hole was torn: the tiles'
-        // total area must be close to the disc they were asked for. (Close,
-        // not equal: the boundary is ragged by construction.)
-        let tiling = sample(5);
-        let area: f64 = tiling
-            .tiles
-            .iter()
-            .map(|tile| tiling.double_area(tile).abs() / 2.0)
-            .sum();
-        let disc = core::f64::consts::PI * 9.0 * 9.0;
+    fn the_stray_line_guard_refuses_a_cluster_whose_cell_is_ambiguous() {
+        let m = 5;
+        let dir = directions(m);
+        // Three crossings of families 0, 1, 2, all at the origin.
+        let hits: Vec<Hit> = vec![
+            (0.0, 0.0, 0, 0, 1, 0),
+            (0.0, 0.0, 0, 0, 2, 0),
+            (0.0, 0.0, 1, 0, 2, 0),
+        ];
+        let members = vec![0_usize, 1, 2];
+        let mut lines: BTreeMap<u8, i64> = BTreeMap::new();
+        lines.insert(0, 0);
+        lines.insert(1, 0);
+        lines.insert(2, 0);
+
+        // Family 3's line k = 0 is `x·e_3 = −γ_3`; at γ_3 = 0 it runs through
+        // the origin, which is exactly the cell ambiguity guard 2 exists for.
+        let through = [0.31, 0.47, 0.62, 0.0, 0.29];
         assert!(
-            area > disc * 0.80,
-            "the tiling covers {area:.1} of a {disc:.1} disc"
+            !no_stray_line(&hits, &members, &lines, m, &dir, &through),
+            "a family-3 line through the cluster was not refused"
         );
+
+        // Move it half a spacing away and the same cluster is admitted.
+        let clear = [0.31, 0.47, 0.62, 0.5, 0.29];
+        assert!(
+            no_stray_line(&hits, &members, &lines, m, &dir, &clear),
+            "a cluster with no foreign line through it was refused"
+        );
+
+        // …and the guard reads *every* other family, not just the next one.
+        for family in 3..m {
+            let mut gamma = [0.31, 0.47, 0.62, 0.5, 0.29];
+            gamma[family] = 0.0;
+            assert!(
+                !no_stray_line(&hits, &members, &lines, m, &dir, &gamma),
+                "a family-{family} line through the cluster was not refused"
+            );
+        }
+    }
+
+    /// …and it fires on real parameters, and changes the tiling when it does.
+    ///
+    /// The counters make the guard observable; the A/B makes it *matter*. Both
+    /// halves are needed: a guard that never fires is dead code, and a guard
+    /// that fires without changing the output is a no-op.
+    #[test]
+    fn the_stray_line_guard_changes_the_tiling_it_guards() {
+        let offsets = [0.137, 0.348, 0.559, 0.771, 0.982];
+        let guarded = build(5, &offsets, 9.0, 0.14);
+        let unguarded = build_with(
+            5,
+            &offsets,
+            9.0,
+            0.14,
+            Guards {
+                complete: true,
+                stray: false,
+            },
+        );
+
+        assert!(
+            guarded.rejections.stray > 0,
+            "the stray-line guard never fired on a real tiling"
+        );
+        let tally = |tiling: &Tiling| -> BTreeMap<usize, usize> {
+            let mut out = BTreeMap::new();
+            for tile in &tiling.tiles {
+                *out.entry(tile.order).or_insert(0) += 1;
+            }
+            out
+        };
+        assert_ne!(
+            tally(&guarded),
+            tally(&unguarded),
+            "turning the guard off changed nothing — it is not doing what §7.14 says"
+        );
+        // The unguarded build merges *more*, which is the direction the guard
+        // claims: it refuses merges whose base corner would be ambiguous.
+        let merged = |tiling: &Tiling| tiling.tiles.iter().filter(|t| t.order > 2).count();
+        assert!(merged(&unguarded) > merged(&guarded));
+    }
+
+    #[test]
+    fn the_tiling_covers_its_disc_up_to_its_ragged_rim() {
+        // Area is the cheap global check that no *large* hole was torn, and it
+        // is deliberately loose because the boundary is ragged by construction:
+        // a tile is kept when its centroid is inside the radius, so the rim
+        // frays for the last tile edge or two and the disc is never fully
+        // covered. What the looseness costs is stated rather than hidden — this
+        // cannot tell a rim from a hole, which is why
+        // `the_visible_window_is_fully_tiled_at_every_symmetry_order` (in
+        // `mod.rs`, over the window a viewer actually sees) exists.
+        //
+        // Widened from m = 5 to every order review asked for, and the coverage
+        // rises with the radius exactly as a perimeter effect must.
+        for grids in MIN_GRIDS..=MAX_GRIDS {
+            let offsets: Vec<f64> = (0..grids)
+                .map(|j| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let j = j as f64;
+                    let raw = 0.137 + 0.2113 * j;
+                    raw - raw.floor()
+                })
+                .collect();
+            let mut previous = 0.0;
+            for radius in [9.0_f64, 18.0] {
+                let tiling = build(grids, &offsets, radius, 0.14);
+                let area: f64 = tiling
+                    .tiles
+                    .iter()
+                    .map(|tile| tiling.double_area(tile).abs() / 2.0)
+                    .sum();
+                let disc = core::f64::consts::PI * radius * radius;
+                let covered = area / disc;
+                assert!(
+                    covered > 0.80,
+                    "m = {grids} at radius {radius}: the tiling covers {area:.1} of a \
+                     {disc:.1} disc"
+                );
+                assert!(covered < 1.02, "m = {grids}: more area than disc");
+                assert!(
+                    covered > previous,
+                    "m = {grids}: coverage did not improve with radius, so the shortfall is \
+                     not the rim"
+                );
+                previous = covered;
+            }
+        }
     }
 
     #[test]

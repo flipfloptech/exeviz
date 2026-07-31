@@ -757,9 +757,23 @@ mod tests {
         // own acute angle the motifs at opposite corners genuinely cross
         // mid-tile. That is correct strapwork — but only if the crossing is a
         // vertex; left implicit it makes a self-intersecting face, which fills
-        // as a bow-tie and leaves a triangular hole. So the test is exactly
-        // "no face is self-intersecting", over every symmetry order and every
-        // contact-angle family the plate offers.
+        // as a bow-tie and leaves a triangular hole.
+        //
+        // **Two invariants, both of which bite.** Review found the first
+        // version of this test asserting simplicity over *positive-area* faces
+        // only, which is nearly vacuous: a bow-tie's signed area is usually
+        // negative, so with planarisation off the census is 62 self-intersecting
+        // faces at m = 4 of which **0** are positive-area, 39/0 at m = 5, 17/7
+        // at m = 6. So:
+        //
+        // 1. **no face self-intersects, positive-area or not** — 0 across every
+        //    order and family here, 62 / 39 / 17 with the splitting removed;
+        // 2. **exactly one face has non-positive area** (the outer one) — 1
+        //    here, 62 / 39 / 11 with the splitting removed.
+        //
+        // The `splits > 0` check below is kept as a structural third: it says
+        // the mechanism ran, where the two above say the geometry came out
+        // right.
         for grids in 4..=6 {
             let families = usable_families(grids);
             for (slot, family) in families.iter().enumerate() {
@@ -767,13 +781,22 @@ mod tests {
                 #[allow(clippy::cast_precision_loss)]
                 let acute = 180.0 / grids as f64;
                 let theta_deg = family * 360.0 / core::f64::consts::TAU;
+
                 let offenders = (0..work.faces.len())
-                    .filter(|face| work.face_area[*face] > 0.0 && !face_is_simple(&work, *face))
+                    .filter(|face| !face_is_simple(&work, *face))
                     .count();
                 assert_eq!(
                     offenders, 0,
-                    "m = {grids}: {offenders} bow-tie faces at {theta_deg:.1}°"
+                    "m = {grids}: {offenders} self-intersecting faces at {theta_deg:.1}°"
                 );
+
+                let unbounded = work.face_area.iter().filter(|area| **area <= 0.0).count();
+                assert_eq!(
+                    unbounded, 1,
+                    "m = {grids} at {theta_deg:.1}°: {unbounded} non-positive-area faces, and a \
+                     well-formed strapwork has exactly one (the outer face)"
+                );
+
                 if slot == 0 {
                     // The widest offered family is past the thin rhombus's own
                     // acute angle, so the motifs *do* cross mid-tile and the

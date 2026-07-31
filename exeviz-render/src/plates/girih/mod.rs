@@ -768,6 +768,21 @@ pub struct PanelStats {
     /// Was the code tier present, or is this the degraded form (§9.2)?
     pub code_tier: bool,
     /// The §12.3 caps that bound, in that table's order.
+    ///
+    /// **Not yet reported in the PNG, and that is a foundation gap rather than
+    /// a plate one.** §12.3 says each cap "is reported in the PNG's
+    /// `exeviz:caps` key when it binds"; the key exists in `png::TEXT_KEYS`, the
+    /// names are here, and nothing joins them, because `Plate::render` returns a
+    /// `Pixmap` and has no channel for anything else. The tapestry has the same
+    /// gap. Closing it is one `FOUNDATION_VERSION` event — a `RenderOutput`, or
+    /// a caps out-parameter — and it should land **before the plates whose caps
+    /// can actually bind**: `orrery` (65,536 stars), `murmuration` (20,000 birds,
+    /// 65,536 springs) and `cartography` (8,192 roads).
+    ///
+    /// For girih nothing can bind today, and that is checked rather than
+    /// assumed: `no_cap_can_bind_at_the_shipped_parameter_range` drives the
+    /// densest panel the parameters allow and measures 26% / 19% / 19% of the
+    /// three limits.
     pub caps: Vec<&'static str>,
 }
 
@@ -1232,6 +1247,11 @@ struct FaceInfo {
     points: usize,
     kind: Kind,
     radius: f64,
+    /// Area in square pixels — how a rosette is *ranked* (§7.14 gilds "the
+    /// largest merged polygons and biggest stars"). Area rather than radius,
+    /// because a sliver of a merged polygon's motif can be long and thin: it
+    /// has a large radius and is not a rosette.
+    area: f64,
 }
 
 /// Classify every compartment by shape (§7.14's table).
@@ -1269,6 +1289,13 @@ fn classify(panel: &Panel, points: &[Point]) -> Vec<Option<FaceInfo>> {
                 .iter()
                 .map(|p| centre.distance(*p))
                 .fold(0.0_f64, f64::max);
+            let mut twice_area = 0.0;
+            for k in 0..poly.len() {
+                let u = poly[k];
+                let v = poly[(k + 1) % poly.len()];
+                twice_area += u.x * v.y - v.x * u.y;
+            }
+            let area = twice_area.abs() / 2.0;
             let kind = match work.face_tile[index] {
                 Some(tile) => {
                     let t = &panel.tiling.tiles[tile as usize];
@@ -1296,6 +1323,7 @@ fn classify(panel: &Panel, points: &[Point]) -> Vec<Option<FaceInfo>> {
                 points: corners,
                 kind,
                 radius,
+                area,
             })
         })
         .collect()
@@ -1477,19 +1505,22 @@ fn select_rosettes(faces: &[Option<FaceInfo>], params: &Params, field: (f64, f64
                 && f.centre.y < lo + side + f.radius
         })
         .collect();
-    let order_of = |f: &FaceInfo| match f.kind {
-        Kind::Poly(q) => q,
-        Kind::Rhomb(_) | Kind::Star => 0,
-    };
+    // **By size, across classes.** An earlier version ranked class before size
+    // — every compartment of a merged polygon ahead of every star — so with a
+    // high rosette count the panel gilded slivers of a polygon's motif next to
+    // whole rosettes: measured on `kernel32` at twelve rosettes, gold blobs
+    // from 17,649 px² down to ~1,000 px². §7.14 gilds "the largest merged
+    // polygons and biggest stars", which is one ordering and not two, so this
+    // is one comparison on area with the composition's own focus in front of
+    // it.
     let gauge = side / params.across.max(1.0);
     candidates.sort_by(|a, b| {
         let near = |f: &FaceInfo| centre.distance(f.centre) < gauge * 1.2;
         near(b.1)
             .cmp(&near(a.1))
-            .then(order_of(b.1).cmp(&order_of(a.1)))
             .then_with(|| {
-                b.1.radius
-                    .partial_cmp(&a.1.radius)
+                b.1.area
+                    .partial_cmp(&a.1.area)
                     .unwrap_or(core::cmp::Ordering::Equal)
             })
             .then(a.0.cmp(&b.0))

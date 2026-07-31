@@ -571,3 +571,400 @@ fn no_furniture_suppresses_the_inscription_and_nothing_else() {
         moved_rows.iter().next_back()
     );
 }
+
+// ---------------------------------------------------------------------------
+// The window the viewer actually sees (§7.14's opening claim, §7.2.2's focus)
+// ---------------------------------------------------------------------------
+
+/// The window's far corner may not reach past the disc the plate builds, whose
+/// radius grows as `PANEL_REACH · across`. A compile-time assertion, because
+/// both sides are constants and a runtime check of two literals is theatre.
+const _: () = assert!(PANEL_REACH > core::f64::consts::SQRT_2 / 2.0);
+
+/// Parameters shaped like a real panel's, for a synthetic sweep.
+fn swept_params(grids: usize, across: f64, draw: u64) -> Params {
+    let noise = LayerNoise::from_u64(draw.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let sketch = [
+        draw,
+        draw ^ 7,
+        draw ^ 11,
+        draw ^ 13,
+        draw ^ 17,
+        draw ^ 19,
+        draw ^ 23,
+        draw ^ 29,
+    ];
+    #[allow(clippy::cast_precision_loss)]
+    let rotation = (draw % 256) as f64 / 256.0 * TAU / (2.0 * grids as f64);
+    Params {
+        grids,
+        offsets: grid_offsets(&sketch, noise, grids),
+        theta: usable_families(grids)[0],
+        across,
+        rotation,
+        band_frac: STRAP_FLOOR,
+        merge_tol: merge_tolerance(0.7, grids),
+        scheme: scheme::scheme_for(0),
+        weave_flip: false,
+        border_stretch: BORDER_STRETCH_BASE,
+        rosette_count: ROSETTE_FLOOR,
+        rosette_weights: vec![1.0; ROSETTE_FLOOR],
+        code: true,
+    }
+}
+
+/// Is `point` (tiling units) inside some tile?
+///
+/// Tiles are convex, so the test is "left of every edge"; the centroid window
+/// keeps it near-constant time, and it is exact rather than sampled because a
+/// tile's edges are unit length so nothing outside a 2-unit box can contain the
+/// point.
+fn covered_by_a_tile(panel: &Panel, point: Point) -> bool {
+    panel.tiling.tiles.iter().any(|tile| {
+        if (tile.center.x - point.x).abs() > 2.0 || (tile.center.y - point.y).abs() > 2.0 {
+            return false;
+        }
+        let n = tile.verts.len();
+        (0..n).all(|k| {
+            let a = panel.tiling.verts[tile.verts[k] as usize];
+            let b = panel.tiling.verts[tile.verts[(k + 1) % n] as usize];
+            (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= -1e-9
+        })
+    })
+}
+
+/// **The property §7.14 opens with, tested where it matters: inside the frame.**
+///
+/// The built disc is deliberately larger than the panel — `FOCUS_SLACK` buys a
+/// 1.8× radius so the focus search has somewhere to look — and it is *ragged*
+/// for the last few tile edges before that radius, because a tile is kept only
+/// when its centroid falls inside. Neither of the two area tests notices that:
+/// `the_tiling_covers_its_disc_without_gaps` passes at 80% of the disc, which
+/// is already the rim shortfall, and the strap coverage test measures the same
+/// rim.
+///
+/// So this one samples the **visible window** — the field square, rotated as
+/// the panel is and centred on the focus the composition chose — and asserts
+/// every sample lands in a tile. Measured over the whole parameter range the
+/// plate can reach (3 orders × 3 densities × 3 offset draws, 21² samples each):
+/// **0 uncovered**, with a worst-case clearance of 2.5 tile edges between the
+/// window's far corner and the built radius.
+///
+/// The clearance is asserted too, against the algebra that produces it — and
+/// the algebra is worth writing down, because the obvious guess is wrong.
+/// `FOCUS_SLACK` does **not** set the margin: the focus may wander up to
+/// `slack·reach` from the origin and the radius is `(1 + slack)·reach`, so the
+/// slack cancels exactly and what is left is
+///
+/// ```text
+/// clearance ≥ reach − (√2/2)·across = (PANEL_REACH − √2/2)·across + 2
+/// ```
+///
+/// i.e. the margin is `PANEL_REACH` against the window's own half-diagonal.
+/// Mutation-checked both ways: `FOCUS_SLACK` 0.80 → 0.12 leaves this test green
+/// (correctly — the geometry is unchanged), and `PANEL_REACH` 0.74 → 0.55
+/// fails it on bare ground at m = 5.
+#[test]
+fn the_visible_window_is_fully_tiled_at_every_symmetry_order() {
+    const SAMPLES: usize = 21;
+    /// Half the diagonal of a unit square — the window's far corner, in units
+    /// of `across`.
+    const HALF_DIAGONAL: f64 = core::f64::consts::SQRT_2 / 2.0;
+    let mut worst_clearance = f64::INFINITY;
+    for grids in MIN_GRIDS..=MAX_GRIDS {
+        for across in [TILES_ACROSS_FLOOR, 13.05, TILES_ACROSS_MAX] {
+            for draw in 0..3_u64 {
+                let params = swept_params(grids, across, draw);
+                let panel = Panel::build(&params);
+                let cos = libm::cos(params.rotation);
+                let sin = libm::sin(params.rotation);
+
+                for iy in 0..SAMPLES {
+                    for ix in 0..SAMPLES {
+                        #[allow(clippy::cast_precision_loss)]
+                        let fraction = |index: usize| {
+                            (index as f64 / (SAMPLES - 1) as f64 - 0.5) * params.across
+                        };
+                        let (u, v) = (fraction(ix), fraction(iy));
+                        // The inverse of `Xf::map`, in tiling units.
+                        let point = Point::new(
+                            panel.focus.x + u * cos + v * sin,
+                            panel.focus.y - u * sin + v * cos,
+                        );
+                        assert!(
+                            covered_by_a_tile(&panel, point),
+                            "m = {grids}, across {across}, draw {draw}: ({u:.2}, {v:.2}) of the \
+                             visible window is not inside any tile — the frame shows bare ground"
+                        );
+                    }
+                }
+
+                let reach = params.across * PANEL_REACH + 2.0;
+                let radius = reach * (1.0 + FOCUS_SLACK);
+                let focus_radius =
+                    (panel.focus.x * panel.focus.x + panel.focus.y * panel.focus.y).sqrt();
+                let half_diagonal = params.across * HALF_DIAGONAL;
+                let clearance = radius - focus_radius - half_diagonal;
+                let guaranteed = (PANEL_REACH - HALF_DIAGONAL) * params.across + 2.0;
+                assert!(
+                    clearance >= guaranteed - 1e-9,
+                    "m = {grids}, across {across}: clearance {clearance:.3} is below the \
+                     {guaranteed:.3} the geometry guarantees"
+                );
+                worst_clearance = worst_clearance.min(clearance);
+            }
+        }
+    }
+    assert!(
+        worst_clearance > 2.0,
+        "the visible window comes within {worst_clearance:.2} tile edges of the built radius, \
+         and the disc is ragged for about three edges before it"
+    );
+}
+
+/// **Issue 7's regression test.** A rosette is ranked by *size*, across
+/// classes.
+///
+/// §7.14 gilds "the largest merged polygons and biggest stars inside the
+/// frame". An earlier ranking put class strictly before size — every
+/// compartment of an order-4+ merged polygon ahead of every star — so a sliver
+/// of a polygon's motif outranked the biggest star on the panel. Measured on
+/// `kernel32.dll` at twelve rosettes, that swapped two 7,013 px² faces out for
+/// two 5,181 px² ones and left the set unsorted (…6,539, 5,181, 5,181, 5,418,
+/// 6,776…). With one comparison on area the same twelve come out
+/// 68,272 / 38,923 / 38,923 / 7,013 / … / 5,244, in order.
+#[test]
+fn rosettes_are_the_largest_compartments_and_not_the_highest_class() {
+    let params = swept_params(5, 15.0, 3);
+    let panel = Panel::build(&params);
+
+    // The render's own mapping, at unit scale so the areas are comparable.
+    let size = 2048.0_f64;
+    let field_lo = size * (MARGIN_FRACTION + BORDER_FRACTION);
+    let field_side = size - 2.0 * field_lo;
+    let unit = field_side / params.across;
+    let cos = libm::cos(params.rotation);
+    let sin = libm::sin(params.rotation);
+    let xf = Xf {
+        cx: size / 2.0 - unit * (panel.focus.x * cos - panel.focus.y * sin),
+        cy: size / 2.0 + unit * (panel.focus.x * sin + panel.focus.y * cos),
+        scale: unit,
+        cos,
+        sin,
+    };
+    let points: Vec<Point> = panel.work.nodes.iter().map(|node| xf.map(*node)).collect();
+    let faces = classify(&panel, &points);
+    let mut params = params;
+    params.rosette_count = 12;
+    let picked = select_rosettes(&faces, &params, (field_lo, field_side));
+    assert_eq!(picked.len(), params.rosette_count, "not enough candidates");
+
+    let area = |index: usize| faces[index].as_ref().expect("a live face").area;
+    let smallest = picked
+        .iter()
+        .map(|index| area(*index))
+        .fold(f64::INFINITY, f64::min);
+
+    // Nothing eligible and unpicked is larger than the smallest pick — modulo
+    // the one composition device §7.2.2 allows, the focus at the centre.
+    let gauge = field_side / params.across;
+    let centre = Point::new(field_lo + field_side / 2.0, field_lo + field_side / 2.0);
+    for (index, face) in faces.iter().enumerate() {
+        let Some(face) = face else { continue };
+        let eligible = matches!(face.kind, Kind::Poly(q) if q >= 4)
+            || (face.kind == Kind::Star && face.points >= 6);
+        let visible = face.centre.x > field_lo - face.radius
+            && face.centre.x < field_lo + field_side + face.radius
+            && face.centre.y > field_lo - face.radius
+            && face.centre.y < field_lo + field_side + face.radius;
+        if !eligible || !visible || picked.contains(&index) {
+            continue;
+        }
+        assert!(
+            face.area <= smallest,
+            "an unpicked {:?} of {:.0} px² is larger than the smallest gilded one ({smallest:.0})",
+            face.kind,
+            face.area
+        );
+    }
+
+    // …and the gilded set is ordered by size after the focus, so the rings
+    // (which stand for how central the routine is) are not scattered through a
+    // shuffled list.
+    let near = |index: usize| {
+        centre.distance(faces[index].as_ref().expect("a live face").centre) < gauge * 1.2
+    };
+    let tail: Vec<f64> = picked
+        .iter()
+        .filter(|index| !near(**index))
+        .map(|index| area(*index))
+        .collect();
+    for pair in tail.windows(2) {
+        assert!(
+            pair[0] >= pair[1],
+            "the gilded set is not ordered by size: {pair:?}"
+        );
+    }
+}
+
+/// **Issue 8's guard rail.** No §12.3 cap can bind at the parameters this plate
+/// can actually reach — which is why the missing `exeviz:caps` wiring costs
+/// nothing *today*, and this test is what makes that a checked statement rather
+/// than an assumption.
+///
+/// The plate's own bounds decide it: `across ≤ 16.5` gives a built radius of
+/// about 26 tile edges, and the 8,192-tile cap needs about 70. If a later
+/// change raises the density, this fires — and the day it fires is the day the
+/// plate needs the foundation to grow a way of reporting a cap that bound
+/// (`Plate::render` returns a `Pixmap` and nothing else, so no plate can report
+/// one; the tapestry has the same gap). That is one `FOUNDATION_VERSION` event
+/// and it belongs before `orrery`, `murmuration` and `cartography`, whose caps
+/// *can* bind.
+#[test]
+fn no_cap_can_bind_at_the_shipped_parameter_range() {
+    let mut worst = (0.0_f64, 0.0_f64, 0.0_f64);
+    for grids in MIN_GRIDS..=MAX_GRIDS {
+        // The extremes of every parameter that can grow the panel: the densest
+        // panel, and both ends of the merge tolerance (a low tolerance merges
+        // less and so keeps more separate tiles).
+        for entropy in [0.0_f64, 1.0] {
+            for draw in 0..2_u64 {
+                let mut params = swept_params(grids, TILES_ACROSS_MAX, draw);
+                params.merge_tol = merge_tolerance(entropy, grids);
+                let panel = Panel::build(&params);
+                let stats = panel.stats(&params);
+                assert!(stats.caps.is_empty(), "a cap bound: {:?}", stats.caps);
+                #[allow(clippy::cast_precision_loss)]
+                let fraction = |value: usize, cap: usize| value as f64 / cap as f64;
+                worst = (
+                    worst.0.max(fraction(stats.tiles(), MAX_TILES)),
+                    worst
+                        .1
+                        .max(fraction(stats.compartments, strap::MAX_COMPARTMENTS)),
+                    worst.2.max(fraction(stats.crossings, strap::MAX_CROSSINGS)),
+                );
+            }
+        }
+    }
+    // Reported, not just asserted: a reviewer of the eleventh plate should be
+    // able to see how much headroom this one has.
+    eprintln!(
+        "girih caps at the densest panel: tiles {:.0}%, compartments {:.0}%, crossings {:.0}% \
+         of §12.3's limits",
+        worst.0 * 100.0,
+        worst.1 * 100.0,
+        worst.2 * 100.0
+    );
+    assert!(
+        worst.0 < 0.9 && worst.1 < 0.9 && worst.2 < 0.9,
+        "a cap is within 10% of binding: {worst:?}"
+    );
+}
+
+/// **The faithfulness check the tile tally could not be.**
+///
+/// Review was right that "this build's `kernel32` tally is within 2% of
+/// §7.14's" proves little: the tally is set by `(m, radius, merge tolerance)`,
+/// all three unchanged from the prototype, and is nearly blind to the offsets,
+/// which are the only thing §7.14 changed. Measured at kernel32's own
+/// parameters over 48 offset draws the ensemble spans 1,448–1,674 tiles and
+/// 6–71 octagons, so both tallies are ordinary draws from it. The claim is
+/// withdrawn.
+///
+/// This is the check that *does* discriminate. It holds every parameter at the
+/// **prototype's** value — including the offsets, which means reconstructing the
+/// prototype's own derivation from `/usr/bin/ls`'s pinned identity: its
+/// `fingerprint[16]`-and-fan-out symmetry order, its `(lane mod 100_003)/100_003`
+/// fold over `sketch[j mod 8]`, its `0.011·j` decorrelation, its `"grid"` layer
+/// noise at 0.17, and its pin of `Σγ` to an integer — and then runs **this
+/// crate's** tiling over them. If the multigrid, the clustering or either guard
+/// had been transcribed wrongly, the tiling would land somewhere else in that
+/// ensemble.
+///
+/// It lands on the prototype's published figures: `m = 5`, **866 rhombi, 252
+/// hexagons, 5 decagons** against §7.14's 872 / 250 / 5. The decagon count is
+/// the discriminating digit — the ensemble spread for great polygons at these
+/// parameters is 0–5 — and the rhombi agree to 0.7%.
+///
+/// What it proves: the geometry ported faithfully. What it does not: anything
+/// about the shipped panels, which use §7.14's offsets and are *supposed* to
+/// differ.
+#[test]
+fn the_prototypes_parameters_reproduce_the_prototypes_published_tiling() {
+    // `/usr/bin/ls` as PR 10's gallery analysed it: 195,312 bytes, 327
+    // canonical functions, max fan-out 65. Pinned rather than read, so the test
+    // needs no host binary — it is a statement about geometry, not about `ls`.
+    const SKETCH: [u64; 8] = [
+        0x006a_c849_b4f0_a7c9,
+        0x03d1_cdfc_17ca_e2c0,
+        0x0221_6c58_8374_7097,
+        0x0362_f7d8_c0c2_e0a6,
+        0x0028_ff08_4da2_e1ea,
+        0x00ff_5d7e_edc9_9847,
+        0x01ae_3f5a_73f1_c07e,
+        0x004e_f835_950a_bd70,
+    ];
+    const FINGERPRINT: &str = "35badfc72afe13042dcf09979d8246487369775530faaaaba3b230ddd2631cd2";
+    const FUNCTIONS: f64 = 327.0;
+    const WIDEST_FAN_OUT: usize = 65;
+    /// The prototype's symmetry-order table, in `fingerprint[16]` order.
+    const GRID_CHOICES: [usize; 8] = [5, 6, 5, 4, 5, 4, 6, 5];
+
+    let mut fingerprint = [0_u8; 32];
+    for (index, byte) in fingerprint.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&FINGERPRINT[index * 2..index * 2 + 2], 16)
+            .expect("a hex fingerprint");
+    }
+    let noise = LayerNoise::from_seed(&crate::seed::layer_seed(&fingerprint, ID, LAYER_GRID));
+
+    // The prototype's symmetry order: a fingerprint byte, tempered by fan-out.
+    let pick = usize::from(fingerprint[16]).wrapping_add(WIDEST_FAN_OUT / 16) % GRID_CHOICES.len();
+    let grids = GRID_CHOICES[pick];
+    assert_eq!(grids, 5, "the prototype drew `ls` at 10-fold");
+
+    // The prototype's offsets, pin and all.
+    let mut offsets: Vec<f64> = (0..grids)
+        .map(|j| {
+            let lane = SKETCH[j % 8];
+            #[allow(clippy::cast_precision_loss)]
+            let coarse = (lane % 100_003) as f64 / 100_003.0;
+            #[allow(clippy::cast_precision_loss)]
+            let fine = noise.unit(j as u64) * 0.17;
+            #[allow(clippy::cast_precision_loss)]
+            let value = coarse + fine + 0.011 * (j as f64);
+            value - value.floor()
+        })
+        .collect();
+    let sum: f64 = offsets.iter().sum();
+    if let Some(last) = offsets.last_mut() {
+        *last -= sum - sum.round();
+    }
+
+    // The prototype's density and tolerance, which are also this build's.
+    let across = tiles_across(FUNCTIONS as usize);
+    let merge_tol = merge_tolerance(1.0, grids);
+    let reach = across * PANEL_REACH + 2.0;
+    let tiling = tiling::build(grids, &offsets, reach * (1.0 + FOCUS_SLACK), merge_tol);
+
+    let mut by_order: BTreeMap<usize, usize> = BTreeMap::new();
+    for tile in &tiling.tiles {
+        *by_order.entry(tile.order).or_insert(0) += 1;
+    }
+    let count = |order: usize| by_order.get(&order).copied().unwrap_or(0);
+    assert_eq!(
+        count(5),
+        5,
+        "§7.14 publishes 5 great decagons for `ls`: {by_order:?}"
+    );
+    let within = |got: usize, published: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let error = (got as f64 - published as f64).abs() / published as f64;
+        error < 0.02
+    };
+    assert!(within(count(2), 872), "rhombi {} vs 872", count(2));
+    assert!(within(count(3), 250), "hexagons {} vs 250", count(3));
+    assert!(
+        count(4) == 0,
+        "the prototype published no octagons for `ls`"
+    );
+}

@@ -133,22 +133,18 @@ fn fill_strand(canvas: &mut Canvas, pen: &Pen, points: &[Point], ink: &Ink) {
 
 /// The same, for a strand that closes on itself — the octagram's squares.
 ///
-/// A **closed** path, so tiny-skia mitres the join where the ring meets its own
-/// start. Stroked as an open polyline it butt-caps there instead, and the two
-/// caps meet at 90° leaving a half-covered pixel at one corner of each square:
-/// invisible at the shipped proportions, and enough to make "is the corner
-/// continuous ink" unanswerable, which is how it was found.
+/// Through the plate's one `ring_path`, which mitres the join where the ring
+/// meets its own start and carries the debug assertion that the caller really
+/// handed over a closed ring.
 fn stroke_ring(canvas: &mut Canvas, pen: &Pen, ring: &[Point], ink: &Ink) {
-    let corners = &ring[..ring.len().saturating_sub(1)];
-    if let Some(path) = polygon_path(corners) {
+    if let Some(path) = super::ring_path(ring) {
         canvas.stroke_path_with_stroke(&path, ink.band_edge, &pen.outline);
     }
 }
 
 /// See [`stroke_ring`].
 fn fill_ring(canvas: &mut Canvas, pen: &Pen, ring: &[Point], ink: &Ink) {
-    let corners = &ring[..ring.len().saturating_sub(1)];
-    if let Some(path) = polygon_path(corners) {
+    if let Some(path) = super::ring_path(ring) {
         canvas.stroke_path_with_stroke(&path, ink.border_band, &pen.fill);
     }
 }
@@ -205,8 +201,9 @@ fn over_pass(canvas: &mut Canvas, pen: &Pen, at: Point, dir: (f64, f64), ink: &I
 /// still stroked at the full width and an over-pass sized for the narrow one no
 /// longer covered them — seven components instead of one, which is the same
 /// defect one step further in. No corpus or dogfood subject reaches that region
-/// (`ls` is the closest at 0.40 px of headroom), which is exactly why it is
-/// worth closing rather than leaving to the next subject.
+/// (`/bin/ls` at 2048² is the closest, with 0.39 px of headroom against the cap),
+/// which is exactly why it is worth closing rather than leaving to the next
+/// subject.
 fn medallion_pen(band: f64, edge: f64, radius: f64) -> Option<Pen> {
     let reach = 0.5 * MEDALLION_CROSSING_SPAN * radius;
     let sin_cross = libm::sin(MEDALLION_CROSSING_ANGLE);
@@ -247,20 +244,24 @@ fn medallion(
 ) {
     let (square_a, square_b) = octagram(centre, radius);
 
-    // The squares are stroked at the border's own width; only the over-passes
-    // need the knot's tighter pen.
-    let squares = Pen {
+    // **One pen for the whole knot.** The squares are stroked at whatever width
+    // the over-passes can cover, because a strap they cannot cover is a strap
+    // this knot may not be drawn at — that mismatch is the defect, not the
+    // narrowing. Only where there is no room to weave at all does the border's
+    // own width get used, for two plain squares.
+    let knot = medallion_pen(band, edge, radius);
+    let squares = knot.clone().unwrap_or_else(|| Pen {
         outline: band_stroke(band + 2.0 * edge),
         fill: band_stroke(band),
         lap: 0.0,
         reach: 0.0,
-    };
+    });
     stroke_ring(canvas, &squares, &square_a, ink);
     stroke_ring(canvas, &squares, &square_b, ink);
     fill_ring(canvas, &squares, &square_a, ink);
     fill_ring(canvas, &squares, &square_b, ink);
 
-    let Some(knot) = medallion_pen(band, edge, radius) else {
+    let Some(knot) = knot else {
         // No room to weave: two plain overlapping squares, which is a knot a
         // reader can still read. The defect this replaces was the opposite —
         // over-passes drawn anyway, at a length the knot has no room for.
@@ -333,6 +334,12 @@ fn weave(canvas: &mut Canvas, knot: &Pen, crossings: &[MedallionCrossing], ink: 
     }
 }
 
+/// The medallion's circumradius: what the band has left after its own strap and
+/// outline. Shared with `super::knot_geometry`, so the plate has one answer.
+pub(super) fn medallion_radius(width: f64, band: f64, edge: f64) -> f64 {
+    width / 2.0 - band / 2.0 - edge * 1.5
+}
+
 /// An eight-pointed gilded pip.
 fn pip(canvas: &mut Canvas, at: Point, radius: f64, ink: &Ink) {
     let mut poly = Vec::with_capacity(8);
@@ -364,6 +371,9 @@ pub(super) struct Geometry {
     pub band: f64,
     /// Outline width.
     pub edge: f64,
+    /// The corner knot's circumradius — computed once, by
+    /// `super::PanelGeometry`, so the plate has one answer to it.
+    pub knot_radius: f64,
     /// Weave phase: `true` swaps which strand passes over.
     pub phase: bool,
     /// The run to omit, for the inscription band (§7.4.5).
@@ -379,6 +389,7 @@ pub(super) fn draw(canvas: &mut Canvas, geometry: Geometry, ink: &Ink) {
         periods,
         band,
         edge,
+        knot_radius,
         phase,
         omit_run,
     } = geometry;
@@ -462,7 +473,7 @@ pub(super) fn draw(canvas: &mut Canvas, geometry: Geometry, ink: &Ink) {
     }
 
     // Corner medallions: the knot that turns the corner.
-    let radius = width / 2.0 - band / 2.0 - edge * 1.5;
+    let radius = knot_radius;
     for (cx, cy) in [
         (mid, mid),
         (size - mid, mid),
@@ -487,6 +498,7 @@ mod tests {
             periods: 12,
             band: 5.0,
             edge: 1.2,
+            knot_radius: medallion_radius(30.0, 5.0, 1.2),
             phase: false,
             omit_run,
         }
@@ -748,21 +760,93 @@ mod tests {
         assert_eq!(strand_components(&narrowed), 1);
     }
 
-    /// The whole band/edge/radius rectangle the plate can reach, not just the
-    /// corner of it today's subjects land in.
+    /// The pre-fix wiring, kept as a **mutation control**: squares at the
+    /// requested band, over-passes at the knot's narrowed one.
     ///
-    /// The band is `min(0.17 · border width, 0.85 · the field's strap)` and the
-    /// radius is what the border band has left, so the reachable set is a
-    /// rectangle — and about a fifth of it narrows the strap. Every point of a
-    /// grid over it weaves four-over-four on both squares.
+    /// It lives in the suite rather than in a scratch file because every
+    /// assertion below is quoted against it (§11.8.1 rule 1), and a mutation
+    /// nobody can re-run is a claim rather than a check.
+    fn draw_two_pen(
+        canvas: &mut Canvas,
+        band: f64,
+        edge: f64,
+        centre: Point,
+        radius: f64,
+        ink: &Ink,
+        phase: bool,
+    ) {
+        let (square_a, square_b) = octagram(centre, radius);
+        let squares = Pen {
+            outline: band_stroke(band + 2.0 * edge),
+            fill: band_stroke(band),
+            lap: 0.0,
+            reach: 0.0,
+        };
+        stroke_ring(canvas, &squares, &square_a, ink);
+        stroke_ring(canvas, &squares, &square_b, ink);
+        fill_ring(canvas, &squares, &square_a, ink);
+        fill_ring(canvas, &squares, &square_b, ink);
+        let Some(knot) = medallion_pen(band, edge, radius) else {
+            return;
+        };
+        weave(
+            canvas,
+            &knot,
+            &octagram_crossings(&square_a, &square_b),
+            ink,
+            phase,
+        );
+    }
+
+    /// A canvas big enough that the knot cannot touch its edge.
+    fn knot_on(band: f64, edge: f64, radius: f64, two_pen: bool) -> Canvas {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let side = (radius * 2.0 + band * 3.0 + 20.0) as u32;
+        let mut canvas = Canvas::new(side).expect("a canvas");
+        let ink = Ink::resolve(&SCHEMES[0]);
+        canvas.fill(ink.border_ground);
+        let centre = Point::new(f64::from(side) / 2.0, f64::from(side) / 2.0);
+        if two_pen {
+            draw_two_pen(&mut canvas, band, edge, centre, radius, &ink, false);
+        } else {
+            medallion(&mut canvas, band, edge, centre, radius, &ink, false);
+        }
+        canvas
+    }
+
+    /// **The invariant that catches the two-pen wiring, over the grid.**
+    ///
+    /// Review measured what the previous version of this test could not: over a
+    /// band × radius grid, the shipped two-pen wiring produced **more than
+    /// eight** ink components, worst case 49 on this grid — 72 on a finer one
+    /// of mine, 76 on the reviewer's — while one pen never exceeds eight. Eight
+    /// is the ceiling because a correct interlace is at most one arc per
+    /// under-crossing per square — four and four — and anything that hacks a
+    /// strand apart adds pieces.
+    ///
+    /// Both assertions are quoted against that control, which this test draws:
+    ///
+    /// * `components <= 8` — one-pen 8 max over 249 points, two-pen 72;
+    /// * `dark runs == (8, 8)` — the corner check, which the *severed*-corner
+    ///   mutation breaks (9 and 7) and which the two-pen wiring does **not**,
+    ///   so neither assertion subsumes the other.
+    ///
+    /// **Domain.** The grid starts at radius 24 because below it the metric
+    /// itself breaks down, not the plate: at radius 20 the outline is thinner
+    /// than a pixel in places, anti-aliasing merges it into the band, and a
+    /// correct knot reads 11 components. `the_shipped_sizes_land_inside_the_swept_ratios`
+    /// is what covers the small end.
     #[test]
     fn every_reachable_knot_weaves_four_over_four() {
         let mut narrowed = 0;
         let mut total = 0;
-        for band_step in 0..5 {
-            for radius_step in 0..4 {
-                let band = 6.0 + f64::from(band_step) * 4.0;
-                let radius = 30.0 + f64::from(radius_step) * 12.0;
+        let mut worst_one_pen = 0;
+        let mut worst_two_pen = 0;
+        let mut two_pen_failures = 0;
+        for band_step in 0..12 {
+            for radius_step in 0..8 {
+                let band = 4.0 + f64::from(band_step) * 2.0;
+                let radius = 24.0 + f64::from(radius_step) * 8.0;
                 let edge = (band * 0.30).max(2.1);
                 let Some(knot) = medallion_pen(band, edge, radius) else {
                     // No room to weave at all: two plain squares, which is a
@@ -773,25 +857,176 @@ mod tests {
                 if f64::from(knot.fill.width) < band {
                     narrowed += 1;
                 }
-                let mut canvas = Canvas::new(200).expect("a canvas");
-                let ink = Ink::resolve(&SCHEMES[0]);
-                canvas.fill(ink.border_ground);
-                let centre = Point::new(100.0, 100.0);
-                medallion(&mut canvas, band, edge, centre, radius, &ink, true);
+
+                let canvas = knot_on(band, edge, radius, false);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let centre = {
+                    let side = f64::from(canvas.size());
+                    Point::new(side / 2.0, side / 2.0)
+                };
+                let components = strand_components(&canvas);
+                worst_one_pen = worst_one_pen.max(components);
+                assert!(
+                    components <= 8,
+                    "band {band}, radius {radius}: {components} ink components — a correct \
+                     interlace is at most one arc per under-crossing per square"
+                );
                 assert_eq!(
                     weave_counts(&canvas, centre, radius),
                     (8, 8),
                     "band {band}, edge {edge:.2}, radius {radius}: the knot does not weave \
                      four-over-four"
                 );
+
+                // …and the same point drawn the pre-fix way.
+                let broken = knot_on(band, edge, radius, true);
+                let broken_components = strand_components(&broken);
+                worst_two_pen = worst_two_pen.max(broken_components);
+                if broken_components > 8 {
+                    two_pen_failures += 1;
+                }
             }
         }
-        assert!(total >= 12, "only {total} reachable points were tried");
+        assert!(total >= 40, "only {total} reachable points were tried");
         assert!(
             narrowed > 0,
             "no point in the sweep exercised the narrowing branch, so it is untested"
         );
-        eprintln!("girih: {narrowed} of {total} knot proportions narrow the strap");
+        assert!(
+            two_pen_failures > 0,
+            "the two-pen wiring passed the component check everywhere, so the check does not \
+             catch the defect it was added for"
+        );
+        eprintln!(
+            "girih knot grid: {total} points, {narrowed} narrow; components one-pen \
+             {worst_one_pen} max, two-pen {worst_two_pen} max over {two_pen_failures} failing \
+             points"
+        );
+    }
+
+    /// **The proportions the plate actually ships, covered by a measurement
+    /// that is valid at them** (review round 3, F5).
+    ///
+    /// The grid above starts at radius 24 and every 512² render draws the knot
+    /// at radius **12.1–13.0**, so "proportion-independent" was not true of the
+    /// sizes that matter. Widening the grid downwards would have been the wrong
+    /// repair: the metric, not the plate, is what fails there. Measured at the
+    /// real 512² pixel sizes the dark runs read (13, 7), (19, 7), (14, 8) and
+    /// (8, 9) — the outline is under a pixel wide, anti-aliasing merges it into
+    /// the band, and the count stops meaning anything. Review rendered the three
+    /// subjects at 2048² and confirmed 12 of 12 corners are clean, so the
+    /// readings are the metric breaking down, not the plate misdrawing.
+    ///
+    /// What makes a valid measurement possible is that **the knot's shape is
+    /// scale-invariant**: `band/radius` and `edge/band` come out identical at
+    /// 512² and 2048² to the last bit, because both are ratios of terms linear
+    /// in `size` (the one non-linear term, the outline's floor at
+    /// `size/2048 × 2.1 px`, does not bind in this range). So this test takes
+    /// the ratios the plate can reach — derived from its own constants through
+    /// `PanelGeometry`, not from a copy of the arithmetic — and draws each of
+    /// them at the resolution where the metric holds.
+    #[test]
+    fn the_shipped_sizes_land_inside_the_swept_ratios() {
+        use super::super::{
+            PanelGeometry, STRAP_CEIL, STRAP_FLOOR, TILES_ACROSS_FLOOR, TILES_ACROSS_MAX,
+        };
+
+        let mut ratios: Vec<(f64, f64)> = Vec::new();
+        let mut narrowing_shapes = 0;
+        for across in [TILES_ACROSS_FLOOR, 13.05, TILES_ACROSS_MAX] {
+            for band_frac in [STRAP_FLOOR, STRAP_CEIL] {
+                let small = PanelGeometry::new(512.0, across, band_frac);
+                let large = PanelGeometry::new(2048.0, across, band_frac);
+
+                // Scale invariance, to the last bit — the licence for testing
+                // the shape at a resolution the metric can read.
+                let ratio =
+                    |g: &PanelGeometry| (g.knot_band / g.knot_radius, g.knot_edge / g.knot_band);
+                assert_eq!(
+                    ratio(&small),
+                    ratio(&large),
+                    "across {across}, band_frac {band_frac}: the knot's shape is not the same at \
+                     512² and 2048², so a measurement at one says nothing about the other"
+                );
+                // …and 512² really is the small end: radius 12-ish, well under
+                // the grid's 24.
+                assert!(
+                    (11.0..14.0).contains(&small.knot_radius),
+                    "512² knot radius {} is not the size this test is about",
+                    small.knot_radius
+                );
+                ratios.push(ratio(&large));
+
+                // The shape, drawn where the metric is valid.
+                let (band, edge, radius) = (large.knot_band, large.knot_edge, large.knot_radius);
+                let canvas = knot_on(band, edge, radius, false);
+                let centre = {
+                    let side = f64::from(canvas.size());
+                    Point::new(side / 2.0, side / 2.0)
+                };
+                assert_eq!(
+                    weave_counts(&canvas, centre, radius),
+                    (8, 8),
+                    "across {across}, band_frac {band_frac} (band {band:.2}, radius {radius:.2}): \
+                     the shipped shape does not weave four-over-four"
+                );
+                let components = strand_components(&canvas);
+                assert!(
+                    components <= 8,
+                    "{components} ink components at a shipped shape"
+                );
+
+                // Where the pen narrows at a shipped shape, the fix must
+                // change the picture — and it does, at two of these six. What
+                // it does *not* do is show up in either metric there: both
+                // wirings read (8, 8) and 7 components, because at shipped
+                // proportions the mismatch is 3 px of strap rather than the 5+
+                // that hacks a strand apart. The grid above is what catches the
+                // defect (2 of 75 points, worst 49 components); this is what
+                // says the shipped range is drawn by the fixed path at all.
+                let broken = knot_on(band, edge, radius, true);
+                let drawn = f64::from(
+                    medallion_pen(band, edge, radius)
+                        .expect("a knot")
+                        .fill
+                        .width,
+                );
+                // "Narrows" has to mean *materially*: at across 16.5 the cap
+                // binds by 4e-4 px, which no rasteriser can show.
+                if drawn < band - 0.05 {
+                    narrowing_shapes += 1;
+                    assert!(
+                        canvas.pixmap().data() != broken.pixmap().data(),
+                        "across {across}, band_frac {band_frac}: the pen narrows by \
+                         {:.2} px here and the two wirings still draw the same pixels",
+                        band - drawn
+                    );
+                }
+            }
+        }
+
+        // The reachable ratio rectangle, reported so the grid above can be
+        // checked against it by eye: band/radius 0.151–0.332, edge/band 0.300.
+        let band_ratio = |pair: &(f64, f64)| pair.0;
+        let lo = ratios.iter().map(band_ratio).fold(f64::INFINITY, f64::min);
+        let hi = ratios.iter().map(band_ratio).fold(0.0_f64, f64::max);
+        assert!(
+            (0.15..0.16).contains(&lo) && (0.33..0.34).contains(&hi),
+            "{lo} {hi}"
+        );
+        for pair in &ratios {
+            assert!((pair.1 - 0.30).abs() < 1e-9, "edge/band moved: {}", pair.1);
+        }
+        assert!(
+            narrowing_shapes >= 2,
+            "only {narrowing_shapes} shipped shapes narrow, so the branch is barely reachable \
+             from real parameters after all"
+        );
+        eprintln!(
+            "girih shipped knot ratios: band/radius {lo:.4}–{hi:.4}, edge/band 0.3000; \
+             {narrowing_shapes} of {} shapes narrow",
+            ratios.len()
+        );
     }
 
     /// **The pen covers the band it draws, over the whole reachable
@@ -926,6 +1161,7 @@ mod tests {
                     periods,
                     band: 2.0,
                     edge: 0.5,
+                    knot_radius: medallion_radius(width, 2.0, 0.5),
                     phase: true,
                     omit_run: None,
                 },

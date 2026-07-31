@@ -2115,17 +2115,24 @@ serves rather than being restated in the workflow. The nightly leg runs it uncon
 catches anything that went stale between bumps. A golden failure in the nightly set blocks the
 release, not the next PR.
 
-**What a 512² golden cannot see, stated so no plate relies on it.** The fast set is a regression net
-for *composition*, not for detail: at 512² a feature that is 40 px across at 2048² is ten pixels, and
-one that is 12 px is three. PR 14 found this the expensive way — girih's corner medallion was drawn as
-a pinwheel of eight severed bars instead of a woven octagram, at all four corners of every panel, and
-**no pixel golden, no provenance golden and no flatness row moved**, because at the golden size the
-whole medallion is a thirty-pixel blob. The gate could not see it either: re-freezing after the fix
-moved `M` by 0.2–1.6 on a metric whose block edge at 512² is four pixels. The two mechanisms that do
-catch this class are a 2048² render a human looks at (§7.2.5's print proof, per plate, before its
-goldens are cut) and a **property test on the geometry** rather than on the picture — for girih, a
-connected-component count of the knot's ink, which is one piece when it is woven and eight when it is
-not. A plate whose fine detail matters owes itself one of those; the golden set is not it.
+**What a 512² golden cannot adjudicate, stated so no plate relies on it.** A pixel golden answers
+"did the picture change", and that is *not* the same question as "is the picture right" — which
+matters most where a feature is small. PR 14 supplied the worked example. Its corner medallion was
+drawn as a pinwheel of eight severed bars instead of a woven octagram, at all four corners of every
+panel, for the whole of the plate's first commit: **every pixel golden, every provenance golden and
+every flatness row was green**, because all of them had been cut from the defective render. When the
+repair landed the set noticed — 11 pixel rows and 4 flatness rows moved — but "moved" is all it said,
+and at 512² the whole medallion is about thirty pixels across, so the diff a reviewer sees cannot
+distinguish a repair from a re-tune. The gate said even less: `M` moved by 0.2 to 1.6 on rows whose
+block edge at 512² is four pixels, which is inside the noise of any other change in the same commit.
+
+Two mechanisms adjudicate what the set cannot, and a plate whose fine detail carries meaning owes
+itself both: a **2048² render a human looks at** (§7.2.5's per-plate print proof, before the goldens
+are cut) and a **property test on the geometry rather than on the picture** — for girih, a
+connected-component count of the knot's ink, which is at most eight when the interlace is correct (one
+arc per under-crossing per square) and reached 49 on the grid the shipped test sweeps when it was not.
+The second is what makes the defect *reproducible*; the golden set only makes it *visible in
+hindsight*.
 
 The pixel table records what it was regenerated under, in a stamp the regeneration writes:
 `# regenerated at analysis_version N normalization_version M rows R digest D`, where the digest is
@@ -2163,13 +2170,16 @@ Five rules, all of them learned from the first Phase-B plate's review rather tha
 and all of them cheap. The ten plates that follow inherit them; a reviewer is entitled to ask for each
 one by name.
 
-1. **An assertion is mutation-checked, and the mutation is named in the doc comment.** Revert the
-   mechanism the test defends, watch the test fail, and record what the failing numbers were — girih's
-   bow-tie test says "62 / 39 / 17 self-intersecting faces with the splitting removed" and its knot
-   test says "15 components with the runs' pen". A test whose failure mode nobody has observed is a
-   test nobody has read. This is also the only reliable way to catch the *nearly vacuous* assertion:
-   girih shipped one that filtered self-intersecting faces to positive-area ones, which hid 62 of 62
-   defects at `m = 4`, and it passed every day until someone reverted the fix.
+1. **An assertion is mutation-checked, the mutation is named in the doc comment, and the control is
+   in the suite.** Revert the mechanism the test defends, watch the test fail, and record the failing
+   numbers where the next reader will see them — girih's bow-tie test says "62 / 39 / 17
+   self-intersecting faces at `m` = 4 / 5 / 6 with the splitting removed", and its knot test carries
+   the defective wiring as a `draw_two_pen` control so the numbers it quotes are re-measured on every
+   run rather than remembered. A quoted figure that no longer exists in the tree is a stale citation,
+   which is the failure one grade below a stale claim. This is also the only reliable way to catch a
+   *nearly vacuous* assertion: girih shipped one that filtered self-intersecting faces to
+   positive-area ones, which hid 62 of 62 defects at `m` = 4 and passed every day until someone
+   reverted the fix.
 2. **A test is named for the mechanism it defends, and only that one.** Two guards that fail
    differently need two tests: girih's `C(q,2)` completeness guard is caught by its consequence (two
    tiles at one centroid) and its stray-line guard is not, so the second gets a direct unit test on a
@@ -2188,11 +2198,20 @@ one by name.
    tally against the prototype's: those tallies are set by parameters the port did not change, and
    their ensemble spread over offset draws is ±3% on totals and 6–71 on great polygons, so agreement
    there is evidence of nothing.
-5. **Sweep the parameter rectangle, not the point today's subjects land on.** A branch no fixture
-   reaches is a branch that ships untested: girih's medallion narrows its strap in roughly half of its
-   reachable band/radius grid and *no* corpus or dogfood subject enters that region, which is exactly
-   where its second defect lived. Where the parameters are a small rectangle, walk a grid over it and
-   assert the invariant at every point.
+5. **Sweep the parameter rectangle, not the point today's subjects land on — and check the sweep
+   covers the shipping range.** A branch no fixture reaches is a branch that ships untested: girih's
+   medallion narrows its strap at 32 of the 75 points of its synthetic band/radius grid, at 2 of the 6
+   corners of the range its own parameters can reach, and at **no** committed fixture or dogfood
+   subject at all (the closest, `/bin/ls` at 2048², has 0.39 px of headroom) — which is exactly where its second
+   defect lived. Quote each of those fractions with the population it is over; they are three
+   different numbers about three different sets.
+   The second half matters as much: girih's first sweep started at a radius twice what any 512² render
+   uses, and the metric it asserted returns nonsense at the real size (dark-run counts of (13, 7) and
+   (19, 7) where a correct knot reads (8, 8)) because the outline there is thinner than a pixel. The
+   repair is **not** to widen the sweep until it passes. State the metric's domain, then cover the
+   shipping range with a measurement that is valid in it — for girih, by proving the knot's shape is
+   scale-invariant (`band/radius` and `edge/band` are bit-identical at 512² and 2048²) and asserting
+   on the shape at the resolution where the metric holds.
 
 ### 11.9 CI golden/version rule, and what it costs at twelve plates
 
@@ -2442,8 +2461,9 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 No render dimension scales unboundedly with input size, and every cap above has a total order, so a cap binding is a deterministic event rather than a scheduler-dependent one (§10.10).
 
 **Reporting a cap needs a channel the `Plate` trait does not have.** `Plate::render` returns a
-`Pixmap` and nothing else, so no plate can currently populate `exeviz:caps`; the tapestry and girih
-both compute their cap names and neither writes them. Closing that is one `FOUNDATION_VERSION` event —
+`Pixmap` and nothing else, so no plate can currently populate `exeviz:caps`. Girih names its three
+caps in `PanelStats::caps` and cannot write them; the tapestry does not name its cap at all, and says
+so in a comment. Closing that is one `FOUNDATION_VERSION` event —
 a `RenderOutput`, or a caps out-parameter — and it should land **before the first plate whose caps can
 actually bind**: `orrery` (65,536 stars), `murmuration` (20,000 birds, 65,536 springs) and
 `cartography` (8,192 roads). Until then, a plate that declares caps carries §11.8.1 rule 3's test

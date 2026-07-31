@@ -272,6 +272,17 @@ const BORDER_STRETCH_PIVOT: f64 = 6.0;
 /// Bounds on the border repeat.
 const BORDER_PERIODS: (f64, f64) = (8.0, 30.0);
 
+/// The border's own strap, as a fraction of the border band's width — its
+/// ceiling, before the field's strap is taken into account.
+const BORDER_BAND_OF_WIDTH: f64 = 0.17;
+
+/// The border's strap as a fraction of the *field's*, which is what normally
+/// binds: the border motif must read finer than the field's (§7.14).
+const BORDER_BAND_OF_FIELD: f64 = 0.85;
+
+/// The border outline as a fraction of the field's.
+const BORDER_EDGE_OF_FIELD: f64 = 0.85;
+
 /// Margin outside the border, as a fraction of the canvas.
 const MARGIN_FRACTION: f64 = 0.030;
 
@@ -978,10 +989,17 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
     let mut canvas = Canvas::for_opts(*opts)?;
     let size = f64::from(opts.size);
 
-    let margin = size * MARGIN_FRACTION;
-    let border_w = size * BORDER_FRACTION;
-    let field_lo = margin + border_w;
-    let field_side = size - 2.0 * field_lo;
+    let geometry = PanelGeometry::new(size, params.across, params.band_frac);
+    let PanelGeometry {
+        margin,
+        border_w,
+        field_lo,
+        field_side,
+        unit,
+        band,
+        edge,
+        ..
+    } = geometry;
 
     // 1. Ground: paper outside, mortar behind the pattern.
     canvas.fill(ink.paper);
@@ -990,7 +1008,6 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
     }
 
     let panel = Panel::build(&params);
-    let unit = field_side / params.across;
     let cos = libm::cos(params.rotation);
     let sin = libm::sin(params.rotation);
     let xf = Xf {
@@ -1001,9 +1018,6 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
         sin,
     };
     let points: Vec<Point> = panel.work.nodes.iter().map(|node| xf.map(*node)).collect();
-
-    let band = unit * params.band_frac;
-    let edge = (band * STRAP_EDGE_FRACTION).max(size / 2048.0 * STRAP_EDGE_FLOOR_PX);
 
     // 2. Compartments, coloured by shape.
     let faces = classify(&panel, &points);
@@ -1050,8 +1064,9 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
             outer: margin,
             width: border_w,
             periods,
-            band: (border_w * 0.17).min(band * 0.85),
-            edge: edge * 0.85,
+            band: geometry.knot_band,
+            edge: geometry.knot_edge,
+            knot_radius: geometry.knot_radius,
             phase: params.weave_flip,
             omit_run: opts.furniture.then_some(border::BOTTOM_RUN),
         },
@@ -1071,9 +1086,98 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<Pixmap, RenderError>
     Ok(canvas.into_pixmap())
 }
 
+/// Every length the panel is laid out from, at one canvas size.
+///
+/// **One function, called by the renderer and by the tests.** It exists because
+/// the test that claimed to pin the knot's proportions had its own copy of the
+/// arithmetic — a comment describing intent rather than a check, which is the
+/// exact failure mode review found in the fix above it.
+#[derive(Debug, Clone, Copy)]
+struct PanelGeometry {
+    /// Paper margin outside the border.
+    margin: f64,
+    /// Border-band width.
+    border_w: f64,
+    /// Field square's origin and side.
+    field_lo: f64,
+    /// See [`PanelGeometry::field_lo`].
+    field_side: f64,
+    /// One tile edge, in pixels.
+    unit: f64,
+    /// The field's strap and outline.
+    band: f64,
+    /// See [`PanelGeometry::band`].
+    edge: f64,
+    /// The border's strap, its outline, and the corner knot's circumradius.
+    knot_band: f64,
+    /// See [`PanelGeometry::knot_band`].
+    knot_edge: f64,
+    /// See [`PanelGeometry::knot_band`].
+    knot_radius: f64,
+}
+
+impl PanelGeometry {
+    fn new(size: f64, across: f64, band_frac: f64) -> Self {
+        let margin = size * MARGIN_FRACTION;
+        let border_w = size * BORDER_FRACTION;
+        let field_lo = margin + border_w;
+        let field_side = size - 2.0 * field_lo;
+        let unit = field_side / across;
+        let band = unit * band_frac;
+        let edge = (band * STRAP_EDGE_FRACTION).max(size / 2048.0 * STRAP_EDGE_FLOOR_PX);
+        let knot_band = (border_w * BORDER_BAND_OF_WIDTH).min(band * BORDER_BAND_OF_FIELD);
+        let knot_edge = edge * BORDER_EDGE_OF_FIELD;
+        PanelGeometry {
+            margin,
+            border_w,
+            field_lo,
+            field_side,
+            unit,
+            band,
+            edge,
+            knot_band,
+            knot_edge,
+            knot_radius: border::medallion_radius(border_w, knot_band, knot_edge),
+        }
+    }
+}
+
 fn rect_of(x: f64, y: f64, width: f64, height: f64) -> Option<Rect> {
     #[allow(clippy::cast_possible_truncation)]
     Rect::from_xywh(x as f32, y as f32, width as f32, height as f32)
+}
+
+/// A **closed** path through a ring whose last point repeats its first.
+///
+/// Every closed shape in this plate goes through here, because stroking one as
+/// an open polyline is a defect with a long tail: the two ends meet at the
+/// ring's start point with butt caps instead of a join, which leaves a
+/// half-covered pixel at exactly one corner. It was found in the border's
+/// octagram — the corner read rgb(154,153,147) against the band's
+/// rgb(241,233,210) — and the same shape was in three more places here: this
+/// square, the rosette rings, and the strapwork's closed loops (`strap::runs`
+/// walks a loop back to its start node and pushes it again, which is 1, 1 and 2
+/// loops at m = 4, 5, 6 on the sample tilings).
+///
+/// The `debug_assert` is the part that keeps it a class fix rather than four
+/// instance fixes: a caller that hands over an *open* polyline is asking for
+/// the wrong thing, and in a test build it hears about it.
+fn ring_path(ring: &[Point]) -> Option<tiny_skia::Path> {
+    debug_assert!(
+        ring.len() >= 4 && ring[0] == ring[ring.len() - 1],
+        "ring_path wants a closed ring — first point repeated as the last"
+    );
+    if ring.len() < 4 || ring[0] != ring[ring.len() - 1] {
+        // A caller that got it wrong in a release build gets the open path it
+        // asked for rather than a panic (§9.6).
+        return polyline_path(ring);
+    }
+    polygon_path(&ring[..ring.len() - 1])
+}
+
+/// Is this run a closed loop — the same node at both ends?
+fn is_closed_run(run: &[u32]) -> bool {
+    run.len() >= 4 && run[0] == run[run.len() - 1]
 }
 
 fn outline_square(canvas: &mut Canvas, size: f64, inset: f64, color: Color, width: f64) {
@@ -1086,7 +1190,7 @@ fn outline_square(canvas: &mut Canvas, size: f64, inset: f64, color: Color, widt
         Point::new(lo, hi),
         Point::new(lo, lo),
     ];
-    if let Some(path) = polyline_path(&square) {
+    if let Some(path) = ring_path(&square) {
         canvas.stroke_path(&path, color, width);
     }
 }
@@ -1419,15 +1523,28 @@ fn draw_straps(
     let runs = strap::runs(work);
     // Every outline, then every fill: the crossings come out flat, and the
     // over-passes below cut them.
+    // A closed loop is stroked as a closed path, so it joins where it meets
+    // itself instead of butt-capping (`ring_path`); an open run keeps its caps,
+    // which are what the lapped fill below relies on.
     for run in &runs {
         let poly: Vec<Point> = run.iter().map(|&n| points[n as usize]).collect();
-        if let Some(path) = polyline_path(&poly) {
+        let path = if is_closed_run(run) {
+            ring_path(&poly)
+        } else {
+            polyline_path(&poly)
+        };
+        if let Some(path) = path {
             canvas.stroke_path_with_stroke(&path, ink.band_edge, &outline);
         }
     }
     for run in &runs {
         let poly: Vec<Point> = run.iter().map(|&n| points[n as usize]).collect();
-        if let Some(path) = polyline_path(&poly) {
+        let path = if is_closed_run(run) {
+            ring_path(&poly)
+        } else {
+            polyline_path(&poly)
+        };
+        if let Some(path) = path {
             canvas.stroke_path_with_stroke(&path, ink.band, &fill_lapped);
         }
     }
@@ -1579,7 +1696,7 @@ fn gild_rosettes(
             if let Some(first) = shrunk.first() {
                 closed.push(*first);
             }
-            if let Some(path) = polyline_path(&closed) {
+            if let Some(path) = ring_path(&closed) {
                 canvas.stroke_path_with_stroke(&path, ink.band_edge, &stroke);
             }
         }

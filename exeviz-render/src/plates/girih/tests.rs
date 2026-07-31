@@ -966,20 +966,91 @@ fn the_prototypes_parameters_reproduce_the_prototypes_published_tiling() {
         *by_order.entry(tile.order).or_insert(0) += 1;
     }
     let count = |order: usize| by_order.get(&order).copied().unwrap_or(0);
+    // **Equality, not a band.** A 2% band around the published tally is wide
+    // enough to absorb a wrong tolerance: at `PEAK_ENTROPY_Q = 4096` the
+    // tolerance saturates at 0.22 and the tiling comes out 866 / 252 / 5, which
+    // a 2% band accepts. At the real 0.1829 it is the published tally to the
+    // tile, so equality is both true and the stronger statement.
     assert_eq!(
-        count(5),
-        5,
-        "§7.14 publishes 5 great decagons for `ls`: {by_order:?}"
+        (count(2), count(3), count(4), count(5)),
+        (872, 250, 0, 5),
+        "§7.14 publishes 872 rhombi / 250 hexagons / 5 decagons for `ls`, and this tiling is \
+         {by_order:?}"
     );
-    let within = |got: usize, published: usize| {
-        #[allow(clippy::cast_precision_loss)]
-        let error = (got as f64 - published as f64).abs() / published as f64;
-        error < 0.02
+}
+
+/// **Every closed shape this plate draws goes through `ring_path`** (review
+/// round 3, F4) — the class fix behind the medallion's mitred corner.
+///
+/// The instance was the border's octagram; the class is four sites — that
+/// square, the frame rules, the rosette rings, and the strapwork's closed
+/// loops. This test pins the helper's contract and shows the fourth site is
+/// live, which is the one that could have been dismissed as theoretical: on
+/// `swept_params(m, 13.05, draw 1)` — a panel-shaped tiling —  `strap::runs`
+/// emits **7 / 6 / 2** closed loops at m = 4 / 5 / 6 out of 6,920 / 6,332 /
+/// 5,980 runs, every one a five-node ring whose last node repeats its first.
+/// (The count is offset-dependent; review measured 1 / 1 / 2 on a different
+/// draw. What is *not* offset-dependent is that there is always at least one,
+/// which is what this asserts.)
+#[test]
+fn closed_shapes_are_drawn_as_rings() {
+    // The helper drops the repeated point and closes the path…
+    let square = [
+        Point::new(0.0, 0.0),
+        Point::new(10.0, 0.0),
+        Point::new(10.0, 10.0),
+        Point::new(0.0, 10.0),
+        Point::new(0.0, 0.0),
+    ];
+    let ring = ring_path(&square).expect("a ring path");
+    let open = polyline_path(&square).expect("an open path");
+    let closes = |path: &tiny_skia::Path| {
+        path.segments()
+            .any(|segment| matches!(segment, tiny_skia::PathSegment::Close))
     };
-    assert!(within(count(2), 872), "rhombi {} vs 872", count(2));
-    assert!(within(count(3), 250), "hexagons {} vs 250", count(3));
+    assert!(closes(&ring), "the ring is not a closed path");
     assert!(
-        count(4) == 0,
-        "the prototype published no octagons for `ls`"
+        !closes(&open),
+        "the control is not an open path, so the assertion above says nothing"
+    );
+    // …and the contract is enforced rather than documented: handing over an
+    // *open* polyline trips the debug assertion. (Checked by catching it, with
+    // the hook silenced so the expected panic does not litter the output; a
+    // release build takes the polyline fallback instead of aborting a render.)
+    #[cfg(debug_assertions)]
+    {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let open_ring = std::panic::catch_unwind(|| ring_path(&square[..4]));
+        std::panic::set_hook(hook);
+        assert!(
+            open_ring.is_err(),
+            "`ring_path` accepted an open polyline, so the debug assertion is not enforcing \
+             the contract this fix rests on"
+        );
+    }
+
+    // The strapwork's closed loops are real, and `is_closed_run` finds them.
+    let mut seen_closed = 0;
+    for grids in MIN_GRIDS..=MAX_GRIDS {
+        let params = swept_params(grids, 13.05, 1);
+        let panel = Panel::build(&params);
+        let runs = strap::runs(&panel.work);
+        let closed: Vec<&Vec<u32>> = runs.iter().filter(|run| is_closed_run(run)).collect();
+        assert!(
+            !closed.is_empty(),
+            "m = {grids}: no closed strap loops, so the ring branch is dead here"
+        );
+        for run in &closed {
+            assert_eq!(run[0], run[run.len() - 1]);
+            assert!(run.len() >= 4);
+        }
+        seen_closed += closed.len();
+        // …and an open run is not mistaken for one.
+        assert!(runs.iter().any(|run| !is_closed_run(run)));
+    }
+    assert!(
+        seen_closed >= 10,
+        "only {seen_closed} closed loops in three tilings"
     );
 }

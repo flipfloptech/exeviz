@@ -23,7 +23,7 @@
 use exeviz_core::features::{ByteClass, ClassRun};
 
 use crate::field::hilbert;
-use crate::field::noise::{fold_unit, Noise, Warp};
+use crate::field::noise::{fold_unit, Curl, Noise};
 
 /// Hilbert order of the fold (§7.8 stage 2): a 4096² lattice.
 ///
@@ -215,12 +215,12 @@ impl Axis {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Projection {
     noise: Noise,
-    warp: Warp,
+    warp: Curl,
 }
 
 impl Projection {
     /// The projection for one render's `"warp"` layer (§6.1).
-    pub(super) fn new(noise: Noise, warp: Warp) -> Self {
+    pub(super) fn new(noise: Noise, warp: Curl) -> Self {
         Projection { noise, warp }
     }
 
@@ -266,8 +266,19 @@ impl Projection {
     /// Stage 3: displace the square by the warp and fold what leaves it back
     /// in (§7.8).
     pub(super) fn warp_point(&self, u: f64, v: f64) -> (f64, f64) {
-        let (wx, wy) = self.warp.displace(self.noise, u, v);
+        let (wx, wy) = self.warp.advect(self.noise, u, v);
         (fold_unit(wx), fold_unit(wy))
+    }
+
+    /// Stage 3 **before** the boundary fold, and the noise it runs on.
+    ///
+    /// The fold is a deliberate reflection that reverses orientation, so a
+    /// `det J` measured through it would report the plate's own rim as a
+    /// defect. What must not fold is the *displacement*, and this is what the
+    /// folding test measures.
+    #[cfg(test)]
+    pub(super) fn unfolded(&self, u: f64, v: f64) -> (f64, f64) {
+        self.warp.advect(self.noise, u, v)
     }
 
     /// All four stages: axis position → a point on the unit disc, `x² + y² ≤ 1`.

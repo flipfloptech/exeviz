@@ -1,4 +1,4 @@
-//! The plate's own tests (design §7.8), under §11.8.1's five conventions.
+//! The plate's own tests (design §7.8), under §11.8.1's six conventions.
 //!
 //! The pieces are tested where they live — [`super::project`] owns the four
 //! stages, [`super::tone`] the field, [`super::sky`] the magnitude ladder,
@@ -30,6 +30,17 @@
 //! the flatness freeze and reported in the PR rather than asserted here (the
 //! design's own instruction: "Expect a merged plate to sit near its prototype
 //! row and to say why when it does not").
+//!
+//! # §11.8.1 rule 6, which this plate is the source of
+//!
+//! Rule 6 — an image statistic can be satisfied by *covering* a defect rather
+//! than removing it, so it must be measured against a control with the
+//! suspected artefact taken out — was learned here, and it cost two review
+//! rounds. `a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated`
+//! is the statistic; the control the rule asks for is
+//! `the_warp_never_folds_the_square_over_itself`, which measures the warp's
+//! own contribution to the density directly, and both of the maps that passed
+//! the first test by covering the defect are live rows in it.
 
 use std::sync::OnceLock;
 
@@ -634,12 +645,22 @@ fn every_circle_the_plate_draws_is_an_exact_ring() {
 /// every tooth, and a comb reading the wrong one is a comb reading a different
 /// signal.
 ///
-/// Mutations, all three verified: driving the comb from the tone field fails
+/// **Review R2**: excluding the tone field excluded one wrong answer and not
+/// the class of them. Round 1's `0.5·(1 + sin 17t)` mutation still passed —
+/// an arbitrary function of `t` differs from the tone field too, and spends
+/// the unit interval too. What the test was missing is that a *reading*
+/// changes when the thing read changes, so the comb is now driven twice with
+/// the same entropy distribution permuted, and has to follow it.
+///
+/// Mutations, all five verified: driving the comb from the tone field fails
 /// with `the comb does not follow the entropy curve: 0.00 mean absolute
-/// difference`; zeroing `limb::COMB_FLOOR` fails with `the shortest tooth is
-/// 0.0000 R, so a low-entropy stretch is a gap in the comb rather than a short
-/// tooth`; deleting `draw_comb` fails with `the comb annulus holds 0 pixels of
-/// ink`.
+/// difference`; **`0.5·(1 + sin 17t)` fails with `252 teeth did not follow the
+/// entropy curve when its high quarter moved — the comb is drawing a pattern,
+/// not reading the file`**; reading the curve at a fixed offset
+/// (`axis.offset_of(0.5)`) fails with the same message; zeroing
+/// `limb::COMB_FLOOR` fails with `the shortest tooth is 0.0000 R, so a
+/// low-entropy stretch is a gap in the comb rather than a short tooth`;
+/// deleting `draw_comb` fails with `the comb annulus holds 0 pixels of ink`.
 ///
 /// **An observation, not a defect** (review §4b): on a code-dominated subject
 /// the comb is close to *saturated* — on `ls` the median tooth reaches 24.0 px
@@ -676,6 +697,90 @@ fn the_comb_reads_the_entropy_curve_and_reaches_the_sheet() {
         difference > 0.10,
         "the comb does not follow the entropy curve: {difference:.2} mean absolute difference"
     );
+
+    // 1b. **And it is this subject's entropy, not some other signal** —
+    //     review R2. Excluding the tone field excludes one wrong answer; the
+    //     round-1 mutation that replaced the comb with `0.5(1 + sin 17t)`
+    //     still passed everything above, because an arbitrary function of `t`
+    //     also differs from the tone field and also spends the unit interval.
+    //
+    //     What separates a *reading* from a *pattern* is that a reading
+    //     changes when the thing read changes. So: one axis, and two entropy
+    //     curves that are **the same multiset of windows in a different
+    //     order** — the high quarter moved from the file's second quarter to
+    //     its third. The comb must fall over the one and rise over the other
+    //     and hold still in the first and last quarters.
+    //
+    //     Permuting rather than editing matters: the design stretches entropy
+    //     against its own p5/p95 (§7.4.3), so raising one quarter rescales the
+    //     whole comb and every tooth moves for a legitimate reason. A
+    //     permutation leaves the distribution — and so the stretch —
+    //     identical, and isolates *where* the curve is read.
+    //
+    //     No function of `t` alone can pass this, which is review R2's
+    //     mutation; neither can a comb that reads the curve at the wrong
+    //     offset, since the axis is weighted and `offset_of(t)` is not
+    //     `t · file_size`.
+    let file_size = 4_u64 << 20;
+    let axis = project::Axis::build(&[], file_size);
+    let windows = 512_usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let curve = |high: core::ops::Range<usize>| EntropyCurve {
+        window: (file_size / windows as u64) as u32,
+        values_q: (0..windows)
+            .map(|w| if high.contains(&w) { 3_900 } else { 2_048 })
+            .collect(),
+    };
+    let before = tone::entropy_comb(&axis, &curve(windows / 4..windows / 2), limb::COMB_TEETH);
+    let after = tone::entropy_comb(
+        &axis,
+        &curve(windows / 2..windows * 3 / 4),
+        limb::COMB_TEETH,
+    );
+    let quarter = |n: u64| file_size * n / 4;
+    let (mut rose, mut fell, mut held, mut wrong) = (0_u32, 0_u32, 0_u32, Vec::new());
+    for index in 0..limb::COMB_TEETH {
+        #[allow(clippy::cast_precision_loss)]
+        let t = (index as f64 + 0.5) / (limb::COMB_TEETH as f64);
+        let offset = axis.offset_of(t);
+        let delta = after[index] - before[index];
+        // A tooth within one window of a quarter boundary may read either
+        // side, so the claim is made over the interior of each quarter.
+        let margin = file_size / windows as u64;
+        if (quarter(1) + margin..quarter(2) - margin).contains(&offset) {
+            fell += 1;
+            if delta > -0.5 {
+                wrong.push((index, offset, delta));
+            }
+        } else if (quarter(2) + margin..quarter(3) - margin).contains(&offset) {
+            rose += 1;
+            if delta < 0.5 {
+                wrong.push((index, offset, delta));
+            }
+        } else if offset < quarter(1) - margin || offset > quarter(3) + margin {
+            held += 1;
+            if delta.abs() > 1e-12 {
+                wrong.push((index, offset, delta));
+            }
+        }
+    }
+    eprintln!(
+        "orrery comb responsiveness: {rose} teeth rose over the moved-to quarter, {fell} fell \
+         over the moved-from one, {held} held elsewhere, {} disagreed",
+        wrong.len()
+    );
+    assert!(
+        rose > 100 && fell > 100 && held > 200,
+        "the probe covers {rose} / {fell} / {held} teeth, which is not the whole comb"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} teeth did not follow the entropy curve when its high quarter moved — the comb is \
+         drawing a pattern, not reading the file. First three: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(3)]
+    );
+
     // …and it is normalised entropy, so it spends the unit interval.
     let peak = sky.comb.iter().copied().fold(0.0_f64, f64::max);
     let trough = sky.comb.iter().copied().fold(f64::MAX, f64::min);
@@ -953,8 +1058,8 @@ fn a_star_is_cut_into_a_reserve_of_ground() {
         axis: project::Axis::build(&[], 1_024),
         projection: project::Projection::new(
             crate::field::noise::Noise::from_u64(1),
-            crate::field::noise::Warp {
-                amplitude: 0.0,
+            crate::field::noise::Curl {
+                displacement: 0.0,
                 ..WARP
             },
         ),
@@ -1088,9 +1193,9 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
         WARP.octaves
     );
     assert!(
-        (WARP.amplitude - 0.06).abs() < 1e-12,
+        (WARP.displacement - 0.06).abs() < 1e-12,
         "the longest wavelength's amplitude is {:.4}, not the ±6% §7.8 quotes",
-        WARP.amplitude
+        WARP.displacement
     );
 
     let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
@@ -1133,7 +1238,7 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
     // The ladder's shape, so lacunarity and persistence cannot drift apart
     // from the table in `WARP`'s doc comment.
     assert!((WARP.lacunarity - 3.0).abs() < 1e-12);
-    assert!((WARP.persistence - 0.48).abs() < 1e-12);
+    assert!((WARP.persistence - 0.62).abs() < 1e-12);
     // Read through a binding so the comparison is evaluated at run time: an
     // assertion the compiler can const-fold is one that can only fail on a
     // recompile, and clippy refuses it outright under `-D warnings`.
@@ -1146,10 +1251,24 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
         1.0 / ladder.lacunarity
     );
     let finest = WARP.finest_wavelength() * reference;
-    let total = WARP.total_amplitude();
+    // The total displacement is **measured**, not summed: the flow map is a
+    // composition, not a sum, so the ladder's amplitudes bound the speed and
+    // not the distance travelled.
+    let mut peak = 0.0_f64;
+    for row in 0..300 {
+        for column in 0..300 {
+            let (u, v) = (
+                (f64::from(column) + 0.5) / 300.0,
+                (f64::from(row) + 0.5) / 300.0,
+            );
+            let (wx, wy) = WARP.advect(noise, u, v);
+            peak = peak.max(((wx - u) * (wx - u) + (wy - v) * (wy - v)).sqrt());
+        }
+    }
     eprintln!(
-        "orrery warp: finest wavelength {finest:.0} px, total amplitude {total:.4} (Noise::warp \
-         at the first cut's 0.105 was 168 px and 0.1491)"
+        "orrery warp: finest wavelength {finest:.0} px, peak displacement {peak:.4} = {:.0} px \
+         (Noise::warp at the first cut's 0.105 was 168 px and a nominal total of 0.1491)",
+        peak * reference
     );
     assert!(
         finest < 60.0,
@@ -1158,7 +1277,21 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
     );
     // The plate warps *less* in total than the first cut did, which is the
     // half that keeps the composition where it was proofed.
-    assert!(total < 0.1491, "the ladder's total amplitude is {total:.4}");
+    assert!(peak < 0.1491, "the flow's peak displacement is {peak:.4}");
+
+    // §7.8 stage 3's fourth figure, which the flow adds: the **step count**.
+    // A fixed count, and above one — one step is the one-shot curl
+    // displacement, which is area-preserving only to first order and folds.
+    assert_eq!(
+        WARP.steps, 8,
+        "the flow is integrated in {} steps, not the eight the plate declares",
+        WARP.steps
+    );
+    let integrated = WARP;
+    assert!(
+        integrated.steps > 1,
+        "a single step is a one-shot displacement, not an integrated flow"
+    );
 }
 
 /// **§7.8's most important single element**, and the acceptance for it:
@@ -1198,8 +1331,8 @@ fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
     let projection = Projection::new(noise, WARP);
     let flat = Projection::new(
         noise,
-        crate::field::noise::Warp {
-            amplitude: 0.0,
+        crate::field::noise::Curl {
+            displacement: 0.0,
             ..WARP
         },
     );
@@ -1360,26 +1493,27 @@ fn axis_position(star: &Star, sky: &Sky) -> f64 {
 /// half the shortest straight run the review counted, so a warp that bows a
 /// 60 px edge cannot leave a 40 px run straight.
 ///
-/// **Both rejected ladders are kept in the suite as controls** (§11.8.1
-/// rule 1), so the three numbers this test quotes are re-measured on every run
-/// rather than remembered:
+/// **Every rejected map is kept in the suite as a control** (§11.8.1 rule 1),
+/// so the four numbers this test quotes are re-measured on every run rather
+/// than remembered:
 ///
 /// * **no warp at all** — the floor, which is not zero because Shirley–Chiu
 ///   bows a straight line on its own;
-/// * **`Noise::warp` at 0.105** — the shipped first cut, the render the review
-///   found rectangles in;
-/// * **equal gradient** — `persistence = 1/lacunarity` on the shipped ladder,
-///   which is the textbook prescription for "add fine octaves that bend edges
-///   without moving anything globally" and which *does not work*: it leaves
-///   the fine octaves too small in amplitude to bend anything, because value
-///   noise does not saturate.
+/// * **`Noise::warp` at 0.105** — the first cut, the render the review found
+///   rectangles in;
+/// * **the displacement ladder** — round 2's `Warp` at lacunarity 3,
+///   persistence 0.48. It bows a 60 px edge four times as far as the first cut
+///   and was rejected anyway, because a displacement warp buys that bend by
+///   **folding**: `det J < 0` on 6.27% of the square. See
+///   `the_warp_never_folds_the_square_over_itself`, which is the guard, and
+///   note that the flow bows *further* than it did with no folding at all.
 ///
 /// Mutation: reverting the plate to `Noise::warp` at 0.105 fails with the
-/// first-cut row's own number, and switching to the equal-gradient ladder
-/// fails with its own. Both are printed beside the shipped figure every run.
+/// first-cut row's own number, and reverting to the displacement ladder fails
+/// with its own. All three are printed beside the shipped figure every run.
 #[test]
 fn a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated() {
-    use crate::field::noise::{fold_unit, Noise, Warp};
+    use crate::field::noise::{fold_unit, Noise};
 
     let noise = Noise::from_u64(0x4F52_5245_5259_0001);
     let radius_px = f64::from(REFERENCE_SIZE) * STAR_FIELD;
@@ -1426,26 +1560,22 @@ fn a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated() {
         let (wx, wy) = noise.warp(x, y, 0.105);
         (fold_unit(wx), fold_unit(wy))
     });
-    let equal_gradient = measure(&|x, y| {
-        let ladder = Warp {
-            persistence: 1.0 / WARP.lacunarity,
-            ..WARP
-        };
-        let (wx, wy) = ladder.displace(noise, x, y);
+    let displacement_ladder = measure(&|x, y| {
+        let (wx, wy) = ROUND_TWO_LADDER.displace(noise, x, y);
         (fold_unit(wx), fold_unit(wy))
     });
     let shipped = measure(&|x, y| Projection::new(noise, WARP).warp_point(x, y));
 
     eprintln!(
         "orrery straightness, median bow of a 60 px axis-aligned edge / share under 2 px: \
-         none {:.2} px / {:.1}%, first cut (Noise::warp 0.105) {:.2} px / {:.1}%, equal gradient \
-         {:.2} px / {:.1}%, shipped {:.2} px / {:.1}%",
+         none {:.2} px / {:.1}%, first cut (Noise::warp 0.105) {:.2} px / {:.1}%, displacement \
+         ladder {:.2} px / {:.1}%, shipped flow {:.2} px / {:.1}%",
         none.0,
         none.1,
         first_cut.0,
         first_cut.1,
-        equal_gradient.0,
-        equal_gradient.1,
+        displacement_ladder.0,
+        displacement_ladder.1,
         shipped.0,
         shipped.1
     );
@@ -1461,19 +1591,193 @@ fn a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated() {
     // than hoped to.
     assert!(
         shipped.0 > 3.0 * first_cut.0,
-        "the shipped ladder bows {:.2} px against the first cut's {:.2} px, which is not the \
-         improvement this test is here to hold",
+        "the flow bows {:.2} px against the first cut's {:.2} px, which is not the improvement \
+         this test is here to hold",
         shipped.0,
         first_cut.0
     );
+    // …and the flow crinkles *harder* than the folding map it replaced, which
+    // is the claim that made replacing it worth doing rather than a retreat.
     assert!(
-        shipped.0 > 2.0 * equal_gradient.0,
-        "the equal-gradient ladder bows {:.2} px against the shipped {:.2} px, so persistence \
-         above 1/lacunarity is not doing the work its constant claims",
-        equal_gradient.0,
-        shipped.0
+        shipped.0 > displacement_ladder.0,
+        "the flow bows {:.2} px against the displacement ladder's {:.2} px, so the \
+         area-preserving map bought its injectivity by giving up the crinkle",
+        shipped.0,
+        displacement_ladder.0
     );
     assert!(none.0 < 0.5, "the no-warp control bows {:.2} px", none.0);
+}
+
+/// Round 2's displacement ladder, kept as a live control.
+///
+/// It is not dead code and it is not history: two tests measure the shipped
+/// flow against it — this one for the bow and
+/// `the_warp_never_folds_the_square_over_itself` for `det J` — and both are
+/// reasons the flow replaced it.
+const ROUND_TWO_LADDER: crate::field::noise::Warp = crate::field::noise::Warp {
+    amplitude: WARP_AMPLITUDE,
+    frequency: WARP_FREQUENCY,
+    lacunarity: WARP_LACUNARITY,
+    persistence: 0.48,
+    octaves: WARP_OCTAVES,
+};
+
+/// **The map must not fold over itself**, because §7.8's premise is that a
+/// mark's position comes from its address:
+///
+/// > file offset → axis position → Hilbert fold → warp → disc
+///
+/// A map that is not injective breaks that chain — two offsets land on the
+/// same point and the picture stops being a reading of the file. Nothing
+/// guarded it until this test: the plate shipped a displacement warp whose
+/// Jacobian determinant was **negative on 6.27% of the square**, 37 times the
+/// first cut's 0.17%, and 51 + 7 tests were green.
+///
+/// The second consequence is visible rather than semantic. Where `det J → 0`
+/// the pushforward density diverges, so a *featureless* uniform source
+/// acquires a filament network of its own — measured on the displacement
+/// ladder at **58.8% of the structural variance at 33 px** on `bat`, i.e. the
+/// plate's finest band was drawing the warp seed rather than the bytes
+/// (§7.2.1 corollary 1, the rule the tapestry's byte-alignment ripple was
+/// retired under). `sd(ln|det J|)` below is that modulation's amplitude: the
+/// pushforward density is exactly `1/|det J|` times the source's.
+///
+/// **What is measured is stage 3 before the boundary reflection.**
+/// [`fold_unit`](crate::field::noise::fold_unit) is a deliberate two-to-one
+/// map at the rim — that is what makes the edge read as the rim of a Milky Way
+/// rather than a cut — so a `det J` taken through it would report the plate's
+/// own intent as a defect. `Projection::unfolded` is the map that must be
+/// injective.
+///
+/// Two controls, both live, and both fold:
+///
+/// * **round 2's displacement ladder** — the map this replaced;
+/// * **the one-shot curl**, `Curl { steps: 1 }`. This is the important one. A
+///   curl velocity *added* rather than integrated is area-preserving only to
+///   first order, and at the amplitude a plate needs that is nowhere near
+///   enough: it folds on **5.91%** of the square against the displacement
+///   ladder's 6.16%, and reaches `det J` −12.94 against the ladder's −1.77.
+///   Being divergence-free buys essentially nothing on its own —
+///   **integrating the flow is what fixes this**, and this control is what
+///   says so. (The two rows swap order on other seeds: on `bat`'s the one-shot
+///   curl folds 6.59% against 6.27%. They are the same size, which is the
+///   point; the assertion is written to that and not to which is larger.)
+///
+/// Mutation: `WARP_STEPS` at 2 fails with `the warp folds on 0.12% of the
+/// square under the fixed seed`; at 1 with 5.91%. The displacement ladder is
+/// not reachable as a mutation — `Projection` holds a `Curl` and would not
+/// compile — so it is measured live as a control row instead, at 6.16%.
+#[test]
+fn the_warp_never_folds_the_square_over_itself() {
+    use crate::field::noise::{Curl, Noise};
+
+    // The review's own method: `det J` by central differences on a grid of the
+    // unit square. `h` is the review's 1/4096 so the numbers are comparable —
+    // it is fine enough here, though a coarser one has error of its own and
+    // will report folding for a map that has none.
+    let survey = |name: &str, map: &dyn Fn(f64, f64) -> (f64, f64)| -> (f64, f64, f64) {
+        let h = 1.0 / 4096.0;
+        let (mut folded, mut lowest, mut logs) = (0_u32, f64::MAX, Vec::with_capacity(25_600));
+        for row in 0..160 {
+            for column in 0..160 {
+                let x = (f64::from(column) + 0.5) / 160.0;
+                let y = (f64::from(row) + 0.5) / 160.0;
+                let (xr, yr) = map(x + h, y);
+                let (xl, yl) = map(x - h, y);
+                let (xu, yu) = map(x, y + h);
+                let (xd, yd) = map(x, y - h);
+                let two = 2.0 * h;
+                let det =
+                    ((xr - xl) / two) * ((yu - yd) / two) - ((xu - xd) / two) * ((yr - yl) / two);
+                folded += u32::from(det < 0.0);
+                lowest = lowest.min(det);
+                if det > 0.0 {
+                    logs.push(libm::log(det));
+                }
+            }
+        }
+        let mean = logs.iter().sum::<f64>() / logs.len() as f64;
+        let spread =
+            (logs.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / logs.len() as f64).sqrt();
+        let percent = f64::from(folded) / 256.0;
+        eprintln!(
+            "orrery fold check, {name}: det J < 0 on {percent:.2}% of the square, lowest \
+             {lowest:.4}, sd(ln|det J|) {spread:.4}"
+        );
+        (percent, lowest, spread)
+    };
+
+    // Two fields: the fixed test seed, and the seed a real render would use
+    // for `"warp"` on the sample — a map is only injective if it is injective
+    // on the field it is actually run with.
+    let fixed = Noise::from_u64(0x4F52_5245_5259_0001);
+    let features = sample();
+    let seeds = PlateSeeds::from_features(ID, features).expect("seeds");
+    let subject = Noise::from_seed(&seeds.layer_seed(LAYER_WARP));
+
+    let shipped_fixed = survey("shipped flow, fixed seed", &|x, y| {
+        Projection::new(fixed, WARP).unfolded(x, y)
+    });
+    let shipped_subject = survey("shipped flow, the sample's own seed", &|x, y| {
+        Projection::new(subject, WARP).unfolded(x, y)
+    });
+    let ladder = survey("round 2's displacement ladder", &|x, y| {
+        ROUND_TWO_LADDER.displace(fixed, x, y)
+    });
+    let one_shot = survey("one-shot curl (steps 1, not integrated)", &|x, y| {
+        Curl { steps: 1, ..WARP }.advect(fixed, x, y)
+    });
+
+    for (label, measured) in [
+        ("the fixed seed", shipped_fixed),
+        ("the sample's seed", shipped_subject),
+    ] {
+        assert!(
+            measured.0 <= 0.0,
+            "the warp folds on {:.2}% of the square under {label}, so two file offsets land on \
+             one point and §7.8's chain from address to position is broken",
+            measured.0
+        );
+        // Zero on a 160² grid is a sample, not a proof; the margin is what
+        // makes it a statement about the map. `det J` never comes near zero.
+        assert!(
+            measured.1 > 0.5,
+            "det J falls to {:.4} under {label}, which is within reach of folding",
+            measured.1
+        );
+        // …and the density modulation the Jacobian imposes is small in
+        // absolute terms, not merely positive.
+        assert!(
+            measured.2 < 0.06,
+            "the Jacobian modulates the pushforward density by sd(ln) {:.4} under {label}",
+            measured.2
+        );
+    }
+
+    // The controls, so the survey is known to see folding rather than assumed
+    // to. Both fold, and the one-shot curl folds *worse* than the displacement
+    // ladder it was supposed to improve on.
+    assert!(
+        ladder.0 > 5.0,
+        "the displacement ladder folds on {:.2}% of the square, so this survey is not measuring \
+         what it did when the review ran it",
+        ladder.0
+    );
+    assert!(
+        one_shot.0 > 0.5 * ladder.0,
+        "the one-shot curl folds on {:.2}% against the displacement ladder's {:.2}% — if a curl \
+         displacement folded materially less on its own, the integration this plate pays for \
+         would not be the thing that fixes it",
+        one_shot.0,
+        ladder.0
+    );
+    // And the caustic amplitude, which is the visible half of the same fact.
+    assert!(
+        shipped_fixed.2 * 4.0 < ladder.2,
+        "the flow modulates density by sd(ln|det J|) {:.4} against the ladder's {:.4}",
+        shipped_fixed.2,
+        ladder.2
+    );
 }
 
 /// The other half of F2's trade-off: **the warp must not scatter the
@@ -1535,8 +1839,8 @@ fn the_warp_does_not_scatter_the_constellations() {
         let axis = project::Axis::build(&runs, features.input.file_size);
         let flat = Projection::new(
             crate::field::noise::Noise::from_seed(&seeds.layer_seed(LAYER_WARP)),
-            crate::field::noise::Warp {
-                amplitude: 0.0,
+            crate::field::noise::Curl {
+                displacement: 0.0,
                 ..WARP
             },
         );
@@ -1995,8 +2299,8 @@ fn the_caps_are_reported_in_the_designs_row_order() {
         axis: project::Axis::build(&[], 1_024),
         projection: Projection::new(
             crate::field::noise::Noise::from_u64(1),
-            crate::field::noise::Warp {
-                amplitude: 0.0,
+            crate::field::noise::Curl {
+                displacement: 0.0,
                 ..WARP
             },
         ),
@@ -2278,4 +2582,83 @@ fn the_disc_holds_ink_and_the_margin_does_not() {
         margin_dark, 0,
         "the margin outside the plate mark is not bare paper"
     );
+}
+
+/// §7.8's label halo — **the two bounds that make it one**, review R3.
+///
+/// > each with an 80%-opacity cleared patch of ground and a ground-coloured
+/// > stroke under the glyph skeleton — the engraver left that patch of the
+/// > plate uncut
+///
+/// [`LABEL_HALO_MULTIPLE`] went from 3.2 to 9.0 with the whole board green.
+/// The reason no pixel test caught it is worth writing down, because it is
+/// also the reason this test is arithmetic on measured widths rather than a
+/// pixel count: **the halo at 9× barely changes the picture**. Three
+/// measurements, all on the twelve-community subject at 2048²:
+///
+/// * pixels inside the disc at paper brightness or above: 1,068,484 at 3.2
+///   against 1,068,740 at 9.0 — 256 in a million, 0.02%, under any threshold a
+///   stable assertion could carry;
+/// * the halo's own colour is `ink.paper`, and that exact triple already
+///   occupies 216,874 pixels of the disc as bare ground, so it is no signature;
+/// * inside the label boxes the halo is paper laid on a patch that is already
+///   80% paper.
+///
+/// The halo only *shows* where it leaves the patch and lands on stipple, and
+/// that is a few hundred pixels. So the honest guard is the contract, not the
+/// picture.
+///
+/// And *that* is the defect. `draw_labels` reserves the patch: a label is
+/// rejected if the patch crosses the limb or collides with a placed one. The
+/// halo is stroked afterwards. A halo whose half-width exceeds [`LABEL_PAD`]
+/// puts ground-coloured ink outside the box the collision test cleared, so two
+/// labels can be found not to collide and then overwrite each other's
+/// surroundings, and a label can be found to clear the limb and then paint
+/// over it. The bound is a contract between two constants, and it is asserted
+/// as one.
+///
+/// The other side of the sweep is the halo's purpose: it exists to clear
+/// stipple out from under the letter, so it has to be visibly wider than the
+/// ink stroke it sits under, or it is not a halo.
+///
+/// Both bounds are checked at **every canvas size the plate renders**, because
+/// `text_stroke` clamps into the hairline band and a relation that holds at
+/// 2048² and not at 512² is not a relation. Measured, the clamp does not
+/// currently bind at any of them — the reference stroke is 1.06 px at all five
+/// sizes, printed every run — so the sweep is a guard on `text_stroke` rather
+/// than a discriminator today, and it is here for the next change to it.
+///
+/// Mutations, all three verified: 9.0 — the review's own — fails with `at 256²
+/// the halo reaches 4.78 reference px past the glyph, outside the 4.00 px
+/// patch pad`; 1.5 fails with `at 256² the halo shows 0.27 reference px of
+/// ground beside a 1.06 px ink stroke, which is not a halo`; and shrinking
+/// [`LABEL_PAD`] to 1.0 fails the first bound from the other side, which is
+/// what makes this a relation between the two rather than a bound on one.
+#[test]
+fn the_label_halo_clears_the_stipple_and_stays_in_its_patch() {
+    for size in [256_u32, 512, 1_024, 2_048, 4_096] {
+        let frame = Frame::new(size);
+        let cap = frame.px(17.0);
+        // Both widths in *reference* pixels, which is the unit `LABEL_PAD` and
+        // the hairline band are quoted in.
+        let unit = frame.px(1.0);
+        let stroke = text_stroke(cap, frame) / unit;
+        let reach = stroke * LABEL_HALO_MULTIPLE / 2.0;
+        let clearance = reach - stroke / 2.0;
+        eprintln!(
+            "orrery label halo at {size}²: ink {stroke:.2} px, halo reaches {reach:.2} px, \
+             clears {clearance:.2} px, pad {LABEL_PAD:.2} px"
+        );
+        assert!(
+            reach < LABEL_PAD,
+            "at {size}² the halo reaches {reach:.2} reference px past the glyph, outside the \
+             {LABEL_PAD:.2} px patch pad — so it paints outside the box `draw_labels` reserved \
+             against the limb and against every other label"
+        );
+        assert!(
+            clearance >= 1.0,
+            "at {size}² the halo shows {clearance:.2} reference px of ground beside a \
+             {stroke:.2} px ink stroke, which is not a halo"
+        );
+    }
 }

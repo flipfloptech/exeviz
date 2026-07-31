@@ -1533,7 +1533,27 @@ An engraved planisphere of an executable: aged paper, one accent, no gradients. 
 
 1. **A weighted offset axis.** File offsets re-measured so a byte of code is worth `1.0` of sky and a byte of table, string or padding is worth `0.34`. The map stays monotone in offset — "position from address" holds exactly — and the weight only decides how much of the plate each kind of byte earns. Without it `bat` gives half its sky to relocation tables and `kernel32` a quarter of it to `.rsrc`.
 2. **A Hilbert fold**, order 12 (4096² lattice), of that axis onto the unit square. Locality preservation is the whole reason the constellations work: a compiler emits a translation unit contiguously, so a call-graph community lands as a compact patch of sky and its figure looks like a figure rather than a web.
-3. **A warp** — four octaves of smooth value noise displacing the square before projection, ±6% at the longest wavelength, **folded** (not clamped, not attenuated) at the boundary. This is the most important single element and it took three attempts. Unwarped, `bat` came out as a dead-straight vertical seam down the middle of the disc with the top-level Hilbert quadrant edges visible as rectangles — the rejected tapestry's failure mode reached from another direction, and structural: a locality-preserving fold of a file whose regions are contiguous *must* put a boundary somewhere, and Hilbert makes that boundary a lattice edge. Warping only the density *sample* does not fix it (stars stay put and the seam survives); the **placement** must warp, so stars and stipple move together and the seam becomes a coastline. Attenuating the warp near the square's edge to stop points piling on the limb brings the straight seams back in the outermost 11%, which is the most conspicuous band on the plate; folding with a 2% window leaves a soft textured edge that reads as the rim of a Milky Way.
+3. **A warp** — four octaves of smooth value noise displacing the square before projection, ±6% at the longest wavelength, **folded** (not clamped, not attenuated) at the boundary, and **applied as an area-preserving flow rather than as a displacement**. This is the most important single element and it took three attempts. Unwarped, `bat` came out as a dead-straight vertical seam down the middle of the disc with the top-level Hilbert quadrant edges visible as rectangles — the rejected tapestry's failure mode reached from another direction, and structural: a locality-preserving fold of a file whose regions are contiguous *must* put a boundary somewhere, and Hilbert makes that boundary a lattice edge. Warping only the density *sample* does not fix it (stars stay put and the seam survives); the **placement** must warp, so stars and stipple move together and the seam becomes a coastline. Attenuating the warp near the square's edge to stop points piling on the limb brings the straight seams back in the outermost 11%, which is the most conspicuous band on the plate; folding with a 2% window leaves a soft textured edge that reads as the rim of a Milky Way.
+
+   **The third attempt, and why the second was wrong.** A four-octave *displacement* ladder wide enough in spectrum to bend a 60 px edge — lacunarity 3, persistence 0.48, finest wavelength 33 px — bends it by **folding**: its Jacobian determinant is negative on **6.27%** of the square against the first attempt's 0.17%. That breaks this section's own premise, because a map that is not injective no longer takes an address to a position; and it produces **caustics**, a filament network that a *featureless uniform grid* acquires just by passing through the map — measured on `bat` at `r = +0.656` between the render and its own pushforward density, carrying 34% of the log-density variance at 33 px, which §7.2.1 corollary 1 forbids. The crinkle was not real either: divide the stipple's acceptance by `|det J|` so the density is honest, and the straight-run metric goes from 0 px back to 1,783 px on the same geometry. The caustics were covering the coastline, not bending it.
+
+   So stage 3 is the **time-1 flow map of a divergence-free velocity field**. A planar velocity taken as the *skew gradient* of a scalar stream function is divergence-free identically rather than approximately — `v = ∇⊥ψ = (∂ψ/∂y, −∂ψ/∂x)` gives `∇·v = ψ_yx − ψ_xy ≡ 0` — and the flow of a divergence-free field preserves area exactly (Liouville). The warp advects each point along that field for unit time:
+
+   ```text
+   h = 1/steps;   repeat steps times:            v = ∇⊥ψ,  ψ = four octaves of value noise
+       m = p + (h/2)·v(p)                        frequency 2.30, lacunarity 3, persistence 0.62
+       p = p + h·v(m)                            steps = 8   (midpoint / RK2)
+   ```
+
+   **Integrating rather than adding is the whole of it, and that is a measurement, not a preference.** `p + v(p)` — a one-shot curl displacement — is area-preserving only to first order, and at the amplitude a plate needs that is nowhere near enough: it folds on **5.91%** of the square, against the *displacement* ladder's 6.16% that it was supposed to improve on, and reaches `det J` −12.94 against −1.77. Being divergence-free buys essentially nothing on its own. That row stays in the suite as a live control, because the temptation to simplify the construction back to one shot will recur.
+
+   **The declared ladder, and the step count.** §7.8 fixes the octave count and the longest-wavelength amplitude; the lacunarity, the persistence and the integrator are the plate's and are declared constants with the sweep they came from, never derived silently from a shared helper. Eight steps rather than four because the *residual* is what the fold guarantee's margin is made of: measured at a step size fine enough that the central difference is not what is being measured, `rms|det J − 1|` runs 0.880 / 0.219 / 0.0328 / **0.0057** / 0.0013 at 1 / 2 / 4 / 8 / 16 steps — falling like `h²`, which identifies the integrator as the source rather than the field — and over 24 different noise fields the closest approach to `det J = 0` is 0.43 at four steps and **0.90** at eight. Four steps folds nowhere on any field measured; eight is not close to it. A **fixed** count, never a convergence test (§10 mechanism 4): the residual is reported, not iterated against.
+
+   **The fold guarantee is normative and is held by a test.** `det J < 0` on **0.00%** of the square, on the plate's own seed and on a fixed one, with the lowest `det J` seen at 0.94 — measured on stage 3 *before* the boundary reflection, since `fold_unit` is a deliberate two-to-one map at the rim and a determinant taken through it would report the plate's own intent as a defect. This is a premise of the projection and not a quality bar: if the map is not injective, two file offsets land on one point and stage 1's "position from address" stops being true. It shipped once without a guard, and the guard is now `the_warp_never_folds_the_square_over_itself`, which keeps both folding maps as live controls. The caustics go with it: correlation between the render and its own pushforward density falls from **+0.656 to +0.036** against a null of +0.027, and the Jacobian's share of the 33 px log-density variance from 34% to **zero to the precision of the measurement** (0.0811 shipped, 0.0812 with the Jacobian compensated out).
+
+   **What `±6%` means under a flow map.** It is the longest octave's *velocity*, and because the flow runs for unit time it is also that octave's displacement — which is the reading the sentence has always had. What it is **not** is the total: a flow map is a composition, not a sum, so the ladder's amplitudes bound the speed and not the distance travelled, and the realised peak displacement of the whole map is therefore **measured** rather than added up. It is 0.0554 of the square, 114 px at 2048², below the first attempt's nominal 0.1491. A plate that quotes a summed total under a flow map is quoting a bound it never reaches.
+
+   **The coastline is bent but not everywhere.** With no caustics left to hide behind, the straight-run metric reads 462 px on `bat` against 2,875 px unwarped and 1,783 px for the compensated displacement ladder; on `kernel32` it reads 862 px against 4,430 px unwarped and 1,017 px compensated. `kernel32` therefore keeps some straight boundary in its north-east cloud — a 15% improvement on the honest ladder, not a 4× one. That is recorded here rather than tuned away, because the alternative is an artefact that measures well.
 4. **Shirley–Chiu concentric square→disc**, area-preserving and seamless.
 
 | mark | source |
@@ -2232,9 +2252,9 @@ Hilbert `d2xy` bijectivity/adjacency/locality (§7.3.1); integer-entropy vs floa
 
 #### 11.8.1 Conventions for a plate's own tests (Phase B)
 
-Five rules, all of them learned from the first Phase-B plate's review rather than proposed in advance,
-and all of them cheap. The ten plates that follow inherit them; a reviewer is entitled to ask for each
-one by name.
+Six rules, all of them learned from a Phase-B plate's review rather than proposed in advance, and all
+of them cheap — the first five from the first such plate, the sixth from the second. The plates that
+follow inherit them; a reviewer is entitled to ask for each one by name.
 
 1. **An assertion is mutation-checked, the mutation is named in the doc comment, and the control is
    in the suite.** Revert the mechanism the test defends, watch the test fail, and record the failing
@@ -2285,6 +2305,40 @@ one by name.
    shipping range with a measurement that is valid in it — for girih, by proving the knot's shape is
    scale-invariant (`band/radius` and `edge/band` are bit-identical at 512² and 2048²) and asserting
    on the shape at the resolution where the metric holds.
+6. **An image statistic can be satisfied by covering the defect instead of removing it. Measure it
+   against a control with the suspected artefact taken out.** This is the one that cost the most, and
+   neither the author nor the reviewer saw it: both believed the metric for two rounds.
+
+   The orrery's §7.8 stage 3 exists to stop a locality-preserving fold from drawing its lattice
+   boundaries as straight edges, and the acceptance was a straight-run count over the smoothed stipple
+   density. A domain warp was tuned until that count went to **0 px** on `bat`, from 2,875 px
+   unwarped, and it looked like a decisive fix. It was not. The warp had begun to **fold** — `det J`
+   negative on 6.27% of the square — and a folded map throws **caustics**: bright filaments where the
+   pushforward density diverges. The filaments were laid *across* the straight boundaries and the
+   gradient statistic could no longer see them. Divide the mark density by `|det J|` so the warp's own
+   contribution is removed, change nothing else, and the same geometry measures **1,783 px**. The
+   metric had been reading an artefact drawn on top of the defect.
+
+   The general shape, which is not specific to warps: a statistic computed on a *rendered image* is a
+   statistic of everything in the image, so **any** process that adds structure at the same scale as
+   the defect will improve it. Anti-aliasing, dither, grain, a second texture layer and a numerical
+   instability all qualify. The statistic cannot tell "the boundary is bent" from "the boundary is
+   obscured", and neither can a reviewer looking at a thumbnail.
+
+   Three things follow, and a plate that measures its own picture owes all three:
+
+   * **Name the mechanism the statistic is supposed to be reading, and construct a control in which
+     that mechanism is unchanged and the suspected confound is not.** Compensation is usually
+     available and usually cheap — here, one multiplication in the acceptance test.
+   * **A statistic that does not move under the control is worth far more than a good one that
+     does.** The map that shipped reads 462 px, and 462 px again compensated; the number that
+     convinced was the *equality*, not the value. Report the pair.
+   * **Ask what a featureless input would produce.** Pushing a uniform grid — no data in it at all —
+     through the same pipeline reproduced the filament network line for line, which is how the
+     artefact was identified as the map's rather than the file's. That test is available to any plate
+     whose marks pass through a geometric transform, and §7.2.1 corollary 1 already forbids the
+     result: a plate's finest structural band must be driven by the bytes at that location and not by
+     its own seed.
 
 ### 11.9 CI golden/version rule, and what it costs at twelve plates
 

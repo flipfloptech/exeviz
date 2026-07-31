@@ -131,6 +131,48 @@ impl Noise {
         2.0 * self.at(x, y) - 1.0
     }
 
+    /// Signed value noise **and its analytic gradient**, from one lattice
+    /// fetch: `(value, ∂/∂x, ∂/∂y)`.
+    ///
+    /// The quintic interpolant is a polynomial, so its derivative is one too —
+    /// `q'(t) = 30t²(t−1)²`, peaking at 1.875 and doubled to
+    /// [`SIGNED_GRADIENT_PEAK`] by the signed form. Differentiating in closed
+    /// form rather than by finite differences is worth a function of its own
+    /// for one reason: it reuses the **same four lattice values** the value
+    /// itself needs, where a central-difference gradient would fetch sixteen.
+    /// A caller that needs the gradient at every point of a hot loop — a
+    /// stream-function flow is the case this arrived for — pays 4 hashes
+    /// instead of 16.
+    ///
+    /// Exact, not approximate: this is the derivative of the interpolated
+    /// field, not of a discretisation of it, so a field built from it is
+    /// divergence-free to the bit rather than to `O(h²)`.
+    #[must_use]
+    pub fn signed_with_gradient(self, x: f64, y: f64) -> (f64, f64, f64) {
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let fx = x - x0;
+        let fy = y - y0;
+        let tx = quintic(fx);
+        let ty = quintic(fy);
+        let dtx = quintic_slope(fx);
+        let dty = quintic_slope(fy);
+        #[allow(clippy::cast_possible_truncation)]
+        let (ix, iy) = (x0 as i64, y0 as i64);
+        let v00 = self.lattice(ix, iy);
+        let v10 = self.lattice(ix + 1, iy);
+        let v01 = self.lattice(ix, iy + 1);
+        let v11 = self.lattice(ix + 1, iy + 1);
+        let a = v00 + (v10 - v00) * tx;
+        let b = v01 + (v11 - v01) * tx;
+        let da = (v10 - v00) * dtx;
+        let db = (v11 - v01) * dtx;
+        let value = a + (b - a) * ty;
+        let dx = da + (db - da) * ty;
+        let dy = (b - a) * dty;
+        (2.0 * value - 1.0, 2.0 * dx, 2.0 * dy)
+    }
+
     /// Fractal sum of `octaves` signed octaves; result in about `[-1, 1]`.
     ///
     /// Amplitude halves and frequency doubles per octave, and the sum is
@@ -360,6 +402,190 @@ impl Warp {
     }
 }
 
+/// An **area-preserving** domain warp: advection along a divergence-free flow.
+///
+/// # The problem this exists for
+///
+/// [`Warp`] adds a displacement in one shot, and a displacement warp with
+/// enough amplitude to bend a short edge also **folds**: its Jacobian
+/// determinant goes negative where the field compresses hard enough, the map
+/// stops being injective, and two source points land on the same place. Two
+/// consequences, and both were measured on a shipping plate before this type
+/// existed:
+///
+/// * **A caustic network.** The boundary of the folded set is a curve along
+///   which `det J → 0` and the pushforward density diverges. A featureless
+///   uniform source pushed through such a map acquires a filament network on
+///   its own — which on the orrery's first ladder was 59% of the structural
+///   variance at 33 px, i.e. the plate's finest band was showing the warp seed
+///   rather than the bytes (§7.2.1 corollary 1).
+/// * **"Position from address" stops holding**, which is a §7.8 premise rather
+///   than a preference: if the map is not injective, a mark's place no longer
+///   identifies its offset.
+///
+/// # The construction
+///
+/// A planar flow whose velocity is the *skew gradient* of a scalar stream
+/// function is divergence-free identically, not approximately:
+///
+/// ```text
+/// v = ∇⊥ψ = (∂ψ/∂y, −∂ψ/∂x)      ⇒   ∇·v = ψ_yx − ψ_xy ≡ 0
+/// ```
+///
+/// and the flow of a divergence-free field preserves area exactly (Liouville).
+/// So the warp is not `p + v(p)` — that is area-preserving only to first order,
+/// and at the amplitudes a plate needs it folds nearly as much as a plain
+/// displacement does. It is the **time-1 flow map**, integrated in [`Curl::steps`]
+/// midpoint (RK2) steps:
+///
+/// ```text
+/// h = 1/steps;   repeat steps times:
+///     m = p + (h/2)·v(p)
+///     p = p + h·v(m)
+/// ```
+///
+/// The integrator is what bounds the residual: RK2 preserves area to `O(h³)`
+/// per step, so `det J` approaches 1 as the step count rises and the folded
+/// area goes to zero *by construction* rather than by tuning the amplitude
+/// down. [`Curl::steps`] is a fixed count, never a convergence test (§10
+/// mechanism 4).
+///
+/// # Why it still crinkles
+///
+/// An edge is bent by the *shear* of the map, and an incompressible flow has
+/// shear in abundance — it is only the *divergence* it lacks. Separating the
+/// two is the whole point: [`Warp`] cannot bend an edge without concentrating
+/// density somewhere, and this can.
+///
+/// # Amplitude
+///
+/// [`Curl::displacement`] is the **velocity** amplitude of the longest
+/// wavelength, and the flow runs for unit time, so it is also the displacement
+/// that octave contributes — which is how a §7 subsection states such a
+/// constant. The stream function's own amplitude is derived from it through
+/// [`SIGNED_GRADIENT_PEAK`], and the frequency cancels: octave `k` contributes
+/// a velocity of at most `displacement · persistence^k` whatever its
+/// wavelength.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Curl {
+    /// Velocity amplitude of the longest wavelength, in the caller's own
+    /// coordinate units per unit time — and so, over the unit-time flow, that
+    /// octave's displacement.
+    pub displacement: f64,
+    /// Frequency of the longest wavelength, in periods per unit of the
+    /// caller's coordinates.
+    pub frequency: f64,
+    /// Frequency ratio between successive octaves.
+    pub lacunarity: f64,
+    /// Velocity-amplitude ratio between successive octaves.
+    pub persistence: f64,
+    /// How many octaves the stream function has.
+    pub octaves: u32,
+    /// Midpoint (RK2) steps over the unit-time flow. A fixed count.
+    pub steps: u32,
+}
+
+impl Curl {
+    /// The flow velocity at a point: `∇⊥ψ` for the octave ladder's stream
+    /// function.
+    ///
+    /// One `signed_with_gradient` per octave — four lattice hashes — because
+    /// the skew gradient is what is wanted and the value itself is not.
+    #[must_use]
+    pub fn velocity(self, noise: Noise, x: f64, y: f64) -> (f64, f64) {
+        let (mut vx, mut vy) = (0.0, 0.0);
+        let mut amplitude = self.displacement;
+        let mut frequency = self.frequency;
+        for octave in 0..self.octaves {
+            let shift = f64::from(octave) * WARP_SHIFT;
+            let (_, gx, gy) =
+                noise.signed_with_gradient(x * frequency + shift, y * frequency - shift);
+            // ψ's octave amplitude is `amplitude / (PEAK · frequency)`, chosen
+            // so this octave's velocity peaks at `amplitude`; the `frequency`
+            // from the chain rule cancels it exactly.
+            let scale = amplitude / SIGNED_GRADIENT_PEAK;
+            vx += scale * gy;
+            vy -= scale * gx;
+            amplitude *= self.persistence;
+            frequency *= self.lacunarity;
+        }
+        (vx, vy)
+    }
+
+    /// The time-1 flow map: advect `(x, y)` along [`Curl::velocity`].
+    #[must_use]
+    pub fn advect(self, noise: Noise, x: f64, y: f64) -> (f64, f64) {
+        if self.steps == 0 {
+            return (x, y);
+        }
+        let h = 1.0 / f64::from(self.steps);
+        let (mut px, mut py) = (x, y);
+        for _ in 0..self.steps {
+            let (vx, vy) = self.velocity(noise, px, py);
+            let (mx, my) = (px + 0.5 * h * vx, py + 0.5 * h * vy);
+            let (mvx, mvy) = self.velocity(noise, mx, my);
+            px += h * mvx;
+            py += h * mvy;
+        }
+        (px, py)
+    }
+
+    /// The `octaves` velocity amplitudes, longest wavelength first.
+    #[must_use]
+    pub fn amplitudes(self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.octaves as usize);
+        let mut amplitude = self.displacement;
+        for _ in 0..self.octaves {
+            out.push(amplitude);
+            amplitude *= self.persistence;
+        }
+        out
+    }
+
+    /// The `octaves` frequencies, longest wavelength first.
+    #[must_use]
+    pub fn frequencies(self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.octaves as usize);
+        let mut frequency = self.frequency;
+        for _ in 0..self.octaves {
+            out.push(frequency);
+            frequency *= self.lacunarity;
+        }
+        out
+    }
+
+    /// The finest wavelength in the ladder, in the caller's coordinate units.
+    #[must_use]
+    pub fn finest_wavelength(self) -> f64 {
+        self.frequencies().last().map_or(f64::INFINITY, |f| {
+            if *f > 0.0 {
+                1.0 / f
+            } else {
+                f64::INFINITY
+            }
+        })
+    }
+
+    /// `det J` of the flow map at a point, by central differences at `h`.
+    ///
+    /// The measurement a caller needs to know whether the map folded: `det J`
+    /// is 1 for an exactly area-preserving map, and **negative where the map
+    /// has turned itself inside out**. Exposed rather than left to a test
+    /// because a plate that draws marks through a map owes its reader the
+    /// guarantee that the map is injective, and this is how that is checked.
+    #[must_use]
+    pub fn jacobian_determinant(self, noise: Noise, x: f64, y: f64, h: f64) -> f64 {
+        let (xr, yr) = self.advect(noise, x + h, y);
+        let (xl, yl) = self.advect(noise, x - h, y);
+        let (xu, yu) = self.advect(noise, x, y + h);
+        let (xd, yd) = self.advect(noise, x, y - h);
+        let two = 2.0 * h;
+        let (dxdu, dydu) = ((xr - xl) / two, (yr - yl) / two);
+        let (dxdv, dydv) = ((xu - xd) / two, (yu - yd) / two);
+        dxdu * dydv - dxdv * dydu
+    }
+}
+
 /// Reflect a coordinate into `[0, 1]` — the [`Noise::warp`] companion §7.8
 /// asks for by name.
 ///
@@ -435,6 +661,28 @@ pub fn quintic(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
+
+/// Derivative of [`quintic`]: `30t²(t − 1)²`, zero outside `[0, 1]`.
+///
+/// Peaks at `t = ½` with the value 1.875, which is where
+/// [`SIGNED_GRADIENT_PEAK`] comes from.
+#[must_use]
+pub fn quintic_slope(t: f64) -> f64 {
+    if !(0.0..=1.0).contains(&t) {
+        return 0.0;
+    }
+    let u = t - 1.0;
+    30.0 * t * t * u * u
+}
+
+/// Largest `|∂/∂t|` a unit-frequency [`Noise::signed`] field can have:
+/// `2 × 1.875`.
+///
+/// The signed field is `2v − 1` over a quintic interpolation of lattice values
+/// in `[0, 1)`, so the steepest it can be is twice the interpolant's own peak
+/// slope. Used to calibrate a velocity amplitude against a displacement
+/// amplitude, so that a plate's constant means what its §7 subsection says.
+pub const SIGNED_GRADIENT_PEAK: f64 = 3.75;
 
 /// Hermite step `3t² − 2t³` between two edges — the shape every soft edge
 /// uses.
@@ -675,6 +923,327 @@ mod tests {
             on_the_boundary <= 2,
             "{on_the_boundary} of 1000 samples landed on the boundary"
         );
+    }
+
+    /// [`Noise::signed_with_gradient`] returns the **exact** derivative of the
+    /// field [`Noise::signed`] returns, not an approximation of it.
+    ///
+    /// Checked two ways, because the two failures are different: the value it
+    /// returns must be `signed`'s own to the bit (a second interpolation would
+    /// be a second field), and the gradient must agree with a central
+    /// difference of that field to the precision the difference itself has.
+    ///
+    /// Mutation: dropping the `2.0 *` from the returned gradient — the easy
+    /// slip, since the value carries `2v − 1` and the constant is invisible in
+    /// the chain rule — fails with `gradient at (0.31, 0.72): analytic
+    /// (0.4967, -0.1650) against numeric (0.9933, -0.3300)`.
+    #[test]
+    fn the_analytic_gradient_is_the_derivative_of_the_field_itself() {
+        let noise = Noise::from_u64(SEED);
+        let h = 1e-6;
+        for (x, y) in [
+            (0.31, 0.72),
+            (0.5, 0.5),
+            (12.25, -3.75),
+            (-0.125, 0.875),
+            (2.999_999, 7.000_001),
+        ] {
+            let (value, gx, gy) = noise.signed_with_gradient(x, y);
+            assert_eq!(
+                value.to_bits(),
+                noise.signed(x, y).to_bits(),
+                "the gradient form returns a different field at ({x}, {y})"
+            );
+            let nx = (noise.signed(x + h, y) - noise.signed(x - h, y)) / (2.0 * h);
+            let ny = (noise.signed(x, y + h) - noise.signed(x, y - h)) / (2.0 * h);
+            assert!(
+                (gx - nx).abs() < 2e-4 && (gy - ny).abs() < 2e-4,
+                "gradient at ({x}, {y}): analytic ({gx:.4}, {gy:.4}) against numeric \
+                 ({nx:.4}, {ny:.4})"
+            );
+        }
+        // The interpolant's slope, and the bound the velocity calibration
+        // rests on: `q'(t) = 30t²(t−1)²` peaks at 1.875, doubled by `signed`.
+        assert_eq!(quintic_slope(0.0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(quintic_slope(1.0).to_bits(), 0.0_f64.to_bits());
+        assert!((quintic_slope(0.5) - 1.875).abs() < 1e-12);
+        assert_eq!(quintic_slope(-1.0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(quintic_slope(2.0).to_bits(), 0.0_f64.to_bits());
+        assert!((SIGNED_GRADIENT_PEAK - 2.0 * 1.875).abs() < 1e-12);
+        // …and it really is the peak: no sample of the field exceeds it.
+        let mut steepest = 0.0_f64;
+        for step in 0..20_000 {
+            let t = f64::from(step) / 977.0;
+            let (_, gx, gy) = noise.signed_with_gradient(t, t * 0.37);
+            steepest = steepest.max(gx.abs()).max(gy.abs());
+        }
+        assert!(
+            steepest <= SIGNED_GRADIENT_PEAK,
+            "the field reaches {steepest}, over the stated peak"
+        );
+    }
+
+    /// [`Warp`]'s committed vector, and the two decorrelations that make it a
+    /// warp rather than a diagonal slide.
+    ///
+    /// Review R1: this type shipped as public foundation code with no test and
+    /// no vector, unlike every sibling in this module, and cartography
+    /// inherits it next.
+    ///
+    /// Mutations: setting `WARP_DECORRELATE` to `(0, 0)` makes `dy ≡ dx`, so
+    /// every point slides along the 45° diagonal and the map has rank 1 — it
+    /// fails with `the two axes are the same displacement at (0.05, 0.05)`.
+    /// Dropping the per-octave `WARP_SHIFT` fails with `the displacement's
+    /// x-derivative vanishes on 20 of 20 lattice lines of the coarsest
+    /// octave`.
+    ///
+    /// The **properties are asserted before the committed vector** on purpose.
+    /// A vector catches every mutation and explains none of them; a mutant
+    /// that stops at `left: 4599712804512425627` has been detected but not
+    /// diagnosed, and §11.8.1 asks for the message to name the mechanism.
+    #[test]
+    fn the_displacement_warp_matches_its_vector_and_decorrelates_both_ways() {
+        let noise = Noise::from_u64(SEED);
+        let warp = Warp {
+            amplitude: 0.06,
+            frequency: 2.3,
+            lacunarity: 3.0,
+            persistence: 0.48,
+            octaves: 4,
+        };
+
+        // The ladder is the one the parameters describe.
+        assert_eq!(
+            warp.frequencies(),
+            vec![2.3, 6.899_999_999_999_999_5, 20.7, 62.099_999_999_999_994]
+        );
+        assert!((warp.amplitudes()[3] - 0.06 * 0.48 * 0.48 * 0.48).abs() < 1e-15);
+        assert!((warp.total_amplitude() - warp.amplitudes().iter().sum::<f64>()).abs() < 1e-15);
+        assert!((warp.finest_wavelength() - 1.0 / 62.099_999_999_999_994).abs() < 1e-15);
+        assert!(Warp { octaves: 0, ..warp }
+            .finest_wavelength()
+            .is_infinite());
+
+        // **Decorrelation 1: the two axes.** Without `WARP_DECORRELATE` the
+        // `y` displacement is the `x` one, every point slides along the 45°
+        // diagonal, and the map has rank 1 — which is not a warp.
+        for step in 0..400 {
+            let (u, v) = (
+                0.05 + 0.9 * f64::from(step % 20) / 20.0,
+                0.05 + 0.9 * f64::from(step / 20) / 20.0,
+            );
+            let (wx, wy) = warp.displace(noise, u, v);
+            let (dx, dy) = (wx - u, wy - v);
+            assert!(
+                (dx - dy).abs() > 1e-12,
+                "the two axes are the same displacement at ({u}, {v})"
+            );
+        }
+
+        // **Decorrelation 2: the octaves.** This one needs the right probe,
+        // and the obvious one is vacuous. Comparing a one-octave ladder with a
+        // two-octave one at a point detects nothing, because the second octave
+        // has a different frequency and moves the sum whether or not it is
+        // shifted.
+        //
+        // What `WARP_SHIFT` actually prevents is **lattice coincidence**. The
+        // lacunarity is 3, an integer, so `x·6.9 = 3·(x·2.3)`: unshifted,
+        // every octave's lattice lines fall exactly on the coarsest octave's.
+        // The quintic's slope is zero at a lattice line, so on those lines the
+        // *whole ladder's* derivative vanishes at once — a grid of stationary
+        // lines 1/2.3 of the square apart, which is a visible artefact of
+        // precisely the kind a warp exists to dissolve.
+        let slope_at = |x: f64| {
+            let h = 1e-7;
+            let (right, _) = warp.displace(noise, x + h, 0.5);
+            let (left, _) = warp.displace(noise, x - h, 0.5);
+            (right - left) / (2.0 * h) - 1.0
+        };
+        let stationary = (1..=20)
+            .filter(|k| slope_at(f64::from(*k) / warp.frequency).abs() < 1e-6)
+            .count();
+        assert_eq!(
+            stationary, 0,
+            "the displacement's x-derivative vanishes on {stationary} of 20 lattice lines of the \
+             coarsest octave, so every octave shares one grid"
+        );
+
+        // Committed vector, last: bit-exact, because every operation is IEEE
+        // arithmetic on exactly representable constants (§10.9, §10.11).
+        let (x, y) = warp.displace(noise, 0.375, 0.625);
+        assert_eq!(x.to_bits(), 0.335_353_111_642_328_45_f64.to_bits(), "{x:?}");
+        assert_eq!(y.to_bits(), 0.622_755_919_255_648_2_f64.to_bits(), "{y:?}");
+    }
+
+    /// [`Curl`] is **area-preserving**, which is the property it exists for,
+    /// and its committed vector.
+    ///
+    /// Three things are asserted and each has its own failure. The flow's
+    /// Jacobian determinant stays at 1 — that is Liouville plus the
+    /// integrator, and it is what makes the map injective. The velocity really
+    /// is a *skew* gradient, so the field is divergence-free rather than
+    /// merely small. And the step count is what buys the first: one step is a
+    /// one-shot curl displacement, which is area-preserving only to first
+    /// order.
+    ///
+    /// Mutations, each named by its own message:
+    ///
+    /// * making the velocity a **plain gradient** (`vx = gx, vy = gy`) — the
+    ///   whole construction, one sign and one swap away — fails with `det J
+    ///   comes within 0.0069 of folding, which is not a margin`. It is worth
+    ///   knowing what that mutant does: eight steps of a *compressible* flow
+    ///   still fold nowhere on this grid, but `sd(ln|det J|)` goes from 0.0056
+    ///   to 1.0788, so the density modulation is 190× and the plate would be
+    ///   back to drawing caustics. A test that only counted folds would have
+    ///   passed it.
+    /// * dropping the per-octave `WARP_SHIFT` fails with `the flow's
+    ///   y-velocity vanishes on 20 of 20 lattice lines of the coarsest
+    ///   octave`.
+    /// * `steps: 1` — the one-shot curl — fails with `one step folds nowhere,
+    ///   so the integration is buying nothing` if it is *stopped* from
+    ///   folding, and the shipped path's own guard
+    ///   `the_warp_never_folds_the_square_over_itself` fails with `the warp
+    ///   folds on 5.91% of the square` when the plate is set to it.
+    #[test]
+    fn the_curl_flow_preserves_area_and_matches_its_vector() {
+        let noise = Noise::from_u64(SEED);
+        let curl = Curl {
+            displacement: 0.06,
+            frequency: 2.3,
+            lacunarity: 3.0,
+            persistence: 0.62,
+            octaves: 4,
+            steps: 4,
+        };
+        // **Area preservation, and the integrator's order.** `det J` over a
+        // grid of the unit square, at four step counts. Three separate claims:
+        // the residual **converges** like an RK2 flow map (so it is the
+        // integrator's, not the field's); at the shipped count nothing is
+        // negative, so the map has folded nowhere; and **one step folds**,
+        // which is what makes the integration load-bearing rather than
+        // decorative — a one-shot `p + v(p)` curl displacement is
+        // area-preserving only to first order.
+        //
+        // `h` is 1/16384 rather than something coarser because the central
+        // difference has its own error: measured at 1/256 this grid reports
+        // `det J` down to −0.60 for a map that never folds.
+        let survey = |flow: Curl| -> (f64, f64, u32, f64) {
+            let (mut lo, mut hi, mut negative, mut square) = (f64::MAX, f64::MIN, 0_u32, 0.0_f64);
+            for row in 0..160 {
+                for column in 0..160 {
+                    let x = (f64::from(column) + 0.5) / 160.0;
+                    let y = (f64::from(row) + 0.5) / 160.0;
+                    let det = flow.jacobian_determinant(noise, x, y, 1.0 / 16_384.0);
+                    lo = lo.min(det);
+                    hi = hi.max(det);
+                    negative += u32::from(det < 0.0);
+                    square += (det - 1.0) * (det - 1.0);
+                }
+            }
+            (lo, hi, negative, (square / (160.0 * 160.0)).sqrt())
+        };
+
+        let mut report = String::new();
+        let mut residuals = Vec::new();
+        for steps in [1_u32, 2, 4, 8] {
+            let (lo, hi, negative, rms) = survey(Curl { steps, ..curl });
+            use core::fmt::Write as _;
+            let _ = write!(
+                report,
+                "\n  steps {steps:>2}: det J {lo:>8.4}..{hi:>7.4}, rms|det-1| {rms:.5}, \
+                 {negative:>5} of 25600 folded"
+            );
+            residuals.push((steps, lo, negative, rms));
+        }
+        eprintln!("curl area preservation:{report}");
+
+        let one = residuals[0];
+        let two = residuals[1];
+        let four = residuals[2];
+        let eight = residuals[3];
+        // One step folds — the reviewer's one-shot curl, and the reason this
+        // type integrates rather than displaces.
+        assert!(
+            one.2 > 0,
+            "one step folds nowhere, so the integration is buying nothing"
+        );
+        // …and the shipped count does not, anywhere, with margin: the closest
+        // approach to zero is printed above.
+        assert_eq!(
+            eight.2, 0,
+            "the flow folded at {} of 25600 points at {} steps",
+            eight.2, eight.0
+        );
+        assert!(
+            eight.1 > 0.5,
+            "det J comes within {:.4} of folding, which is not a margin",
+            eight.1
+        );
+        // Second order: halving the step doubles the accuracy squared. The
+        // bound is 3× rather than 4× because the field is only sampled here.
+        assert!(
+            four.3 < two.3 / 3.0,
+            "the residual went {:.5} -> {:.5} from 2 to 4 steps, which is not second order",
+            two.3,
+            four.3
+        );
+        assert!(
+            eight.3 < four.3 / 3.0,
+            "the residual went {:.5} -> {:.5} from 4 to 8 steps, which is not second order",
+            four.3,
+            eight.3
+        );
+
+        // The velocity is a *skew* gradient: `v · ∇ψ = 0` by construction, so
+        // the flow runs along the stream function's level sets.
+        let single = Curl { octaves: 1, ..curl };
+        for step in 0..200 {
+            let (u, v) = (
+                0.05 + 0.9 * f64::from(step % 20) / 20.0,
+                0.05 + 0.9 * f64::from(step / 20) / 20.0,
+            );
+            let (_, gx, gy) = noise.signed_with_gradient(u * curl.frequency, v * curl.frequency);
+            let (vx, vy) = single.velocity(noise, u, v);
+            let dot = vx * gx + vy * gy;
+            assert!(
+                dot.abs() < 1e-12,
+                "the velocity is not perpendicular to the stream function's gradient at \
+                 ({u}, {v}): {dot}"
+            );
+        }
+        // …and the octaves do not share a lattice. The lacunarity is 3, so
+        // unshifted every octave's lattice lines fall on the coarsest
+        // octave's, and the quintic's slope is zero on a lattice line: `vy`,
+        // which is `−∂ψ/∂x`, would vanish on a grid of stationary lines and
+        // the flow would be unable to cross them. See the same probe on
+        // [`Warp`] for why comparing octave counts at a point does not see
+        // this.
+        let stationary = (1..=20)
+            .filter(|k| {
+                let x = f64::from(*k) / curl.frequency;
+                curl.velocity(noise, x, 0.5).1.abs() < 1e-12
+            })
+            .count();
+        assert_eq!(
+            stationary, 0,
+            "the flow's y-velocity vanishes on {stationary} of 20 lattice lines of the coarsest \
+             octave, so every octave shares one grid"
+        );
+
+        // A degenerate ladder is the identity, not a panic.
+        assert_eq!(
+            Curl { steps: 0, ..curl }.advect(noise, 0.4, 0.6),
+            (0.4, 0.6)
+        );
+        assert_eq!(
+            Curl { octaves: 0, ..curl }.advect(noise, 0.4, 0.6),
+            (0.4, 0.6)
+        );
+
+        // Committed vector, last, for the reason the sibling test gives.
+        let (x, y) = curl.advect(noise, 0.375, 0.625);
+        assert_eq!(x.to_bits(), 0.360_397_683_144_619_f64.to_bits(), "{x:?}");
+        assert_eq!(y.to_bits(), 0.633_657_377_912_242_7_f64.to_bits(), "{y:?}");
     }
 
     #[test]

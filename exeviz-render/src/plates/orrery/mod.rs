@@ -74,23 +74,28 @@
 //! The prototype's value noise is not the foundation's, and §7.2.6's
 //! extraction "moves every consumer's field". This plate was re-proofed
 //! against [`field::noise`](crate::field::noise) rather than ported on top of
-//! it. `WARP` carries the ladder that came out of that, with the sweep it
-//! was chosen from and the two constants §7.8 does not fix.
+//! it. `WARP` carries the map that came out of that — an area-preserving flow,
+//! not a displacement — with the measurements it was chosen from, the two
+//! stage 3s it replaced, and the three constants §7.8 does not fix.
 //!
 //! # Flatness: why this plate sits at twice its prototype row (§11.11.2)
 //!
 //! §11.11.2 publishes the prototype's 2048² pair as `ls` 6.05 / 43.8,
 //! `kernel32` 7.13 / 43.5, `bat` 8.66 / 43.0, and asks a merged plate to "say
-//! why when it does not" sit near it. This one measures **13.81 / 35.67,
-//! 16.67 / 35.39 and 14.52 / 36.30** — median block σ roughly doubled, flat
-//! fraction some 7 points lower.
+//! why when it does not" sit near it. This one measures **15.92 / 34.57,
+//! 18.71 / 35.12 and 16.76 / 34.96** — median block σ roughly doubled, flat
+//! fraction some 8 points lower.
 //!
 //! The cause was **measured by moving one constant at a time** and
-//! re-rendering `ls` at 2048², rather than guessed at:
+//! re-rendering `ls` at 2048², rather than guessed at. The sweep was run on
+//! round 2's displacement warp; the flow raises every row by about the same
+//! 2.1 (`ls` 13.806 → 15.918) without changing the ordering, because an
+//! area-preserving map spreads the same ink over the same area with a less
+//! smoothly varying density, so the deltas below are still the attribution:
 //!
 //! | constant moved back | `ls` M | Δ |
 //! |---|---|---|
-//! | *(nothing — as shipped)* | 13.806 | — |
+//! | *(nothing — round 2 as shipped)* | 13.806 | — |
 //! | `sky::MAGNITUDE_RADII` to the pre-tuning ladder (−40% on every star) | 13.800 | **−0.006** |
 //! | `tone::NEBULA_PEAK` 0.66 → 0.62 and the cloud band 0.062–0.275 → 0.045–0.215 | 12.381 | **−1.425** |
 //! | `STIPPLE_INK_LOW`/`STIPPLE_INK_HIGH` halved, 26–66% → 13–33% | 7.485 | **−6.321** |
@@ -104,6 +109,33 @@
 //! by construction, and the depth of each dot is what sets it; the stars
 //! contribute essentially nothing, because 4,265 dots of 2–7 px across a
 //! 15,376-block grid is a fraction of a dot per block.
+//!
+//! **The warp is not in that list, and it moved the number anyway.** Round 3's
+//! area-preserving flow raised `ls` from 13.806 to 15.918, `kernel32` from
+//! 16.674 to 18.706 and `bat` from 14.524 to 16.755 — a consistent +2.1, which
+//! is a third of the stipple band's −6.321 and larger than the tone field's
+//! −1.425.
+//!
+//! It is not a new ink, and it is not the flow: it is the **removal of the
+//! caustics**, which were holding σ *down*. A caustic filament is a locally
+//! smooth density ramp, and a 16 px block reads a ramp as a gradient rather
+//! than as scatter. Five renders of `bat` at 2048² on one consistent
+//! measurement, so the rows are comparable to each other:
+//!
+//! | render | M |
+//! |---|---|
+//! | no warp at all | 15.669 |
+//! | round 2's displacement ladder, as shipped | **13.058** |
+//! | the same, with the Jacobian compensated out | 15.240 |
+//! | the flow | 15.552 |
+//! | the flow, with the Jacobian compensated out | 15.551 |
+//!
+//! The ladder is the outlier and the unwarped plate is not: take the caustics
+//! away by *either* route and σ returns to about 15.5. The flow's last two
+//! rows differ by 0.001, which is the same statement the straight-run metric
+//! and the 33 px variance make — there is nothing there to compensate. The
+//! plate got less flat by getting more honest, and the gate never fails in
+//! this direction (§11.11.1).
 //!
 //! Recorded here rather than only in a PR note, because §11.11.2's question is
 //! about the plate and the answer should live with it. `flatness.txt`'s header
@@ -277,6 +309,18 @@ pub(super) const HEAVY_LINES: [(&str, f64); 2] = [("border-rule", 1.45), ("plate
 /// with its reason instead of hidden in a call.
 pub(super) const LABEL_HALO_MULTIPLE: f64 = 3.2;
 
+/// Air between a label's glyphs and the edge of its cleared patch, in
+/// reference pixels.
+///
+/// Declared beside [`LABEL_HALO_MULTIPLE`] because the two are one constant in
+/// two halves: the patch is what `draw_labels` reserves against the limb and
+/// against every label already placed, and the halo is drawn **after** it, so
+/// a halo wider than this pad puts paper-coloured ink outside the box the
+/// collision test cleared. `the_label_halo_clears_the_stipple_and_stays_in_
+/// its_patch` holds the relation; review R3 found the multiple with no guard
+/// at all.
+pub(super) const LABEL_PAD: f64 = 4.0;
+
 /// The hairline band's bounds, in reference pixels (§7.8).
 pub(super) const HAIRLINE_BAND: (f64, f64) = (0.5, 0.9);
 
@@ -308,106 +352,176 @@ fn weight(name: &str) -> f64 {
 // The warp (§7.8 stage 3), and the §7.8 constant the re-proofing moved
 // ---------------------------------------------------------------------------
 
-/// §7.8 stage 3's ladder, in full: **four octaves of smooth value noise
-/// displacing the square before projection, ±6% at the longest wavelength.**
+/// §7.8 stage 3, in full: **four octaves of smooth value noise displacing the
+/// square before projection, ±6% at the longest wavelength** — as an
+/// **area-preserving flow**, not as a displacement.
 ///
-/// # Why this is a declared ladder and not `Noise::warp`
+/// # What the displacement warp got wrong, measured
 ///
-/// The first cut of this plate called the foundation's
-/// [`Noise::warp`](crate::field::noise::Noise::warp) with an amplitude solved
-/// so that its longest-wavelength octave measured ±6%. That reconciled two of
-/// §7.8's three normative figures and **silently dropped the third**:
-/// `Noise::warp` is `a·fbm(2.3, 3) + 0.42a·fbm(6.1, 2)`, which is *five*
-/// octave draws per axis at frequencies 2.3, 4.6, 6.1, 9.2 and 12.2 — not
-/// four, and not a lacunarity-2 ladder. The "1.75 over three octaves"
-/// arithmetic in that justification is correct and describes only the first
-/// bundle.
+/// The plate has had three stage 3s and this is the third. The first called
+/// the foundation's [`Noise::warp`](crate::field::noise::Noise::warp), whose
+/// finest wavelength is 168 px at 2048², which is locally affine below about
+/// 84 px — and an affine map takes a straight line to a straight line, so the
+/// order-12 fold's axis-aligned cell boundaries survived as visibly straight
+/// edges. The second was a declared four-octave [`Warp`](crate::field::noise::Warp)
+/// ladder at lacunarity 3 and persistence 0.48, whose finest wavelength is
+/// 33 px, and it bent those edges: a 60 px axis-aligned edge went from bowing
+/// 0.84 px to bowing 4.15 px.
 ///
-/// The octave count is not pedantry, because it is the knob the plate's real
-/// defect turns on. With `Noise::warp`'s finest wavelength at **168 px** at
-/// 2048², the displacement field is locally affine below about 84 px — and an
-/// affine map takes a straight line to a straight line, so the order-12 fold's
-/// axis-aligned cell and quadrant boundaries survived as visibly straight
-/// edges in the nebulosity. §7.8's headline failure (the dead-straight central
-/// seam) *was* fixed; the second half of the same sentence, "the top-level
-/// Hilbert quadrant edges visible as rectangles", was not.
+/// **It bent them by folding.** A displacement warp with enough amplitude to
+/// bend a short edge has a Jacobian determinant that goes negative where the
+/// field compresses, and the second ladder's went negative on **6.27% of the
+/// square** — 37 times the first cut's 0.17%. Two consequences, and the second
+/// is the one that made this a correctness problem rather than a taste one:
 ///
-/// So the warp is a ladder this plate declares, built on the foundation's
-/// [`Warp`](crate::field::noise::Warp), and every one of §7.8's figures is a
-/// constant below rather than an arithmetic consequence:
+/// * **Caustics.** Where `det J → 0` the pushforward density diverges, so a
+///   *featureless uniform grid* pushed through the map acquires a filament
+///   network of its own. Measured on `bat`: the render correlates with its own
+///   `G` field at **r = +0.656** against a null of +0.027, and the Jacobian
+///   carried **34% of the 33 px log-density variance** (0.1042 shipped against
+///   0.0846 with the Jacobian compensated out). The plate's finest band was
+///   drawing the warp seed rather than the bytes at that location, which
+///   §7.2.1 corollary 1 forbids and which the tapestry's byte-alignment ripple
+///   was retired under.
+/// * **The map stopped being a map.** §7.8's premise is `file offset → axis
+///   position → Hilbert fold → warp → disc`. If the warp is not injective, two
+///   offsets land on one point and a mark's position no longer identifies its
+///   address.
 ///
-/// | octave | frequency | wavelength @2048² | amplitude | @2048² |
+/// And the crinkle it appeared to buy was not real. Compensating the Jacobian
+/// out — dividing the stipple's acceptance by `|det J|`, so the density is
+/// honest — takes the straight-run metric on `bat` from 0 px back to
+/// **1,783 px** on the same geometry. The caustics were not crinkling the
+/// coastline; they were covering it.
+///
+/// # The construction that separates the two
+///
+/// A planar velocity field taken as the **skew gradient** of a scalar stream
+/// function is divergence-free identically, and the flow of a divergence-free
+/// field preserves area exactly (Liouville):
+///
+/// ```text
+/// v = ∇⊥ψ = (∂ψ/∂y, −∂ψ/∂x)      ⇒   ∇·v ≡ 0
+/// ```
+///
+/// The warp is the **time-1 flow map** of that field, integrated in
+/// [`WARP_STEPS`] midpoint steps — not `p + v(p)`, which is area-preserving
+/// only to first order. That distinction is the whole of it, and it is
+/// measurable: at this amplitude the one-shot curl folds on **5.91%** of the
+/// square, indistinguishable from the displacement ladder it was meant to
+/// improve on. See [`Curl`](crate::field::noise::Curl) for the type and
+/// `the_warp_never_folds_the_square_over_itself` for the guard.
+///
+/// The reason it crinkles is that an edge is bent by the map's **shear**, and
+/// an incompressible flow has shear in abundance — it is only *divergence* it
+/// lacks. [`Warp`] cannot bend an edge without concentrating density
+/// somewhere; this can.
+///
+/// # The ladder, and where the three constants that are not §7.8's came from
+///
+/// | octave | frequency | wavelength @2048² | velocity | @2048² |
 /// |---|---|---|---|---|
 /// | 0 | 2.30 | 890 px | 0.0600 | 123 px |
-/// | 1 | 6.90 | 297 px | 0.0288 | 59 px |
-/// | 2 | 20.70 | 99 px | 0.0138 | 28 px |
-/// | 3 | 62.10 | 33 px | 0.0066 | 14 px |
+/// | 1 | 6.90 | 297 px | 0.0372 | 76 px |
+/// | 2 | 20.70 | 99 px | 0.0231 | 47 px |
+/// | 3 | 62.10 | 33 px | 0.0143 | 29 px |
 ///
-/// # The two constants that are not §7.8's, and how they were chosen
+/// [`WARP_LACUNARITY`], [`WARP_PERSISTENCE`] and [`WARP_STEPS`] are this
+/// plate's, because §7.8 gives an octave count and a longest-wavelength
+/// amplitude and says nothing about the ladder between them or the integrator.
+/// Measured on `bat`'s own `"warp"` seed, over a 1200² grid at the review's
+/// `h` = 1/4096:
 ///
-/// [`WARP_LACUNARITY`] and [`WARP_PERSISTENCE`] are this plate's, because §7.8
-/// gives an octave count and a longest-wavelength amplitude and says nothing
-/// about the ladder between them. They were chosen by measurement over a
-/// fourteen-point sweep of the spectrum against three statistics — the
-/// disc-space **bow** of a short axis-aligned segment, the share of the square
-/// that leaves a vertical edge tilted under 5°, and the **spread** a warp
-/// inflicts on a compact 30 px cluster of marks, which is what a constellation
-/// is. The full sweep is in the PR notes; the shape of it:
-///
-/// | ladder | finest λ | median bow of a 60 px edge | share under 2 px |
+/// | map | det J < 0 | bow of a 60 px edge | sd(bp G) @33 px |
 /// |---|---|---|---|
-/// | no warp at all | — | 0.25 px | 93.6% |
-/// | `Noise::warp` at 0.105 (the first cut) | 168 px | 0.84 px | 85.9% |
-/// | equal gradient (`persistence = 1/3`) | 33 px | 1.59 px | 62.7% |
-/// | **shipped: lacunarity 3, persistence 0.48** | **33 px** | **4.15 px** | **16.3%** |
+/// | no warp at all | 0.00% | 0.25 px | 0.0286 |
+/// | `Noise::warp` at 0.105 (first cut) | 0.17% | 0.92 px | 0.2625 |
+/// | displacement ladder, persistence 0.48 (round 2) | **6.27%** | 4.09 px | 0.2763 |
+/// | flow, one step (a one-shot curl) | **6.59%** | 8.17 px | 0.0464 |
+/// | flow, two steps | 0.18% | 6.36 px | 0.0334 |
+/// | flow, four steps | 0.00% | 5.99 px | 0.0324 |
+/// | **flow, eight steps — shipped** | **0.00%** | **5.95 px** | **0.0323** |
+/// | flow, sixteen steps | 0.00% | 5.94 px | 0.0323 |
 ///
-/// Those four rows are not remembered: all four ladders are measured side by
-/// side, every run, by
-/// `a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated`, which
-/// keeps the two rejected ones as controls (§11.8.1 rule 1).
+/// The no-warp floor for `sd(bp G)` is 0.0286, so the flow is at shot noise.
 ///
-/// **The obvious lever does not work, and that is the finding.** Setting
-/// `persistence = 1/lacunarity` gives every octave the same displacement
-/// *gradient*, which is the textbook fbm relationship and the natural
-/// prescription for "add fine octaves that bend edges without moving anything
-/// globally". Measured, it barely helps: the finest wavelength is already
-/// 33 px and a 60 px edge still bows only 1.59 px, because the equal-gradient
-/// rule leaves that octave with an amplitude of 4 px and **value noise does
-/// not saturate** — equal *peak* gradient is not equal *realised* bending. The
-/// lever that works is persistence **above** `1/lacunarity`, here 0.48 against
-/// 0.333.
+/// **Why eight and not four.** Both fold nowhere, and every visible statistic
+/// is identical between them — the two differ only in the residual the
+/// integrator leaves, and the residual is what the no-folding claim's margin
+/// is made of. Converged (`h` = 1/65536, so the central difference is not what
+/// is being measured), `rms|det J − 1|` is 0.0328 at four steps and 0.0057 at
+/// eight, falling like `h²` as an RK2 flow map should; over 24 different noise
+/// fields the closest approach to `det J = 0` is 0.43 at four steps and 0.90 at
+/// eight. Four steps never folds on any field measured; eight is not close to
+/// it. The cost is 3.31 s against 2.94 s for `bat` at 2048², both far inside
+/// `CostClass::Medium`'s 30 s.
 ///
-/// # The trade-off, and where the line was drawn
+/// **Persistence.** 0.62, above `1/lacunarity` = 0.333. The equal-gradient
+/// rule — the textbook prescription for "add fine octaves that bend edges
+/// without moving anything globally" — leaves the fine octaves too small in
+/// amplitude to bend anything, because value noise does not saturate. That
+/// finding was made on the displacement ladder in round 2 and carries over.
+///
+/// # What it bought, on the two subjects
+///
+/// | metric | round 2's ladder | ladder compensated | **the flow** |
+/// |---|---|---|---|
+/// | `det J < 0` | 6.27% | 6.27% | **0.00%** |
+/// | `r(render, own G)`, `bat` | +0.656 | — | **+0.036** (null +0.027) |
+/// | Jacobian share of 33 px variance, `bat` | 34% | — | **0%** (0.0811 → 0.0812) |
+/// | straight-run px, `bat` | 0 | 1,783 | **462** |
+/// | straight-run px, `kernel32` | 703 | 1,017 | **862** |
+///
+/// The straight-run column is the honest version of F2 and it is not uniform.
+/// On `bat` the flow beats the compensated ladder by 3.9× and the unwarped
+/// plate (2,875 px) by 6.2×. On `kernel32` it beats the compensated ladder by
+/// only 15% — 862 against 1,017 — and the unwarped plate (4,430 px) by 5.1×.
+/// `kernel32` keeps some straightness in its north-east cloud, and this is
+/// recorded rather than tuned away.
+///
+/// The two numbers that matter most are the ones that do **not** move: the
+/// flow's straight-run metric is 462 px shipped and 462 px with the Jacobian
+/// compensated out, and its 33 px variance is 0.0811 against 0.0812. There is
+/// no caustic propping the coastline up, because there are no caustics.
+///
+/// # The trade-off with the figures, re-measured
 ///
 /// The warp displaces **placement**, so fine octaves scatter marks locally,
-/// and the locality of a call-graph community is exactly what makes a
-/// constellation a figure rather than a web. Persistence is that dial, and it
-/// was expected to bind. **Measured, on real subjects, it does not**: over the
-/// candidate ladders `bat` holds 93–95 figures against the first cut's 98 and
-/// `kernel32` 10 against 11, with mean figure spans within 2%. A community
-/// spans 84–156 px on those subjects, and the octaves that bend a 60 px edge
-/// average out over that distance while the 890 px and 297 px octaves — which
-/// decide the differential at community scale — are unchanged. A synthetic
-/// 30 px cluster *does* spread 13% against the first cut's 10%, which is what
-/// made the trade-off look real; the constellations are not 30 px objects.
+/// and the locality of a call-graph community is what makes a constellation a
+/// figure rather than a web. Measured at 2048², against round 2:
+///
+/// | subject | round 2 | the flow |
+/// |---|---|---|
+/// | `ls` | 4 figures, mean span 2,155 bp | **5 figures, 1,605 bp** |
+/// | `kernel32` | 10 figures, 2,047 bp | **11 figures, 1,540 bp** |
+/// | `bat` | 95 figures, 1,113 bp | **91 figures, 1,096 bp** |
+///
+/// It goes the other way from the fear: the figures are *more* compact and
+/// there are *more* of them on two of the three subjects, because an
+/// area-preserving map does not stretch a community out the way a compressing
+/// one does. `bat` loses four of ninety-five.
 /// `the_warp_does_not_scatter_the_constellations` holds the property against
 /// its own unwarped control.
-///
-/// Two other things move in the right direction at the same time: the ladder's
-/// **total** amplitude is 0.1093 against `Noise::warp`'s 0.1491, and its
-/// finest wavelength is 33 px against 168 px. The plate warps *less* overall
-/// and *more* where a viewer reads an edge.
-pub(super) const WARP: crate::field::noise::Warp = crate::field::noise::Warp {
-    amplitude: WARP_AMPLITUDE,
+pub(super) const WARP: crate::field::noise::Curl = crate::field::noise::Curl {
+    displacement: WARP_AMPLITUDE,
     frequency: WARP_FREQUENCY,
     lacunarity: WARP_LACUNARITY,
     persistence: WARP_PERSISTENCE,
     octaves: WARP_OCTAVES,
+    steps: WARP_STEPS,
 };
 
 /// §7.8: **±6% at the longest wavelength.** Literally, with no normalisation
-/// to reason around — [`Warp`](crate::field::noise::Warp) is unnormalised for
+/// to reason around — [`Curl`](crate::field::noise::Curl) is unnormalised for
 /// exactly this reason.
+///
+/// It is the longest octave's **velocity**, and the flow runs for unit time,
+/// so it is also that octave's displacement — which is the reading §7.8's
+/// sentence has. The realised peak displacement of the whole ladder is
+/// measured rather than summed (the flow map is a composition, not a sum):
+/// 0.0554 of the square, 114 px at 2048², against `Noise::warp`'s nominal
+/// 0.1491 at the first cut. The plate warps *less* in total and *more* where
+/// a viewer reads an edge.
 pub(super) const WARP_AMPLITUDE: f64 = 0.06;
 
 /// Frequency of the longest wavelength, in periods across the unit square:
@@ -423,12 +537,22 @@ pub(super) const WARP_OCTAVES: u32 = 4;
 /// Frequency ratio between octaves. Not §7.8's; see `WARP`.
 pub(super) const WARP_LACUNARITY: f64 = 3.0;
 
-/// Amplitude ratio between octaves. Not §7.8's; see `WARP`.
+/// Velocity ratio between octaves. Not §7.8's; see `WARP`.
 ///
 /// Deliberately **above** `1 / WARP_LACUNARITY` = 0.333: the equal-gradient
 /// ladder leaves the fine octaves too small to bend anything, which is the
 /// measurement in `WARP`'s table.
-pub(super) const WARP_PERSISTENCE: f64 = 0.48;
+pub(super) const WARP_PERSISTENCE: f64 = 0.62;
+
+/// Midpoint (RK2) steps the unit-time flow is integrated in — the constant
+/// that makes the map area-preserving in practice rather than in principle.
+///
+/// Not §7.8's; see `WARP` for why eight rather than four: both fold nowhere on
+/// any field measured, and eight leaves `rms|det J − 1|` at 0.0057 against
+/// 0.0328, which is the margin the "this map never folds" claim is made of.
+/// A **fixed** count, never a convergence (§10 mechanism 4) — the residual is
+/// reported, not iterated against.
+pub(super) const WARP_STEPS: u32 = 8;
 
 // ---------------------------------------------------------------------------
 // The stipple budget (§12.3)
@@ -1353,7 +1477,7 @@ fn draw_labels(canvas: &mut Canvas, sky: &Sky, ink: &Ink, frame: Frame) {
         let anchor = frame.map(centroid);
         let width = font::text_width_px(&name, cap);
         let origin = Point::new(anchor.x - width / 2.0, anchor.y + frame.px(23.0));
-        let pad = frame.px(4.0);
+        let pad = frame.px(LABEL_PAD);
         let extent = [
             origin.x - pad,
             origin.y - cap - pad,

@@ -9,7 +9,8 @@
 //! |---|---|---|
 //! | [`noise`] | seeded value noise, fractal and ridged sums, domain warp, the unit-square fold, the two interpolants | cartography — **the design's named base implementation** — plus orrery's fold (PR 15) |
 //! | [`contour`] | marching squares, edge-exact stitching, Chaikin smoothing | cartography |
-//! | [`hilbert`] | the curve: index → grid coordinates | the tapestry, promoted unchanged when the orrery became its second consumer (PR 15) |
+//! | [`distance`] | the chamfer distance transform, with nearest-source memory | cartography — promoted with the plate that needed it (PR 16) |
+//! | [`hilbert`] | the curve: index → grid coordinates, **both directions** | the tapestry, promoted unchanged when the orrery became its second consumer (PR 15); the inverse arrived with cartography (PR 16) |
 //! | [`ink`] | bilinear splatting, the additive coverage buffer, the distance-estimated polyline | orrery (splat) and murmuration (streak) |
 //! | [`light`] | linear-light colour, the sRGB transfer, the encode LUT | loom |
 //!
@@ -38,10 +39,16 @@
 //! paper. So [`hilbert`] and the splat are covered by that plate's goldens as
 //! well as by their vectors.
 //!
-//! [`contour`] and [`light`] are still unconsumed — the unit vectors below are
-//! the entire coverage of those two, because nothing renders through them yet;
-//! cartography (PR 16) is the first consumer of [`contour`] and loom (PR 19)
-//! of [`light`].
+//! **Cartography (§7.10) is the third, since PR 16**, and it is the first
+//! consumer of [`contour`] — every contour, coastline, offshore water line and
+//! province border on that sheet is a [`Curve`] — of [`distance`], which is
+//! what stops a settlement stranding at sea, and of [`hilbert::xy2d`], which
+//! is how a point on the sheet says which address is under it. So those three
+//! are covered by that plate's goldens as well as by their vectors.
+//!
+//! [`light`] is still unconsumed — the unit vectors below are its entire
+//! coverage, because nothing renders through it yet; loom (PR 19) is its first
+//! consumer.
 //!
 //! The `FOUNDATION_VERSION` price is therefore no longer zero: a change to
 //! [`noise`] today regenerates the tapestry's pixel goldens and may move its
@@ -51,9 +58,21 @@
 //!
 //! Anything with no consumer and no near-term one moves with the plate that
 //! first needs it, not with the PR that created this module (PR plan, Phase
-//! A). Named cases: cartography's chamfer distance transform and D8 drainage
-//! (PR 16), sediment's CIE/Michel-Lévy integration (PR 21, with its own
-//! regeneration test), and interference's cos/sin tables (PR 22).
+//! A). Named cases: sediment's CIE/Michel-Lévy integration (PR 21, with its
+//! own regeneration test) and interference's cos/sin tables (PR 22).
+//!
+//! Cartography's two were named here as one line and arrived as two answers,
+//! which is the distinction §7.2.6 draws rather than an inconsistency. The
+//! **chamfer distance transform** came here, as the PR plan says it should:
+//! it is a nearest-neighbour field with one correct answer, and the plate
+//! chooses nothing about it but the mask. **D8 drainage stayed in the plate**,
+//! because what it computes is not a distance but a *river* — where a channel
+//! begins, how much catchment makes it one, what happens to a course that
+//! closes into a basin (§7.10: "a closed course ends in a tarn"), and how the
+//! staircase is meandered afterwards. Those are cartographic decisions, they
+//! have no second consumer in the twelve, and §11.9 prices a shared one at 132
+//! goldens against 11. The PR plan's own list names only the transform for
+//! `field/`.
 //!
 //! Two things the orrery deliberately kept as plate code, because they are art
 //! rather than numerics and no second plate needs them: its **weighted offset
@@ -65,12 +84,14 @@
 //! sampling of it.
 
 pub mod contour;
+pub mod distance;
 pub mod hilbert;
 pub mod ink;
 pub mod light;
 pub mod noise;
 
 pub use contour::{smooth, trace, traced_and_smoothed, Curve};
+pub use distance::Nearest;
 pub use ink::{bilinear_taps, splat_pixmap, Coverage};
 pub use light::{linear_to_srgb, srgb_to_linear, Rgb, SrgbEncoder};
 pub use noise::{fold_unit, quintic, quintic_slope, smoothstep, Curl, Noise, Warp};

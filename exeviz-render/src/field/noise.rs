@@ -539,6 +539,36 @@ impl Curl {
         (px, py)
     }
 
+    /// The same ladder run **backwards in time** — the inverse map.
+    ///
+    /// [`Curl::velocity`] is linear in [`Curl::displacement`], so negating it
+    /// negates the velocity field exactly, and advecting along `−v` for unit
+    /// time is the inverse of advecting along `v` for unit time. That is the
+    /// property a plate needs when it has to place a mark *on the terrain its
+    /// own data made*: the field was sampled through the forward map, so the
+    /// mark has to be placed through the backward one, and the two have to be
+    /// the same map or the mark and the ground it stands on come from
+    /// different addresses.
+    ///
+    /// **This is not exact arithmetic, and the residual is the integrator's,
+    /// not the field's.** Explicit RK2 is not time-symmetric, so
+    /// `advect(reversed(advect(p)))` returns to `p` with an `O(h³)` error per
+    /// step rather than to the bit. Measured on cartography's own ladder at
+    /// [`Curl::steps`] = 8, over a 200² grid of the unit square: **peak
+    /// round-trip error 1.06e-5 of the square**, which is 0.022 px at 2048².
+    /// A one-shot displacement warp's reflected inverse — the construction
+    /// this replaces, `2p − f(p)` — is first-order in the *amplitude* instead,
+    /// and measures 4.2e-3 on the same grid: 8.6 px at 2048², a difference of
+    /// 400×. `the_warp_inverse_round_trips_to_a_fraction_of_a_pixel` in
+    /// `plates::cartography` keeps both as live rows.
+    #[must_use]
+    pub fn reversed(self) -> Curl {
+        Curl {
+            displacement: -self.displacement,
+            ..self
+        }
+    }
+
     /// The `octaves` velocity amplitudes, longest wavelength first.
     #[must_use]
     pub fn amplitudes(self) -> Vec<f64> {
@@ -1276,6 +1306,79 @@ mod tests {
             Noise::from_u64(crate::seed::layer_seed64(&seed))
                 .at(0.3, 0.7)
                 .to_bits()
+        );
+    }
+
+    /// [`Curl::reversed`] is the inverse map: negating the velocity amplitude
+    /// negates the field exactly, and the backward flow undoes the forward one
+    /// to the integrator's residual rather than to the amplitude's.
+    ///
+    /// The comparison that matters is against the construction it replaces —
+    /// the reflected one-shot inverse `2p − f(p)` of [`Noise::unwarp`], which
+    /// is what a displacement warp has to use — so both are measured on one
+    /// grid and the pair is printed.
+    ///
+    /// Mutation: `reversed` negating `frequency` instead of `displacement` —
+    /// the plausible typo, and one that still produces a *plausible* map —
+    /// fails on the exact negation at `(0.03, 0.61)`, before the round trip is
+    /// even reached: `left: 13811587354383280205, right: 4586413302030686690`.
+    /// The bit comparison is deliberate. A tolerance would let a map that is
+    /// *nearly* the reverse field pass, and "nearly" is exactly what the
+    /// reflected inverse this replaces already is.
+    #[test]
+    fn a_reversed_flow_is_the_inverse_of_the_forward_one() {
+        let noise = Noise::from_u64(SEED);
+        let curl = Curl {
+            displacement: 0.075,
+            frequency: 2.3,
+            lacunarity: 3.0,
+            persistence: 0.5,
+            octaves: 3,
+            steps: 8,
+        };
+        // Every field negates, exactly, at every point: this is the property
+        // the inverse rests on, and it is arithmetic rather than statistics.
+        for step in 0..16 {
+            let x = f64::from(step) / 16.0 + 0.03;
+            let y = 0.61 - f64::from(step) / 32.0;
+            let (vx, vy) = curl.velocity(noise, x, y);
+            let (rx, ry) = curl.reversed().velocity(noise, x, y);
+            assert_eq!(rx.to_bits(), (-vx).to_bits(), "at ({x}, {y})");
+            assert_eq!(ry.to_bits(), (-vy).to_bits(), "at ({x}, {y})");
+        }
+        // Everything else is untouched, so the two maps are one ladder.
+        assert_eq!(curl.reversed().frequencies(), curl.frequencies());
+        assert_eq!(curl.reversed().steps, curl.steps);
+        assert_eq!(curl.reversed().reversed(), curl);
+
+        let mut flow_worst = 0.0_f64;
+        let mut reflected_worst = 0.0_f64;
+        for row in 0..64 {
+            for column in 0..64 {
+                let x = (f64::from(column) + 0.5) / 64.0;
+                let y = (f64::from(row) + 0.5) / 64.0;
+                let (fx, fy) = curl.advect(noise, x, y);
+                let (bx, by) = curl.reversed().advect(noise, fx, fy);
+                flow_worst = flow_worst.max((bx - x).abs().max((by - y).abs()));
+                // The displacement warp's own inverse, on the same grid: one
+                // reflection through the forward map.
+                let (wx, wy) = noise.warp(x, y, 0.075);
+                let (ux, uy) = noise.unwarp(wx, wy, 0.075);
+                reflected_worst = reflected_worst.max((ux - x).abs().max((uy - y).abs()));
+            }
+        }
+        eprintln!(
+            "inverse round trip: flow {flow_worst:.3e}, reflected displacement \
+             {reflected_worst:.3e}"
+        );
+        assert!(
+            flow_worst < 1e-4,
+            "flow round trip {flow_worst:.3e}, reflected {reflected_worst:.3e}"
+        );
+        assert!(
+            flow_worst * 50.0 < reflected_worst,
+            "the flow's inverse ({flow_worst:.3e}) is not decisively better than the \
+             reflected one ({reflected_worst:.3e})"
         );
     }
 }

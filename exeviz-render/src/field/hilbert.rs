@@ -105,6 +105,58 @@ pub fn d2xy(order: u32, d: u64) -> (u32, u32) {
     (x as u32, y as u32)
 }
 
+/// The inverse of [`d2xy`]: grid coordinates → curve index, the standard
+/// iterative form.
+///
+/// ```text
+/// d = 0
+/// for s in [n/2, n/4, …, 1]:
+///     rx = (x & s) > 0
+///     ry = (y & s) > 0
+///     d += s·s·((3·rx) ^ ry)
+///     rotate (x, y) by (rx, ry) about the whole grid
+/// ```
+///
+/// # Why the foundation owns the inverse too
+///
+/// A plate that folds an address onto the sheet with [`d2xy`] and then has to
+/// answer "**which** address is under this point" — cartography does, for its
+/// provinces, its ground ornament and its unsurveyed blank (§7.10) — needs the
+/// two directions to be the same curve to the bit. Two implementations of one
+/// bijection is precisely the shape §7.2.6 moved `d2xy` here to avoid, and the
+/// pair is checkable in a way neither half is alone: `xy2d ∘ d2xy` is the
+/// identity on the whole grid, which
+/// `xy2d_is_the_exact_inverse_of_d2xy` asserts exhaustively to order 11.
+///
+/// Coordinates are taken modulo the grid side, so a caller that computed one
+/// from a clamped float gets an answer rather than a panic; the order is
+/// clamped to [`MAX_ORDER`] exactly as [`d2xy`] clamps it.
+#[must_use]
+pub fn xy2d(order: u32, x: u32, y: u32) -> u64 {
+    let order = order.min(MAX_ORDER);
+    let n = u64::from(side(order));
+    let (mut x, mut y) = (u64::from(x) % n, u64::from(y) % n);
+    let mut d = 0_u64;
+    let mut s = n / 2;
+    while s > 0 {
+        let rx = u64::from((x & s) > 0);
+        let ry = u64::from((y & s) > 0);
+        d += s * s * ((3 * rx) ^ ry);
+        // The rotation is about the *whole* grid here, where `d2xy` rotates
+        // about the sub-square it is descending into — the two are the same
+        // transformation read in opposite directions.
+        if ry == 0 {
+            if rx == 1 {
+                x = n - 1 - x;
+                y = n - 1 - y;
+            }
+            core::mem::swap(&mut x, &mut y);
+        }
+        s /= 2;
+    }
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +315,67 @@ mod tests {
         // position and the wrap is what makes a clamp unnecessary.
         assert!(d2xy(12, u64::MAX).0 < side(12));
         assert_eq!(d2xy(12, cell_count(12)), (0, 0));
+    }
+
+    /// [`xy2d`] is the exact inverse of [`d2xy`], exhaustively to order 11 and
+    /// by sampling at 12 — the property cartography's "which address is under
+    /// this point" rests on (§7.10's provinces, ornament and unsurveyed
+    /// blank).
+    ///
+    /// Both directions are checked, because they fail differently: `xy2d(d2xy)`
+    /// catches an inverse that lost information and `d2xy(xy2d)` catches one
+    /// that invented it.
+    ///
+    /// Mutation: rotating about `s` instead of `n` — writing `x = s - 1 - x`,
+    /// which is what `d2xy`'s own body says and is the transcription error a
+    /// reader of the two functions side by side would make — fails here with
+    /// `attempt to subtract with overflow`, because `s` counts *down* here and
+    /// *up* there. Dropping the `core::mem::swap` fails with
+    /// `k=2: d=1 -> (1, 0), left: 3, right: 1`, which is why the sweep starts
+    /// at order 1 rather than at a plate's own order: the two curves agree
+    /// everywhere on the 2×2 grid and part company on the 4×4 one.
+    #[test]
+    fn xy2d_is_the_exact_inverse_of_d2xy() {
+        for order in 1..=11 {
+            for d in 0..cell_count(order) {
+                let (x, y) = d2xy(order, d);
+                assert_eq!(xy2d(order, x, y), d, "k={order}: d={d} -> ({x}, {y})");
+            }
+        }
+        // Order 12 by sampling: 16.7 M round trips is a fuzzing budget, and
+        // every 997th index is coprime with the curve's own periods.
+        for step in 0..cell_count(12) / 997 {
+            let d = step * 997;
+            let (x, y) = d2xy(12, d);
+            assert_eq!(xy2d(12, x, y), d, "k=12: d={d}");
+        }
+        // …and the other direction, on the grid rather than on the index.
+        for order in 1..=8 {
+            let n = side(order);
+            for y in 0..n {
+                for x in 0..n {
+                    assert_eq!(
+                        d2xy(order, xy2d(order, x, y)),
+                        (x, y),
+                        "k={order}: ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    /// [`xy2d`]'s domain matches [`d2xy`]'s: the order clamps and the
+    /// coordinates wrap, so a coordinate derived from a clamped float is an
+    /// answer rather than an index off the grid.
+    #[test]
+    fn xy2d_is_total_on_every_coordinate() {
+        assert_eq!(xy2d(6, 0, 0), 0);
+        assert_eq!(xy2d(6, side(6) - 1, 0), cell_count(6) - 1);
+        // Wrapping, both coordinates and the order.
+        assert_eq!(xy2d(6, side(6), 0), xy2d(6, 0, 0));
+        assert_eq!(xy2d(6, side(6) + 3, 5), xy2d(6, 3, 5));
+        assert_eq!(xy2d(u32::MAX, 7, 9), xy2d(MAX_ORDER, 7, 9));
+        assert_eq!(xy2d(0, 0, 0), 0);
+        assert!(xy2d(11, u32::MAX, u32::MAX) < cell_count(11));
     }
 }

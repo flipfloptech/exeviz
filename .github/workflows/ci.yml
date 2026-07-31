@@ -7,7 +7,15 @@ name: CI
 on:
   push:
     branches: [main]
+    # The release-tag half of §11.3 and §11.4. Both sections say their full
+    # legs run "on every release tag"; without this trigger the workflow never
+    # runs on a tag at all, so the sentence was true of nothing. The tag also
+    # forces `needs-full-set` below, which is what actually selects the legs.
+    tags: ["v*"]
   pull_request:
+  # A determinism-affecting change has no sound, cheap mechanical predicate
+  # (see §11.4), so the way a reviewer asks for the full legs on a branch is to
+  # dispatch this workflow against it. That is why a dispatch forces them.
   workflow_dispatch:
   # §11.3's full golden set is "nightly and on every release tag". The nightly
   # half lives here: the per-PR legs cover the fast set (four fixtures) and the
@@ -186,7 +194,13 @@ jobs:
       # lives in the same script as the rule so the two cannot drift apart.
       # Today it is one plate and ~10 seconds; at twelve plates it is the ~10
       # minutes §11.3 budgets for exactly this event.
-      - name: does this change need the full golden set?
+      # **One selector for every full leg**, and the reason it is one selector is
+      # review R1: §11.4's whole-corpus determinism sweep was moved behind
+      # `#[ignore]` and its trigger was written in a doc comment and in the
+      # design, where nothing executes it. A second gate is a second thing to
+      # forget. Everything ignored-but-required now hangs off this output, and
+      # the steps that use it are listed together below.
+      - name: does this change need the full legs?
         id: fullset
         run: |
           set -euo pipefail
@@ -195,9 +209,16 @@ jobs:
           # …and unconditionally on the nightly run (§11.3), which is what
           # catches a `full`/`sweep`/2048² row that went stale between bumps —
           # the per-PR suite only renders the four fast-set rows.
-          if [ "${{ github.event_name }}" = "schedule" ]; then needed=yes; fi
+          case "${{ github.event_name }}" in
+            schedule|workflow_dispatch) needed=yes ;;
+          esac
+          # …and on a release tag, which is the other half of both sections'
+          # sentence (§11.3, §11.4).
+          case "${{ github.ref }}" in
+            refs/tags/*) needed=yes ;;
+          esac
           echo "needed=$needed" >>"$GITHUB_OUTPUT"
-          echo "full set needed against $base: $needed"
+          echo "full legs needed against $base: $needed"
       - uses: dtolnay/rust-toolchain@stable
         if: steps.fullset.outputs.needed == 'yes'
       - uses: Swatinem/rust-cache@v2
@@ -209,6 +230,25 @@ jobs:
         run: >
           cargo test --locked -p exeviz-cli --test golden_images --
           --ignored --exact full_pixel_goldens_match
+      # §11.4's full leg: every fixture × every registered plate × two
+      # processes. PR 16 split this out of the per-PR suite (the fast leg keeps
+      # §11.3's four fixtures on every triple) because at twelve plates it is
+      # 528 renders; this is where the malformed corpus, the non-x86 pair and
+      # the packed PE reach the determinism harness at all, so it runs wherever
+      # the full golden set does.
+      - name: full cross-process determinism sweep (§11.4)
+        if: steps.fullset.outputs.needed == 'yes'
+        run: >
+          cargo test --locked -p exeviz-cli --test render_cli --
+          --ignored --exact every_fixture_renders_identically_in_two_processes
+      # The other leg PR 16 left ignored: cartography's legibility bounds are
+      # not §12.3 caps, so nothing in the pipeline reports them and only this
+      # sweep says how often they bind (§7.2.3).
+      - name: corpus-wide legibility bound rates (§7.2.3)
+        if: steps.fullset.outputs.needed == 'yes'
+        run: >
+          cargo test --locked -p exeviz-cli --test cartography_corpus --
+          --ignored --exact the_legibility_bounds_binding_rate_over_the_corpus
 
   msrv:
     # `rust-version` is a promise to contributors, so it gets checked rather

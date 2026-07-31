@@ -31,15 +31,9 @@ use exeviz_core::analysis;
 use exeviz_render::plate::{Plate, RenderOpts};
 use exeviz_render::plates::{orrery, Orrery};
 
-use support::{all_fixtures, assert_exit, fixture, fixtures_dir, CAP_SIZE_WITNESSES};
-
-/// §11.3's fast set — the four fixtures every plate renders on every PR.
-const FAST_FIXTURES: [&str; 4] = [
-    "elf/elf64-x86_64-dyn.elf",
-    "elf/elf64-x86_64-codegen.elf",
-    "elf/elf64-x86_64-sparse.elf",
-    "pe/pe64-x86_64.exe",
-];
+use support::{
+    all_fixtures, assert_exit, fixture, fixtures_dir, CAP_SIZE_WITNESSES, FAST_FIXTURES,
+};
 
 /// **Every fixture the golden plan renders this plate at**, which is the
 /// population the witness list must be complete over — the fast four plus

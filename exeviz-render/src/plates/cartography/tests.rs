@@ -1537,8 +1537,10 @@ fn the_warp_inverse_round_trips_to_a_fraction_of_a_pixel() {
 /// `PLACE_ORDER` 10, or 1.68 px at 2048².
 ///
 /// Mutation: `.inverse` → `.forward` in `Terrain::place` fails with
-/// `the median settlement lands 128 fold cells from its own bytes` — two warp
-/// displacements away, the town on somebody else's hill.
+/// `the median settlement lands 57.00 fold cells from its own bytes` — 96 px
+/// at 2048², the town on somebody else's hill. (The first version of this
+/// line said 128, which was an expectation rather than a reading: 57.00 is
+/// what the run prints.)
 #[test]
 fn a_settlement_stands_on_the_ground_its_own_bytes_made() {
     let terrain = shipped_terrain();
@@ -2567,7 +2569,7 @@ fn the_caps_are_reported_in_the_designs_row_order() {
 /// offers far more than twelve long hauls, and under the plate's first cut its
 /// golden row carried no `exeviz:caps` key at all. This is the plate-side half
 /// (the CLI half, over the real fixture, is
-/// `cartography_corpus::the_caps_that_bind_on_a_fast_set_fixture_are_reported`):
+/// `cartography_corpus::every_cap_that_binds_on_a_fast_set_fixture_is_reported`):
 /// a subject with more than twelve long hauls reports `carto_routes` and one
 /// with twelve or fewer does not.
 ///

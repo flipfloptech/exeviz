@@ -67,9 +67,9 @@ pub const BACKWARD_NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (-1, 1
 /// **Two, and it is a fixed count rather than a convergence** (§10 mechanism
 /// 4): the second sweep is run unconditionally and nothing tests whether the
 /// field stopped moving. Two rather than one because one is measurably wrong
-/// and two measurably is not — over the eighteen masks of
+/// and two measurably is not — over the twenty masks of
 /// `the_two_pass_transform_is_exact_on_the_masks_measured`, one pair leaves
-/// **12 of 149,128 cells** carrying the wrong source, peaking at **0.5084
+/// **373 of 280,200 cells** carrying the wrong source, peaking at **1.6036
 /// cells** of error, and two pairs leave **none**. A single pair is the
 /// textbook 8SED transform and its residual error is the textbook's too; the
 /// second pair costs one more `O(side²)` walk, which at cartography's 256²
@@ -80,7 +80,14 @@ pub const BACKWARD_NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (-1, 1
 /// `SHORE_GRID`, because a sufficiency established at 41² is a claim about a
 /// different transform (a reviewer's minor finding, and a fair one).
 ///
-/// A third pair moves **no cell on any of the eighteen masks** — the plateau
+/// The same review asked for the **sparse** 256² mask as well as the dense
+/// one, on the grounds that long distances are where a wrong source has room
+/// to propagate. It was right, and by a wide margin: adding it took the
+/// one-pair error from 12 cells at a 0.5084 peak to the 373 at 1.6036 quoted
+/// above — more than three cells of the shore grid, on the transform the
+/// plate actually ships.
+///
+/// A third pair moves **no cell on any of the twenty masks** — the plateau
 /// row, and it is a live comparison in that test rather than a remembered
 /// one, for the same reason.
 pub const SWEEPS: u32 = 2;
@@ -343,13 +350,24 @@ mod tests {
         let mut plateau_moved = 0_usize;
         // The shipping grid is in the list: `plates::cartography`'s
         // `SHORE_GRID` is 256, and a sufficiency measured only at 41² would
-        // be a claim about a different transform. Its densities are the
-        // sparse ones — at 256² a density-2 mask is 32,768 sources and brute
-        // force over it is not a PR-time measurement.
+        // be a claim about a different transform.
+        //
+        // 256² carries two of the four densities rather than all four, and
+        // the reason is the *reference*, not the transform: `brute_force` is
+        // `O(side⁴)` with a `continue` on non-sources, so one 256² mask is
+        // 4.3·10⁹ iterations whatever its density and four of them is not a
+        // PR-time measurement. The two kept are the extremes — 2 per mille
+        // (131 sources on a 65,536-cell grid) and 200 per mille — because
+        // the **sparse** mask is the harder case for a vector transform:
+        // long distances are where a wrong source has room to propagate,
+        // which is exactly what the second pass pair exists to repair.
+        // (An earlier version of this comment said 256² kept "the sparse
+        // ones" and called a density-2 mask 32,768 sources; both were wrong,
+        // and the row it justified was the densest of the four.)
         for (side, densities) in [
             (24_usize, &[2_u64, 8, 40, 200][..]),
             (41, &[2, 8, 40, 200][..]),
-            (256, &[200][..]),
+            (256, &[2, 200][..]),
         ] {
             for &density in densities {
                 for salt in [0_u64, 7] {

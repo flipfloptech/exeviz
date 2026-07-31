@@ -73,7 +73,9 @@ use exeviz_render::flatness::{self, Flatness};
 use exeviz_render::plate::RenderOpts;
 use exeviz_render::plates::{self, PlateRef};
 use exeviz_render::png::{self, PngMetadata};
-use support::{fixtures_dir, scratch, CAP_SIZE_WITNESSES, EXEVIZ, GOLDEN_TOOL_VERSION};
+use support::{
+    fixtures_dir, scratch, CAP_SIZE_WITNESSES, EXEVIZ, FAST_FIXTURES, GOLDEN_TOOL_VERSION,
+};
 
 const REGENERATE: &str = "regenerate with: cargo test -p exeviz-cli --test golden_images \
                           -- --ignored regenerate";
@@ -91,18 +93,6 @@ const DEFAULT_SIZE: u32 = 2_048;
 /// registry, so it binds on the branch that adds a fixture instead of on the
 /// branch that registers the twelfth plate.
 const FAST_SET_BUDGET: usize = 48;
-
-/// §11.3's fast set — four fixtures, every plate, every PR, every triple.
-///
-/// The sparse fixture is here for two reasons at once: it is the flatness
-/// gate's primary input and it is the only fixture in the population regime
-/// §7.2.3 is about (§11.1).
-const FAST_FIXTURES: [&str; 4] = [
-    "elf/elf64-x86_64-dyn.elf",
-    "elf/elf64-x86_64-codegen.elf",
-    "elf/elf64-x86_64-sparse.elf",
-    "pe/pe64-x86_64.exe",
-];
 
 /// The rest of §11.3's full set: the remaining x86 fixtures every plate can
 /// render.

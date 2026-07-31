@@ -691,7 +691,10 @@ pub struct SurveyStats {
     pub routes_capped: bool,
     /// Did §12.3's 64-port cap bind?
     pub ports_capped: bool,
-    /// The §12.3 caps that bound, in §7.10's row order.
+    /// The §12.3 caps that bound, in **§12.3's** row order — settlements,
+    /// roads, trade routes, ports. Not §7.10's, which names only the first
+    /// two; that reading was review C1's finding and this line was the last
+    /// place still repeating it.
     pub caps: CapReport,
 }
 

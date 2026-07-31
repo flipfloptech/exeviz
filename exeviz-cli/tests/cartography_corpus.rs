@@ -29,7 +29,9 @@ use exeviz_core::analysis;
 use exeviz_render::plate::{Plate, RenderOpts};
 use exeviz_render::plates::{cartography, Cartography};
 
-use support::{all_fixtures, assert_exit, fixture, fixtures_dir, scratch, CAP_SIZE_WITNESSES};
+use support::{
+    all_fixtures, assert_exit, fixture, fixtures_dir, scratch, CAP_SIZE_WITNESSES, FAST_FIXTURES,
+};
 
 /// The fixtures this file surveys.
 ///
@@ -360,13 +362,6 @@ fn the_sheet_is_the_same_from_the_sidecar_with_the_binary_absent() {
 /// "elf/elf64-x86_64-sparse.elf has routes_capped=true and reports []".
 #[test]
 fn every_cap_that_binds_on_a_fast_set_fixture_is_reported() {
-    // §11.3's fast set: the four fixtures whose rows are rendered on every PR.
-    const FAST_FIXTURES: [&str; 4] = [
-        "elf/elf64-x86_64-dyn.elf",
-        "elf/elf64-x86_64-codegen.elf",
-        "elf/elf64-x86_64-sparse.elf",
-        "pe/pe64-x86_64.exe",
-    ];
     let mut bound: Vec<&str> = Vec::new();
     for relative in FAST_FIXTURES {
         let Some(survey) = survey_of(relative) else {
@@ -422,12 +417,14 @@ fn every_cap_that_binds_on_a_fast_set_fixture_is_reported() {
 /// family, so `exeviz:caps` does not carry it), which is exactly why it needs
 /// a table of its own: nothing else in the pipeline would report it.
 ///
-/// Ignored by default and run with the full leg, for review C7's reason —
-/// this surveys the whole corpus and each survey builds a 768² field. The
-/// fast-set half of the same question is live in
-/// `every_cap_that_binds_on_a_fast_set_fixture_is_reported`.
+/// Ignored by default for review C7's reason — this surveys the whole corpus
+/// and each survey builds a 768² field — and run by `ci.yml`'s
+/// `needs-full-set` leg beside §11.4's full determinism sweep: the nightly
+/// schedule, a release tag, a manual `workflow_dispatch`, or a version bump.
+/// The fast-set half of the same question is live on every PR in
+/// [`every_cap_that_binds_on_a_fast_set_fixture_is_reported`].
 #[test]
-#[ignore = "full corpus sweep: nightly, and whenever a legibility bound moves"]
+#[ignore = "full corpus sweep: run by ci.yml's `needs-full-set` leg — nightly, release tags, workflow_dispatch, version bumps"]
 fn the_legibility_bounds_binding_rate_over_the_corpus() {
     let mut analysed = 0_usize;
     let mut territories_bound = 0_usize;

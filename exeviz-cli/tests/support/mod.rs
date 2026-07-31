@@ -23,6 +23,28 @@ pub(crate) const EXEVIZ: &str = env!("CARGO_BIN_EXE_exeviz");
 /// which §11.9's CI rule would then have to be taught to forgive.
 pub(crate) const GOLDEN_TOOL_VERSION: &str = "0.0.0-golden";
 
+/// §11.3's fast set — four fixtures, every plate, every PR, every triple.
+///
+/// The sparse fixture is here for two reasons at once: it is the flatness
+/// gate's primary input and it is the only fixture in the population regime
+/// §7.2.3 is about (§11.1).
+///
+/// **Declared once, here, because four test binaries now key off it** —
+/// `golden_images` (the pixel and provenance tables), `render_cli` (§11.4's
+/// fast determinism leg), and the orrery's and cartography's corpus tests.
+/// It used to be copied into each of them, and a copied list that stops
+/// matching §11.3 keeps testing the old four while saying it tests the fast
+/// set (review R4). `tests/support/` is compiled into every one of those
+/// binaries already, which is why the list can live here and the plates'
+/// own fixture lists — which are choices about *that plate*, not about
+/// §11.3 — stay where they are.
+pub(crate) const FAST_FIXTURES: [&str; 4] = [
+    "elf/elf64-x86_64-dyn.elf",
+    "elf/elf64-x86_64-codegen.elf",
+    "elf/elf64-x86_64-sparse.elf",
+    "pe/pe64-x86_64.exe",
+];
+
 /// §12.3's size obligation, as a declared list of witnesses.
 ///
 /// > **a plate whose report can differ between two canvas sizes must have

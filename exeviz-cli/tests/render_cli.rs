@@ -31,7 +31,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use support::{all_fixtures, assert_exit, exeviz, fixture, fixtures_dir, scratch, EXEVIZ};
+use support::{
+    all_fixtures, assert_exit, exeviz, fixture, fixtures_dir, scratch, EXEVIZ, FAST_FIXTURES,
+};
 
 /// The fast size for every sweep here: §11.3's golden size, so a failure is
 /// comparable with a golden row.
@@ -44,18 +46,6 @@ const SIZE: &str = "512";
 /// four span the shapes that could plausibly pick up ambient state — a
 /// symbol-bearing ELF, a PE with imports and relocations, a stripped binary
 /// whose discovery is thin, and a non-x86 input that degrades to Tier 1 (§9.2).
-/// §11.3's fast set, which is also §11.4's fast leg (review C7).
-///
-/// The same four fixtures the pixel goldens use, so the two halves of "did
-/// this change" — the picture and the process — are asked of the same
-/// material on every PR.
-const FAST_FIXTURES: [&str; 4] = [
-    "elf/elf64-x86_64-dyn.elf",
-    "elf/elf64-x86_64-codegen.elf",
-    "elf/elf64-x86_64-sparse.elf",
-    "pe/pe64-x86_64.exe",
-];
-
 const AMBIENT_MATRIX_FIXTURES: [&str; 4] = [
     "elf/elf64-x86_64-pie-unstripped.elf",
     "pe/pe64-x86_64.exe",
@@ -407,11 +397,21 @@ fn renders_are_byte_identical_across_ambient_conditions() {
 ///    prove it on; it was only the default.
 /// 2. **The sweep is split the way §11.3's goldens already are**: this fast
 ///    leg on every PR, and [`every_fixture_renders_identically_in_two_processes`]
-///    — the whole corpus — ignored by default and run on the nightly leg, on
-///    release tags, and on any PR that touches determinism. The fixtures here
-///    are §11.3's fast set, so a plate that passes the fast golden set and
-///    fails this one has a *process* dependence rather than a pixel
-///    disagreement, which is exactly the split §11.3 makes.
+///    — the whole corpus — ignored by default and run by `ci.yml`'s
+///    `needs-full-set` leg, beside §11.3's full pixel set: the nightly
+///    schedule, a release tag, a manual `workflow_dispatch`, or a version
+///    bump. The fixtures here are §11.3's fast set, so a plate that passes
+///    the fast golden set and fails this one has a *process* dependence
+///    rather than a pixel disagreement, which is exactly the split §11.3
+///    makes.
+///
+/// **The first cut of this split shipped the full leg with no runner at all**
+/// — review R1. The trigger was written in an `#[ignore]` reason and in
+/// §11.4, neither of which executes anything, and `ci.yml` was not touched:
+/// a sweep that had run on every PR across three triples ran nowhere, and the
+/// suite stayed green because the suite was never the thing that changed.
+/// When the *selection* of tests changes, the selector is what has to be
+/// checked.
 #[test]
 fn the_fast_fixtures_render_identically_in_two_processes() {
     let swept = sweep_two_processes(&FAST_FIXTURES.map(str::to_owned));
@@ -432,7 +432,7 @@ fn the_fast_fixtures_render_identically_in_two_processes() {
 /// whose cost grows as fixtures × plates, and the fast leg above is the one
 /// that runs on every PR.
 #[test]
-#[ignore = "§11.4's full sweep: nightly, on release tags, and on any determinism change"]
+#[ignore = "§11.4's full sweep: run by ci.yml's `needs-full-set` leg — nightly, release tags, workflow_dispatch, version bumps"]
 fn every_fixture_renders_identically_in_two_processes() {
     let swept = sweep_two_processes(&all_fixtures());
     assert!(swept >= 15, "only {swept} renders swept");

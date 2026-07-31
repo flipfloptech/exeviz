@@ -51,6 +51,38 @@
 //! tracking, because a label's width must be computable by a plate before it
 //! decides whether the label fits (§7.2.7's greedy collision rule).
 
+//! # Closed contours, and the two glyphs that are closed but not contours
+//!
+//! A contour that sweeps a full 360° on its own is a **ring**: it is snapped
+//! shut to the bit ([`text_polylines`]) and stroked closed through
+//! [`ring_path`], so the place where it meets its own start is a join and not
+//! two caps. There are 83 of them over the 191 glyphs —
+//! every bowl, every dot, every diaeresis — and before PR 14b every one was
+//! stroked open (§2.5's `FOUNDATION_VERSION` 2).
+//!
+//! **`D` and `Ð` are closed and are not rings, and that is deliberate.** Their
+//! outlines are circuits assembled from four and five separate strokes meeting
+//! end to end, so no per-contour test can see the closure; welding them would
+//! have to happen at the junctions. The reason not to is that junctions are how
+//! this font joins *everything*: 45 of the 191 glyphs have one (74 junction
+//! points in all), and at each of them two round caps overlap. Measured at
+//! girih's own 512² inscription size (cap 5.495 px, stroke 0.500 px — inside
+//! tiny-skia's hairline regime, where caps are drawn as ink):
+//!
+//! * The ink above the shared top-left corner of `D`, `B`, `P` and `R` — all
+//!   four are a stem `(0,0)-(0,22)` meeting an arm that starts at `(0,22)` — is
+//!   **the same in all four**: 3 pixels, reaching 1.00 px above the corner
+//!   (0.48 px at cap 21.979). `D`'s corners are not a special construction.
+//! * Welding every junction would move 10 px in `D`, 10 in `Ð`, and also 19 in
+//!   `B`, 12 in `P`, 12 in `R`, 4 in `h`, 4 in `n` — 239 px over the 44 glyphs
+//!   an experimental welder could join. Welding *only* the two that close would
+//!   change 2 of the 45 and leave the other 43 capped.
+//!
+//! So the limitation is recorded rather than fixed, and it is a limitation of
+//! the *detector* as much as of the drawing: `is_ring` and `is_full_turn`
+//! answer per contour, and a multi-stroke circuit is not one. Should a later plate want welded skeletons, that is a font-wide change
+//! to how junctions are drawn, not two glyph fixes.
+//!
 //! # Two pens over one repertoire
 //!
 //! [`nib`] adds the **broad-nib sweep** of §7.4.1: the same skeletons swept by
@@ -237,10 +269,15 @@ pub fn text_bounds(text: &str, origin: Point, cap_px: f64) -> Option<Rect> {
 /// measure or bend the polylines itself — the mandala's rotated ring-5 labels
 /// do (§7.2.7).
 ///
-/// A **closed** contour comes back with its first point repeated exactly as
-/// its last, so a caller can recognise one with [`is_ring`] and stroke it
-/// through [`ring_path`] rather than capping the seam twice. A full-turn arc
-/// is snapped shut for exactly that reason, at every size.
+/// A contour that is a **full turn on its own** — one arc sweeping 360°, which
+/// is every bowl, dot and diaeresis in the table — comes back with its first
+/// point repeated exactly as its last, so a caller can recognise it with
+/// [`is_ring`] and stroke it through [`ring_path`] rather than capping the seam
+/// twice; it is snapped shut for exactly that reason, at every size. **A shape
+/// that closes across several strokes does not**: `D` and `Ð` are closed
+/// circuits of four and five strokes and arrive here as four and five separate
+/// open contours, joined by their overlapping caps like every other junction in
+/// the font (module docs).
 #[must_use]
 pub fn text_polylines(text: &str, origin: Point, cap_px: f64) -> Vec<Vec<Point>> {
     let scale = scale_for(cap_px);
@@ -896,14 +933,18 @@ mod tests {
     /// and 1 of 4,194,304 at 2048² (`elf64-x86_64-pie-unstripped`, girih), all
     /// of them in the inscription band.
     ///
-    /// Mutation: revert [`build_path`] to the open form kept here as
-    /// `open_text_path` and the `Close`-verb assertion fails first — "0 closed
-    /// contours for 10 rings" on the girih line at cap 5.495 px. Close *every*
-    /// contour instead of only the rings and the same assertion fails the other
-    /// way, at 20 for 10; silence it and the localisation assertion is what
-    /// catches that one, at 8.02 px from the nearest ring — the open strokes it
-    /// wrongly shut. Both halves of this test therefore have teeth, which is
-    /// the thing that had to be checked rather than assumed.
+    /// Mutation, re-run against this tree rather than remembered. Revert
+    /// [`build_path`] to the open form kept here as `open_text_path` and
+    /// `polyline_path`'s own assertion fires before the test does — "polyline
+    /// path was handed a closed ring"; route the revert through
+    /// `polyline_path_unchecked` to get past it and the `Close`-verb assertion
+    /// fails with "0 closed contours for 10 rings" on the girih line at cap
+    /// 5.495 px. Close *every* contour instead of only the rings and the same
+    /// assertion fails the other way, at **33 for 10**; silence it and the
+    /// localisation assertion is what catches that one, at 8.02 px from the
+    /// nearest ring — the open strokes it wrongly shut. Both halves of this
+    /// test therefore have teeth, which is the thing that had to be checked
+    /// rather than assumed.
     #[test]
     fn closed_contours_are_stroked_closed_and_it_shows_in_the_pixels() {
         // A line of the shape girih inscribes, plus the glyphs whose whole ink

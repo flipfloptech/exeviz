@@ -2144,6 +2144,61 @@ tree, before the commit it would name exists. The digest is the checkable form o
 `the_pixel_table_stamp_is_evidence_of_regeneration` recomputes it on every PR, so a stamp advanced by
 hand and a row edited by hand are both loud, and §11.9's rule 4b reads it.
 
+**The table is cut from a render nobody ships, and the difference is not always nothing.** Pixel and
+provenance goldens are rendered with `tool_version` normalised to `0.0.0-golden`, exactly as §11.2
+normalises it for feature goldens and for the same reason — otherwise every row moves on every
+release. For a plate that *draws* its provenance the normalisation changes the picture: girih's
+inscription band sets `… · girih v1 · exeviz 0.1.0`, so the golden's line is a different string of a
+different width, set at a different cap height, with its glyphs at different sub-pixel phases. PR 14b
+measured the gap. Closing the stroke font's contours moved 1 pixel of the 4,194,304 in a real 2048²
+`elf64-x86_64-pie-unstripped` render, and **zero** in the 2048² golden row for the same plate and
+fixture, whose hash came back identical. A row that does not move is therefore evidence about the
+normalised render and only weak evidence about the shipped one; where that distinction matters, the
+adjudicating mechanism is the one below, not the table.
+
+#### 11.3.1 The closed-contour rule, and the three detectors that cannot see it
+
+**The rule, for the ten plates still to come: a shape that closes is stroked closed.** One contour,
+through `canvas::ring_path`, whose `debug_assert!` refuses an open run; `canvas::polyline_path`
+carries the mirror assertion and refuses a ring, so a plate that reaches for the wrong one hears
+about it in a test build rather than in a print. The failure it prevents is small and permanent:
+tiny-skia caps both ends where a path meets its own start, so instead of one join there are two caps,
+and the seam is a half-covered pixel — or, below the one-device-pixel width where tiny-skia switches
+to an alpha-modulated hairline and draws caps as ink, a visible blot.
+
+This class has now been found twice, in two modules — PR 14 in girih's border octagram (four sites),
+PR 14b in the stroke font (83 full-turn contours, every bowl, dot and diaeresis in the repertoire) —
+and the honest summary of the second is that **none of this section's machinery caught either one**:
+
+| detector | what it saw when the stroke font's 83 contours were closed |
+|---|---|
+| 512² pixel golden | **that something moved, and nothing more**: 10 of girih's 11 rows re-cut. The size of the thing they are reporting, measured on the equivalent shipped render, is 235 pixels of 262,144 — 0.09% of the frame, all of it inside one 6-pixel-tall band |
+| 2048² pixel golden | **nothing**: the row's hash came back identical (the shipped render at that size moves 1 pixel of 4,194,304) |
+| flatness gate (§11.11) | **nothing**: regeneration left `flatness.txt` byte-identical |
+
+A 2048² pixel golden is close to blind to a sub-pixel stroke seam, which is worth stating plainly
+because it is the row a reader assumes is the strict one: at 2048² the inscription's stroke is 2 px
+wide, the seam is a fraction of one edge pixel, and anti-aliasing rounds it away. The 512² row is the
+sensitive one *here* only because the stroke there is half a pixel wide and every pixel of the label
+is partial coverage — that is luck, not a property of the size.
+
+So the guard is neither: it is a **direct measurement of the mechanism** (§11.8.1 rule 1), which for
+the font is "every full-turn arc comes back as a ring at every cap height in the shipping range, and
+closing it changes exactly the pixels at that contour and no others, measured against the pre-fix
+renderer kept in the suite as a control". That test fails when the fix is reverted; the goldens
+mostly do not.
+
+**A limitation of the rule, stated because it is load-bearing.** "Closed" is a property of a
+*contour*, and both assertions are per contour. A shape that closes across several strokes is
+invisible to them: in the stroke font `D` and `Ð` are closed circuits of four and five strokes, and
+they are drawn as separate open strokes on purpose. Junctions are how this font joins everything — 45
+of its 191 glyphs have one, 74 junction points in all, each of them two round caps overlapping — and
+the ink above the shared top-left corner of `D`, `B`, `P` and `R` is identical (3 pixels, reaching
+1.00 px above the corner at cap 5.495 px). Welding every junction in the repertoire would move 239
+pixels across 44 glyphs; welding only the two that close would change those two and leave 43 capped.
+A plate that wants welded skeletons is asking for a font-wide change to junctions, not for two glyph
+fixes.
+
 ### 11.4 Cross-process determinism harness
 
 Each fixture rendered **at 512²** twice in separate processes, plus once with different CWD, locale (`LC_ALL=C` vs `en_US.UTF-8` vs `tr_TR.UTF-8`), `TZ`, and `RAYON_NUM_THREADS` ∈ {1, 8}; all outputs byte-compared as **whole encoded files**, which is where encoder determinism is checked (§11.3). The size is 512² and stated, because the matrix is six runs × every fixture × twelve plates × three triples: at 2048², with three `Slow` plates in it, that is hours of CI for a property that does not depend on canvas size. The 2048² path is covered once per plate by the full golden set. Runs on the full three-triple CI matrix (§10.9). Catches ambient-authority leaks that unit tests can't.

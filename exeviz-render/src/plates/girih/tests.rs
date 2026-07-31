@@ -1003,7 +1003,10 @@ fn closed_shapes_are_drawn_as_rings() {
         Point::new(0.0, 0.0),
     ];
     let ring = ring_path(&square).expect("a ring path");
-    let open = polyline_path(&square).expect("an open path");
+    // The open control is the defective rendering on purpose, so it goes
+    // through the unchecked builder: `polyline_path` refuses a ring now
+    // (`canvas::tests::polyline_path_refuses_a_closed_ring`).
+    let open = crate::canvas::polyline_path_unchecked(&square).expect("an open path");
     let closes = |path: &tiny_skia::Path| {
         path.segments()
             .any(|segment| matches!(segment, tiny_skia::PathSegment::Close))

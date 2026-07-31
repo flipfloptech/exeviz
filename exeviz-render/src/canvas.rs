@@ -211,8 +211,44 @@ pub fn arc_points_with(
 
 /// A path through `points`, open. `None` for fewer than two points, which is
 /// what tiny-skia would reject anyway.
+///
+/// **Handing this a ring is the defect PR 14 and PR 14b were both about**, so
+/// it is a `debug_assert!` here rather than a comment: the class is
+/// unrepresentable in a test build, and the tree was already clean when the
+/// assertion went in — 290 of 292 tests passed, and the two that did not were
+/// the *tests' own* open-path controls, which now go through
+/// `polyline_path_unchecked`, a `#[cfg(test)]` sibling of this function.
+///
+/// It is not a substitute for the structural knowledge `font::is_full_turn`
+/// carries, and the two are complementary rather than redundant: this
+/// assertion tests exact equality, so the stroke font's pre-PR-14b contours —
+/// which missed closure by 1.4e-14 px at some sizes and hit it at others —
+/// would have walked straight past it. A producer has to *mean* the closure;
+/// this only catches the producer that meant it and then asked for the wrong
+/// path.
 #[must_use]
 pub fn polyline_path(points: &[Point]) -> Option<tiny_skia::Path> {
+    debug_assert!(
+        !is_ring(points),
+        "polyline_path was handed a closed ring — stroke it with ring_path, or its two ends \
+         cap over each other where they meet"
+    );
+    open_path(points)
+}
+
+/// [`polyline_path`] without the ring check.
+///
+/// Exists for one purpose: a test that needs the *defective* rendering as a
+/// control — "an open path through a ring" is what girih's border and the
+/// stroke font used to draw, and a control that cannot be built is a control
+/// that gets deleted. Not compiled into a shipping build.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn polyline_path_unchecked(points: &[Point]) -> Option<tiny_skia::Path> {
+    open_path(points)
+}
+
+fn open_path(points: &[Point]) -> Option<tiny_skia::Path> {
     if points.len() < 2 {
         return None;
     }
@@ -263,10 +299,11 @@ pub fn is_ring(points: &[Point]) -> bool {
 
 /// A **closed** path through a ring whose last point repeats its first.
 ///
-/// Every closed shape in the crate goes through here, because stroking one as
-/// an open polyline is a defect with a long tail: the two ends meet at the
-/// ring's start point with caps instead of a join, which leaves a
-/// half-covered pixel at exactly one corner. It was found in girih's border
+/// Every closed shape the crate draws as *one contour* goes through here —
+/// see the limitation below for the shapes that are not one contour — because
+/// stroking a ring as an open polyline is a defect with a long tail: the two
+/// ends meet at the ring's start point with caps instead of a join, which
+/// leaves a half-covered pixel at exactly one corner. It was found in girih's border
 /// octagram — the corner read rgb(154,153,147) against the band's
 /// rgb(241,233,210) — and the same shape was in three more places in that
 /// plate (the frame rules, the rosette rings, the strapwork's closed loops)
@@ -277,7 +314,19 @@ pub fn is_ring(points: &[Point]) -> bool {
 ///
 /// The `debug_assert` is the part that keeps it a class fix rather than five
 /// instance fixes: a caller that hands over an *open* polyline is asking for
-/// the wrong thing, and in a test build it hears about it.
+/// the wrong thing, and in a test build it hears about it. [`polyline_path`]
+/// carries the mirror assertion, so neither mistake is representable.
+///
+/// # What this does not cover
+///
+/// A ring is **one contour**. A closed shape assembled from *several* strokes
+/// meeting end to end is not one, and neither [`is_ring`] nor this helper can
+/// see it: in the stroke font, `D` and `Ð` are closed circuits built from four
+/// and five strokes. They stay that way deliberately — 45 of the 191 glyphs
+/// join stroke to stroke at a junction and *every* one of them relies on two
+/// round caps overlapping there, so welding the two that happen to close would
+/// make those two the odd ones out. The measurement is in
+/// [`font`](crate::font)'s module docs.
 #[must_use]
 pub fn ring_path(ring: &[Point]) -> Option<tiny_skia::Path> {
     debug_assert!(
@@ -746,11 +795,13 @@ mod tests {
     /// an open run is not, and `is_ring` is the single predicate both answers
     /// come from.
     ///
-    /// Mutated by replacing `ring_path`'s body with `polyline_path(ring)` —
-    /// which is what girih's border, the rosette rings and the stroke font all
-    /// did before the fix: the `closes(&ring)` assertion then fails with "the
-    /// ring is not a closed path", because a `Close` verb is exactly what an
-    /// open polyline does not have.
+    /// Mutated by replacing `ring_path`'s body with `open_path(ring)` — which
+    /// is what girih's border, the rosette rings and the stroke font all did
+    /// before the fix: the `closes(&ring)` assertion then fails with "the ring
+    /// is not a closed path", because a `Close` verb is exactly what an open
+    /// polyline does not have. (`polyline_path(ring)` is no longer a way to
+    /// write that mutation — it trips its own assertion first, which is the
+    /// point of having it.)
     #[test]
     fn a_ring_is_stroked_closed_and_an_open_run_is_not() {
         let square = [
@@ -762,7 +813,10 @@ mod tests {
         ];
         assert!(is_ring(&square));
         let ring = ring_path(&square).expect("a ring path");
-        let open = polyline_path(&square).expect("an open path");
+        // The control is deliberately the defective rendering, so it goes
+        // through the unchecked builder — `polyline_path` itself now refuses a
+        // ring (`polyline_path_refuses_a_closed_ring`).
+        let open = polyline_path_unchecked(&square).expect("an open path");
         let closes = |path: &tiny_skia::Path| {
             path.segments()
                 .any(|segment| matches!(segment, tiny_skia::PathSegment::Close))
@@ -812,6 +866,30 @@ mod tests {
             Point::new(0.0, 10.0),
         ];
         let _ = ring_path(&open);
+    }
+
+    /// The mirror of [`ring_path`]'s assertion, and the reason the class is now
+    /// unrepresentable rather than merely documented: a ring handed to
+    /// `polyline_path` is the defect itself.
+    ///
+    /// Mutated by deleting the `debug_assert!` — this test then passes silently
+    /// with an open path through a closed ring, which is exactly what girih's
+    /// border drew before PR 14 and what the stroke font drew before PR 14b.
+    /// Added to a tree that was already clean: with the assertion in and no
+    /// other change, 290 of 292 unit tests passed and the two failures were the
+    /// open-path controls above, not production paths.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "polyline_path was handed a closed ring")]
+    fn polyline_path_refuses_a_closed_ring() {
+        let square = [
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(10.0, 10.0),
+            Point::new(0.0, 10.0),
+            Point::new(0.0, 0.0),
+        ];
+        let _ = polyline_path(&square);
     }
 
     #[test]

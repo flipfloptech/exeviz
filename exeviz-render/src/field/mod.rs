@@ -73,4 +73,4 @@ pub mod noise;
 pub use contour::{smooth, trace, traced_and_smoothed, Curve};
 pub use ink::{bilinear_taps, splat_pixmap, Coverage};
 pub use light::{linear_to_srgb, srgb_to_linear, Rgb, SrgbEncoder};
-pub use noise::{fold_unit, quintic, smoothstep, Noise};
+pub use noise::{fold_unit, quintic, smoothstep, Noise, Warp};

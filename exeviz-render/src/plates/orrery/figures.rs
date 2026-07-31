@@ -52,6 +52,15 @@ pub(super) const EDGE_CUT: f64 = 0.14;
 pub(super) const FRAGMENT_MIN: usize = 3;
 
 /// §12.3's cap: `labels ≤ 10`, selected by (community weight desc, index asc).
+///
+/// **What the cap reports is "the plate wanted more than ten names", not "the
+/// plate drew ten".** `orrery_labels` binds on the *figure* count, before
+/// [`super::draw_labels`] drops a figure whose imports are all already used,
+/// whose box collides with a placed label, or whose box crosses the limb — so
+/// a render with eleven figures and three drawn names still reports it. That
+/// is the right reading of a §12.3 cap (the cap is what was refused, not what
+/// survived), and it is why [`SkyStats::labels`](super::SkyStats::labels) is
+/// computed differently, as `min(figures, 10)`.
 pub(super) const MAX_LABELS: usize = 10;
 
 /// The cap's name in `exeviz:caps` (§7.4.4; §12.3's row order puts labels

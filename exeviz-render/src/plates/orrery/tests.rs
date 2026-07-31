@@ -616,6 +616,302 @@ fn every_circle_the_plate_draws_is_an_exact_ring() {
     }
 }
 
+/// §7.8's **entropy comb**: 512 teeth, driven by the entropy curve, with a
+/// floor so a low-entropy stretch reads as a short tooth rather than a gap.
+///
+/// Review F4: three mutations — swapping the comb's signal for
+/// `0.5·(1 + sin 17t)`, zeroing [`limb::COMB_FLOOR`], and deleting
+/// [`draw_comb`] outright — each left the whole suite green. `COMB_TEETH` was
+/// pinned; the comb's **data source**, its **floor** and its **existence**
+/// were not, and the switch from the tone field to the entropy curve is this
+/// plate's own headline change to the mark.
+///
+/// The data source is the one that matters. §7.8 calls it an *entropy* comb;
+/// the tone field folds in the byte class and the instruction packing, so a
+/// comb driven by it would report the plate's own art direction back to the
+/// reader as a measurement. The two are distinguishable because they disagree:
+/// over the sample the tone field and the normalised entropy differ at nearly
+/// every tooth, and a comb reading the wrong one is a comb reading a different
+/// signal.
+///
+/// Mutations, all three verified: driving the comb from the tone field fails
+/// with `the comb does not follow the entropy curve: 0.00 mean absolute
+/// difference`; zeroing `limb::COMB_FLOOR` fails with `the shortest tooth is
+/// 0.0000 R, so a low-entropy stretch is a gap in the comb rather than a short
+/// tooth`; deleting `draw_comb` fails with `the comb annulus holds 0 pixels of
+/// ink`.
+///
+/// **An observation, not a defect** (review §4b): on a code-dominated subject
+/// the comb is close to *saturated* — on `ls` the median tooth reaches 24.0 px
+/// of a 25.9 px maximum — so it reads as a near-uniform hatch band rather than
+/// as a comb. That follows from stretching entropy against its own p5/p95 and
+/// then resampling on an axis that already gives code some 85% of its range,
+/// and it is truthful; it is recorded under the plate's Bandwidth line.
+#[test]
+fn the_comb_reads_the_entropy_curve_and_reaches_the_sheet() {
+    let features = sample();
+    let sky = Sky::build(features, &RenderOpts::new(2_048, true)).expect("a sky");
+    assert_eq!(sky.comb.len(), limb::COMB_TEETH);
+    assert_eq!(limb::COMB_TEETH, 512, "§7.8 fixes the tooth count");
+
+    // 1. The signal is the entropy curve and not the tone field. Both are
+    //    read at the same axis positions, so any difference is the source.
+    let tone: Vec<f64> = (0..limb::COMB_TEETH)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = (index as f64 + 0.5) / (limb::COMB_TEETH as f64);
+            sky.field.at(t)
+        })
+        .collect();
+    #[allow(clippy::cast_precision_loss)]
+    let difference = sky
+        .comb
+        .iter()
+        .zip(&tone)
+        .map(|(comb, tone)| (comb - tone).abs())
+        .sum::<f64>()
+        / (limb::COMB_TEETH as f64);
+    eprintln!("orrery comb: {difference:.3} mean absolute difference from the tone field");
+    assert!(
+        difference > 0.10,
+        "the comb does not follow the entropy curve: {difference:.2} mean absolute difference"
+    );
+    // …and it is normalised entropy, so it spends the unit interval.
+    let peak = sky.comb.iter().copied().fold(0.0_f64, f64::max);
+    let trough = sky.comb.iter().copied().fold(f64::MAX, f64::min);
+    assert!(
+        (0.0..=1.0).contains(&trough) && peak <= 1.0 && peak - trough > 0.25,
+        "the comb spans {trough:.2}..{peak:.2}, which is not a curve"
+    );
+
+    // 2. The floor: no tooth is a gap.
+    let shortest = sky
+        .comb
+        .iter()
+        .map(|tooth| {
+            limb::COMB_FLOOR + (limb::COMB_REACH - limb::COMB_FLOOR) * tooth.clamp(0.0, 1.0)
+        })
+        .fold(f64::MAX, f64::min);
+    assert!(
+        shortest >= limb::COMB_FLOOR - 1e-12 && limb::COMB_FLOOR > 0.0,
+        "the shortest tooth is {shortest:.4} R, so a low-entropy stretch is a gap in the comb \
+         rather than a short tooth"
+    );
+
+    // 3. It reaches the sheet: the annulus between the star field and the limb
+    //    holds ink (857 px on this sample), and it holds it all the way round.
+    let pixmap = proof();
+    let size = 512_i32;
+    let frame = Frame::new(512);
+    let paper_red = pixmap.pixels()[3 * 512 + 3].demultiply().red();
+    let mut inked = 0_u32;
+    let mut sectors = [0_u32; 12];
+    for y in 0..size {
+        for x in 0..size {
+            let pixel = pixmap.pixels()[(y * size + x) as usize].demultiply();
+            if u32::from(pixel.red()) + 10 > u32::from(paper_red) {
+                continue;
+            }
+            let (dx, dy) = (
+                f64::from(x) + 0.5 - frame.centre.x,
+                f64::from(y) + 0.5 - frame.centre.y,
+            );
+            let radius = (dx * dx + dy * dy).sqrt() / frame.radius;
+            // Stop short of the limb's inner ring: at 512² that ring is a
+            // 0.17 px hairline whose anti-aliasing spreads over ~2 px, which
+            // is 642 pixels of ink in this band on its own — enough to make
+            // the assertion below pass with no comb at all. Measured, not
+            // assumed: deleting `draw_comb` left 642 px here before the band
+            // was narrowed, against 1,499 with the comb.
+            if !(COMB_INNER..LIMB_INNER - 0.012).contains(&radius) {
+                continue;
+            }
+            inked += 1;
+            let turn = (libm::atan2(dy, dx) / TAU + 0.25).rem_euclid(1.0);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let sector = ((turn * 12.0) as usize).min(11);
+            sectors[sector] += 1;
+        }
+    }
+    eprintln!("orrery comb: {inked} px of ink in the annulus, by twelfth {sectors:?}");
+    assert!(inked > 500, "the comb annulus holds {inked} pixels of ink");
+    assert!(
+        sectors.iter().all(|count| *count > 0),
+        "the comb leaves a bare arc: {sectors:?}"
+    );
+}
+
+/// §7.8's **accent star**: eight rays at the entry point, the plate's only
+/// accent, suppressed for `format == Raw` or `entry_va == 0`.
+///
+/// Review F5: cutting the ray count to four and deleting [`draw_entry`]
+/// outright both left the whole suite green, and the suppression rule was
+/// unasserted. It matters more than the other undefended marks for §11.3.1's
+/// own reason — the accent is 31 px across at 2048² and 8 px at 512², inside
+/// the band the goldens are blind to — and the tapestry has the equivalent
+/// test while this plate did not.
+///
+/// Mutations, all three verified. `for eighth in 0..4` with `TAU/4.0` fails
+/// with **`no accent ink on the sheet: 74 px`** — the presence assertion trips
+/// before the lobe count does, because four rays are half the accent ink;
+/// worth recording, since the obvious expectation is that the ray count is
+/// what catches it. Deleting `draw_entry` fails with `no accent ink on the
+/// sheet: 0 px`. Dropping the `entry_va != 0` clause fails with `no entry
+/// point, and VA 0 is mapped: the sky still claims an entry point` — and only
+/// on the third case below, because with sections at 0x1000 the address
+/// translates to nothing and the accent is suppressed by accident.
+#[test]
+fn the_accent_star_has_eight_rays_and_appears_only_at_an_entry_point() {
+    let accent = Ink::resolve(
+        SketchParams::from_features(sample()),
+        crate::seed::LayerNoise::from_u64(0),
+    );
+    // **Detected by chroma, not by colour distance.** The accent is the only
+    // chromatic thing on the sheet — the paper and the ink are near-neutral
+    // warms and the accent carries four times their chroma (`ink::ACCENT`) —
+    // so `red − blue` separates it from both even where a ray covers a quarter
+    // of a pixel. A nearest-colour test misses those, and a 0.85 px ray at
+    // 2048² is almost entirely partial coverage: a nearest-colour test found
+    // 35 pixels where this finds 111, and the ray count was unmeasurable.
+    let accent_chroma = {
+        let colour = accent.accent;
+        #[allow(clippy::cast_possible_truncation)]
+        let value = ((colour.red() - colour.blue()) * 255.0).round() as i32;
+        value
+    };
+    let paper_chroma = {
+        let colour = accent.paper.to_color();
+        #[allow(clippy::cast_possible_truncation)]
+        let value = ((colour.red() - colour.blue()) * 255.0).round() as i32;
+        value
+    };
+    let cut = paper_chroma + (accent_chroma - paper_chroma) / 3;
+    assert!(
+        accent_chroma > paper_chroma + 30,
+        "the accent is not chromatic enough to find: {accent_chroma} against the paper's \
+         {paper_chroma}"
+    );
+
+    let is_accent = |pixmap: &Pixmap, x: u32, y: u32| -> bool {
+        let pixel = pixmap.pixels()[(y * pixmap.width() + x) as usize].demultiply();
+        i32::from(pixel.red()) - i32::from(pixel.blue()) > cut
+    };
+
+    // Accent-chroma pixels and their centroid.
+    let accent_pixels = |pixmap: &Pixmap| -> (u32, (f64, f64)) {
+        let size = pixmap.width();
+        let (mut count, mut sx, mut sy) = (0_u32, 0.0_f64, 0.0_f64);
+        for y in 0..size {
+            for x in 0..size {
+                if is_accent(pixmap, x, y) {
+                    count += 1;
+                    sx += f64::from(x);
+                    sy += f64::from(y);
+                }
+            }
+        }
+        let centroid = if count == 0 {
+            (0.0, 0.0)
+        } else {
+            (sx / f64::from(count), sy / f64::from(count))
+        };
+        (count, centroid)
+    };
+
+    // 1. The accent is on the sheet, at 2048² where the mark is 31 px across.
+    let big = Orrery
+        .render(sample(), &RenderOpts::new(2_048, true))
+        .expect("renders")
+        .pixmap;
+    let (count, centroid) = accent_pixels(&big);
+    eprintln!("orrery accent: {count} px of accent chroma, centred at {centroid:?}");
+    assert!(count > 80, "no accent ink on the sheet: {count} px");
+
+    // 2. Eight rays: count the angular lobes of accent ink around the mark, at
+    //    a radius past the central dot.
+    let mut lobes = 0_u32;
+    let mut previous = false;
+    let mut first = false;
+    for step in 0..720 {
+        let angle = f64::from(step) * TAU / 720.0;
+        // Between the dot (3.4 px) and the short rays' tips (0.58 × 15.5 =
+        // 9.0 px), so all eight rays are crossed and the dot is not.
+        let radius = 6.5;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let x = (centroid.0 + radius * libm::cos(angle)).round() as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let y = (centroid.1 + radius * libm::sin(angle)).round() as u32;
+        let hit = is_accent(&big, x, y);
+        if step == 0 {
+            first = hit;
+        }
+        if hit && !previous {
+            lobes += 1;
+        }
+        previous = hit;
+    }
+    // A lobe straddling angle 0 is counted once, not twice.
+    if first && previous {
+        lobes -= 1;
+    }
+    eprintln!("orrery accent: {lobes} rays at radius 6.5 px");
+    assert_eq!(
+        lobes, 8,
+        "the accent star has {lobes} rays, not the eight §7.8 specifies"
+    );
+
+    // 3. Suppressed for `entry_va == 0` and for `Raw`, which is §7.8's rule and
+    //    the tapestry's own `the_entry_marker_is_drawn_only_when_there_is_an_entry`.
+    // The third case is the one §7.3.7 records for the tapestry's equivalent
+    // marker: **`entry_va == 0` only matters when VA 0 is file-backed.** With
+    // sections starting at 0x1000 the address translates to nothing and the
+    // accent is suppressed by accident; a shared object whose first section
+    // sits at VA 0 is the case that puts the mark 144 MB into the file, and it
+    // is the only one where the guard is load-bearing.
+    for (name, mutate) in [
+        (
+            "no entry point",
+            Box::new(|f: &mut Features| f.input.entry_va = 0) as Box<dyn Fn(&mut Features)>,
+        ),
+        (
+            "raw salvage",
+            Box::new(|f: &mut Features| f.input.format = BinaryFormat::Raw),
+        ),
+        (
+            "no entry point, and VA 0 is mapped",
+            Box::new(|f: &mut Features| {
+                f.input.entry_va = 0;
+                for section in &mut f.container.sections {
+                    section.va -= 0x1000;
+                }
+                for function in &mut f.code.functions {
+                    function.entry_va -= 0x1000;
+                    for range in &mut function.ranges {
+                        range.0 -= 0x1000;
+                    }
+                }
+                for thunk in &mut f.code.thunks {
+                    thunk.va -= 0x1000;
+                }
+            }),
+        ),
+    ] {
+        let mut features = features_for(Subject::default());
+        mutate(&mut features);
+        let stats = describe(&features, &RenderOpts::new(2_048, true)).expect("describes");
+        assert!(!stats.entry, "{name}: the sky still claims an entry point");
+        let pixmap = Orrery
+            .render(&features, &RenderOpts::new(2_048, true))
+            .expect("renders")
+            .pixmap;
+        let (count, _) = accent_pixels(&pixmap);
+        assert!(
+            count == 0,
+            "{name}: a sidecar with no entry point drew an accent anyway ({count} px)"
+        );
+    }
+}
+
 /// **A 512² pixel golden cannot see this** (§11.3.1, §11.8.1's last rule), so
 /// it is measured directly: a star sits in a ground-coloured **reserve**, and
 /// the reserve is what keeps it crisp inside the Milky Way.
@@ -655,7 +951,13 @@ fn a_star_is_cut_into_a_reserve_of_ground() {
     };
     let sky = Sky {
         axis: project::Axis::build(&[], 1_024),
-        projection: project::Projection::new(crate::field::noise::Noise::from_u64(1), 0.0),
+        projection: project::Projection::new(
+            crate::field::noise::Noise::from_u64(1),
+            crate::field::noise::Warp {
+                amplitude: 0.0,
+                ..WARP
+            },
+        ),
         field: tone::ToneField::build(
             &project::Axis::build(&[], 1_024),
             &[],
@@ -754,104 +1056,109 @@ fn the_stipple_lands_with_sub_pixel_coverage() {
 // The projection, re-proofed against the foundation's noise
 // ---------------------------------------------------------------------------
 
-/// **The re-proofing** (PR plan, Phase A item 1), measured on the quantity
-/// §7.8 names: **±6% at the longest wavelength.**
+/// **§7.8 stage 3's three figures, all three of them** — review F3.
 ///
-/// The longest wavelength is the first octave of the foundation warp's own
-/// `fbm(·, 2.3, 3)`, and `fbm` divides by its amplitude total, so that octave
-/// carries `WARP_AMPLITUDE / 1.75` of the displacement. This measures that
-/// octave directly rather than reasoning about it, and it measures the total
-/// peak and RMS beside it so the relationship is on the record.
+/// > four octaves of smooth value noise displacing the square before
+/// > projection, ±6% at the longest wavelength, folded (not clamped, not
+/// > attenuated) at the boundary.
 ///
-/// Every figure below is re-measured on every run and printed, so none of them
-/// can go stale. At the shipped 0.105 the sweep reports a longest-wavelength
-/// amplitude of 0.0600, a total peak of 0.1084 and an RMS of 0.0513; the
-/// transcription — passing 0.06 straight through — gives a longest wavelength
-/// of 0.0343, which is 57% of the design's figure.
+/// The first cut reconciled the amplitude explicitly and dropped the octave
+/// count silently: it called `Noise::warp`, which is
+/// `a·fbm(2.3, 3) + 0.42a·fbm(6.1, 2)` — five octave draws per axis at 2.3,
+/// 4.6, 6.1, 9.2 and 12.2 — and solved `a` so that the longest wavelength
+/// measured ±6%. The arithmetic was right and described only the first bundle.
 ///
-/// Mutation: setting [`WARP_AMPLITUDE`] to 0.06 fails with
-/// `the longest wavelength's amplitude is 0.0343, not the ±6% §7.8 quotes`.
+/// Now both are constants and both are pinned here. The amplitude is exact,
+/// because [`Warp`](crate::field::noise::Warp) is unnormalised precisely so
+/// that a plate's constant and the design's sentence are the same number; the
+/// realised peaks are measured and printed, because value noise reaches its
+/// own bounds only where four lattice corners agree.
+///
+/// Mutation: setting [`WARP_OCTAVES`] to 5 fails with `the ladder has 5
+/// octaves, not the four §7.8 specifies`; setting [`WARP_AMPLITUDE`] to 0.105
+/// — the first cut's number, which is right for `Noise::warp` and wrong here —
+/// fails with `the longest wavelength's amplitude is 0.1050, not the ±6% §7.8
+/// quotes`.
 #[test]
-fn the_warp_displaces_by_the_documented_amount() {
-    let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
-    // `fbm`'s three-octave amplitude total, which is what the longest
-    // wavelength is divided by. Stated once, and checked against the sum below.
-    const FBM3_NORM: f64 = 1.0 + 0.5 + 0.25;
+fn the_warp_ladder_is_the_one_the_design_specifies() {
+    // §7.8's two figures, exactly.
+    assert_eq!(
+        WARP.octaves, 4,
+        "the ladder has {} octaves, not the four §7.8 specifies",
+        WARP.octaves
+    );
+    assert!(
+        (WARP.amplitude - 0.06).abs() < 1e-12,
+        "the longest wavelength's amplitude is {:.4}, not the ±6% §7.8 quotes",
+        WARP.amplitude
+    );
 
-    let longest_of = |amplitude: f64| -> f64 {
+    let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
+    let reference = f64::from(REFERENCE_SIZE);
+    let frequencies = WARP.frequencies();
+    let amplitudes = WARP.amplitudes();
+    assert_eq!(frequencies.len(), 4);
+
+    // Every octave's realised peak over a 300 × 300 sweep, beside its nominal
+    // amplitude — so a change to the lattice hash that flattened the field
+    // would be caught here rather than in a golden.
+    let mut report = String::new();
+    for (octave, (frequency, amplitude)) in frequencies.iter().zip(&amplitudes).enumerate() {
         let mut peak = 0.0_f64;
-        for row in 0..400 {
-            for column in 0..400 {
+        for row in 0..300 {
+            for column in 0..300 {
                 let (u, v) = (
-                    (f64::from(column) + 0.5) / 400.0,
-                    (f64::from(row) + 0.5) / 400.0,
+                    (f64::from(column) + 0.5) / 300.0,
+                    (f64::from(row) + 0.5) / 300.0,
                 );
-                // fbm's octave 0: `signed(x·f, y·f)`, weighted 1 and divided by
-                // the amplitude total.
-                let octave = noise.signed(u * 2.3, v * 2.3) / FBM3_NORM;
-                peak = peak.max((amplitude * octave).abs());
+                peak = peak.max((amplitude * noise.signed(u * frequency, v * frequency)).abs());
             }
         }
-        peak
-    };
-
-    let mut peak = 0.0_f64;
-    let mut sum_squares = 0.0_f64;
-    let mut count = 0.0_f64;
-    for row in 0..400 {
-        for column in 0..400 {
-            let (u, v) = (
-                (f64::from(column) + 0.5) / 400.0,
-                (f64::from(row) + 0.5) / 400.0,
-            );
-            let (wx, wy) = noise.warp(u, v, WARP_AMPLITUDE);
-            let distance = ((wx - u) * (wx - u) + (wy - v) * (wy - v)).sqrt();
-            peak = peak.max(distance);
-            sum_squares += distance * distance;
-            count += 1.0;
-        }
+        use core::fmt::Write as _;
+        let _ = write!(
+            report,
+            " [{octave}: f {frequency:.2}, lambda {:.0} px, amp {amplitude:.4} = {:.0} px, \
+             realised {:.4}]",
+            reference / frequency,
+            amplitude * reference,
+            peak
+        );
+        assert!(
+            peak > 0.5 * amplitude && peak <= *amplitude,
+            "octave {octave} realises {peak:.4} of a nominal {amplitude:.4}"
+        );
     }
-    let rms = (sum_squares / count).sqrt();
-    let longest = longest_of(WARP_AMPLITUDE);
-    let transcribed = longest_of(0.06);
-    eprintln!(
-        "orrery warp at {WARP_AMPLITUDE}: longest-wavelength amplitude {:.4}, its realised peak \
-         {longest:.4}, total peak {peak:.4}, rms {rms:.4}; at the transcribed 0.06 the amplitude \
-         is {:.4} and its realised peak {transcribed:.4}",
-        WARP_AMPLITUDE / FBM3_NORM,
-        0.06 / FBM3_NORM
-    );
+    eprintln!("orrery warp ladder:{report}");
 
-    // **§7.8's own quantity**, exactly: the longest wavelength's amplitude.
-    // Exact rather than banded, because it is an arithmetic identity of the
-    // construction and not a measurement — `fbm`'s three octaves are weighted
-    // 1, ½, ¼ and divided by their total.
+    // The ladder's shape, so lacunarity and persistence cannot drift apart
+    // from the table in `WARP`'s doc comment.
+    assert!((WARP.lacunarity - 3.0).abs() < 1e-12);
+    assert!((WARP.persistence - 0.48).abs() < 1e-12);
+    // Read through a binding so the comparison is evaluated at run time: an
+    // assertion the compiler can const-fold is one that can only fail on a
+    // recompile, and clippy refuses it outright under `-D warnings`.
+    let ladder = WARP;
     assert!(
-        (WARP_AMPLITUDE / FBM3_NORM - 0.06).abs() < 1e-12,
-        "the longest wavelength's amplitude is {:.4}, not the ±6% §7.8 quotes",
-        WARP_AMPLITUDE / FBM3_NORM
+        ladder.persistence > 1.0 / ladder.lacunarity,
+        "persistence {:.3} is at or below equal gradient ({:.3}), which measures as no crinkle \
+         at all",
+        ladder.persistence,
+        1.0 / ladder.lacunarity
     );
-    // …and the *realised* peak of that octave over the sweep, which is lower
-    // because value noise reaches its own bounds only where four lattice
-    // corners agree. Reported and bounded, so a change to the lattice hash
-    // that flattened the field would be caught here rather than in a golden.
+    let finest = WARP.finest_wavelength() * reference;
+    let total = WARP.total_amplitude();
+    eprintln!(
+        "orrery warp: finest wavelength {finest:.0} px, total amplitude {total:.4} (Noise::warp \
+         at the first cut's 0.105 was 168 px and 0.1491)"
+    );
     assert!(
-        (0.045..=0.060).contains(&longest),
-        "the longest wavelength's realised peak is {longest:.4}"
+        finest < 60.0,
+        "the finest wavelength is {finest:.0} px, so the field is locally affine over an edge a \
+         viewer reads as straight"
     );
-    // The control, re-measured every run: the transcribed amplitude is 57% of
-    // the design's figure, which is why the constant moved.
-    assert!(
-        transcribed < 0.045,
-        "the transcribed amplitude reaches {transcribed:.4}, so it needed no adjustment and \
-         this constant's justification is wrong"
-    );
-    // The total peak is the sum of both frequency bands and is bounded too, so
-    // the warp cannot quietly grow into a smear.
-    assert!(
-        (0.09..=0.13).contains(&peak),
-        "the warp's total peak displacement is {peak:.4}"
-    );
+    // The plate warps *less* in total than the first cut did, which is the
+    // half that keeps the composition where it was proofed.
+    assert!(total < 0.1491, "the ladder's total amplitude is {total:.4}");
 }
 
 /// **§7.8's most important single element**, and the acceptance for it:
@@ -867,20 +1174,35 @@ fn the_warp_displaces_by_the_documented_amount() {
 /// image is a curve, and "became a coastline" is the statement that its
 /// x-coordinate now varies and its arclength exceeds the straight line.
 ///
-/// The threshold is set by the A/B this plate's constant was chosen from: at
-/// the transcribed amplitude 0.058 the seam's σ is 0.0083 and `bat`'s nebula
-/// still shows straight lattice edges; at the shipped 0.105 it is 0.0150 and
-/// they are coastlines. 0.012 sits between the two, so the test fails on the
-/// amplitude that was rejected by eye as well as on no warp at all.
+/// **This is the *global* half, and it is not the acceptance.** Review F2
+/// showed why: σ and an arclength ratio are dominated by the longest
+/// wavelength, which translates and bows rather than crinkling, so one long
+/// smooth arc satisfies both — and that is exactly what the plate's first cut
+/// drew. The acceptance is
+/// `a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated`, which
+/// measures the bow over 60 px windows. This test stays because the two say
+/// different things: the seam has to move *and* it has to crinkle, and a
+/// ladder that only crinkled would leave the fold's boundary running down the
+/// middle of the disc in a straight line with a fuzzy edge.
+///
+/// Thresholds re-based from the shipped ladder, which measures σ 0.0122 and a
+/// ratio of 1.049 (both printed every run) against the unwarped 0.0000 and
+/// 1.000.
 ///
 /// Mutation: attenuating the warp to zero — the unwarped plate — fails with
-/// `the seam's x-coordinate varies by 0.0000 of the square, wanted over 0.012`
-/// and `the seam is 1.000 times as long as the straight line`.
+/// `the seam's x-coordinate varies by 0.0000 of the square, wanted over 0.008`
+/// and `the seam is 0.999 times as long as the straight line`.
 #[test]
 fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
     let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
-    let projection = Projection::new(noise, WARP_AMPLITUDE);
-    let flat = Projection::new(noise, 0.0);
+    let projection = Projection::new(noise, WARP);
+    let flat = Projection::new(
+        noise,
+        crate::field::noise::Warp {
+            amplitude: 0.0,
+            ..WARP
+        },
+    );
 
     let seam = |projection: &Projection| -> (f64, f64) {
         let mut xs = Vec::with_capacity(1_024);
@@ -911,11 +1233,11 @@ fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
         warped_length / flat_length
     );
     assert!(
-        warped_sigma > 0.012,
-        "the seam's x-coordinate varies by {warped_sigma:.4} of the square, wanted over 0.012"
+        warped_sigma > 0.008,
+        "the seam's x-coordinate varies by {warped_sigma:.4} of the square, wanted over 0.008"
     );
     assert!(
-        warped_length / flat_length > 1.02,
+        warped_length / flat_length > 1.03,
         "the seam is {:.3} times as long as the straight line",
         warped_length / flat_length
     );
@@ -926,15 +1248,350 @@ fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
     );
 }
 
+/// **The warp is applied to the placement**, which is the variant §7.8
+/// specifies and the one review F1 found unguarded.
+///
+/// > Warping only the density *sample* does not fix it (stars stay put and the
+/// > seam survives); the **placement** must warp, so stars and stipple move
+/// > together and the seam becomes a coastline.
+///
+/// Deleting `self.warp_point(u, v)` from `Projection::place` — the only line
+/// that makes the plate obey that sentence, and the only path any mark takes —
+/// left **46 + 7 tests green** before this test existed. The two warp tests
+/// call `Noise::warp`/`warp_point` directly and never go through `place`, and
+/// `every_mark_passes_through_the_same_four_stages` compares `place` against
+/// itself, so it is self-consistent under the mutation.
+///
+/// The guard is `Projection::place_unwarped`, which exists only to be the
+/// control: the warped placement must differ from the unwarped one by a
+/// measurable amount, everywhere, and the marks the plate actually draws must
+/// have moved.
+///
+/// Mutation: deleting the `warp_point` call from `place` fails with
+/// `the placement is not warped: median displacement 0.0000 of the disc
+/// radius`.
+#[test]
+fn the_warp_moves_the_placement_and_not_only_the_density() {
+    let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
+    let projection = Projection::new(noise, WARP);
+
+    let mut displacements = Vec::with_capacity(4_000);
+    for step in 0..4_000_u64 {
+        let t = (step as f64 + 0.5) / 4_000.0;
+        // The same axis position and the same sub-cell jitter through both,
+        // so the only difference between them is stage 3.
+        let jitter = sky::cell_jitter(crate::seed::LayerNoise::from_u64(3), step);
+        let warped = projection.place(t, jitter);
+        let plain = Projection::place_unwarped(t, jitter);
+        let (dx, dy) = (warped.0 - plain.0, warped.1 - plain.1);
+        displacements.push((dx * dx + dy * dy).sqrt());
+    }
+    displacements.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    let median = displacements[displacements.len() / 2];
+    let smallest = displacements[0];
+    eprintln!(
+        "orrery placement warp: median {median:.4} of the disc radius, smallest {smallest:.4}, \
+         largest {:.4}",
+        displacements[displacements.len() - 1]
+    );
+    assert!(
+        median > 0.02,
+        "the placement is not warped: median displacement {median:.4} of the disc radius"
+    );
+    // …and no mark is left where the unwarped fold would have put it, which is
+    // the half a median cannot see.
+    assert!(
+        smallest > 1e-6,
+        "some marks are placed unwarped: smallest displacement {smallest:.6}"
+    );
+
+    // The marks the plate really draws moved too, not just a synthetic sweep.
+    let sky = Sky::build(sample(), &RenderOpts::new(2_048, true)).expect("a sky");
+    assert!(!sky.stars.is_empty());
+    let frame = Frame::new(2_048);
+    let moved: Vec<f64> = sky
+        .stars
+        .iter()
+        .map(|star| {
+            let jitter = sky::cell_jitter(
+                crate::seed::LayerNoise::from_u64(0),
+                u64::from(star.function),
+            );
+            let plain = Projection::place_unwarped(axis_position(star, &sky), jitter);
+            frame.map(star.at).distance(frame.map(plain))
+        })
+        .collect();
+    let far = moved.iter().filter(|d| **d > 4.0).count();
+    assert!(
+        far * 10 > moved.len() * 9,
+        "only {far} of {} stars moved more than 4 px at 2048²",
+        moved.len()
+    );
+}
+
+/// The axis position a star was placed from, recovered for the control above.
+fn axis_position(star: &Star, sky: &Sky) -> f64 {
+    // `Sky` does not keep it, so recompute from the same source `sky::stars`
+    // used: the star's own function, through the same address map and axis.
+    let features = sample();
+    let map = crate::address::AddressMap::from_sections(&features.container.sections);
+    let function = &features.code.functions[star.function as usize];
+    let offset = map
+        .file_off(function.entry_va)
+        .expect("the sample's functions are file-backed");
+    sky.axis.at(offset)
+}
+
+/// **§7.8's acceptance for the warp, measured locally** — review F2.
+///
+/// > the **placement** must warp, so stars and stipple move together and the
+/// > seam becomes a coastline
+///
+/// The plate's first cut asserted this with two *global* statistics of the
+/// seam — `σ(x) > 0.012` and an arclength ratio `> 1.02` — and both are
+/// satisfied by one long smooth arc, which is what the render was. A warp
+/// whose finest octave is 168 px is locally affine below ~84 px, and an affine
+/// map takes a straight line to a straight line, so the order-12 fold's
+/// axis-aligned boundaries survived as visibly straight edges in the
+/// nebulosity.
+///
+/// So the acceptance is local: the **bow** of a short axis-aligned segment,
+/// measured in disc space where it is drawn. Sixty pixels at 2048² is under
+/// half the shortest straight run the review counted, so a warp that bows a
+/// 60 px edge cannot leave a 40 px run straight.
+///
+/// **Both rejected ladders are kept in the suite as controls** (§11.8.1
+/// rule 1), so the three numbers this test quotes are re-measured on every run
+/// rather than remembered:
+///
+/// * **no warp at all** — the floor, which is not zero because Shirley–Chiu
+///   bows a straight line on its own;
+/// * **`Noise::warp` at 0.105** — the shipped first cut, the render the review
+///   found rectangles in;
+/// * **equal gradient** — `persistence = 1/lacunarity` on the shipped ladder,
+///   which is the textbook prescription for "add fine octaves that bend edges
+///   without moving anything globally" and which *does not work*: it leaves
+///   the fine octaves too small in amplitude to bend anything, because value
+///   noise does not saturate.
+///
+/// Mutation: reverting the plate to `Noise::warp` at 0.105 fails with the
+/// first-cut row's own number, and switching to the equal-gradient ladder
+/// fails with its own. Both are printed beside the shipped figure every run.
+#[test]
+fn a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated() {
+    use crate::field::noise::{fold_unit, Noise, Warp};
+
+    let noise = Noise::from_u64(0x4F52_5245_5259_0001);
+    let radius_px = f64::from(REFERENCE_SIZE) * STAR_FIELD;
+    let length = 60.0 / f64::from(REFERENCE_SIZE);
+
+    // Median bow and share-under-2px for whichever ladder is under test.
+    let measure = |warp: &dyn Fn(f64, f64) -> (f64, f64)| -> (f64, f64) {
+        let mut bows = Vec::with_capacity(1_600);
+        for row in 0..40 {
+            for column in 0..40 {
+                let x = 0.06 + 0.88 * (f64::from(column) + 0.5) / 40.0;
+                let y = 0.06 + 0.85 * (f64::from(row) + 0.5) / 40.0;
+                // A vertical segment in the fold's own coordinates, which is
+                // what a lattice boundary is.
+                let points: Vec<(f64, f64)> = (0..=16)
+                    .map(|step| {
+                        let along = f64::from(step) / 16.0;
+                        let (u, v) = warp(x, y + length * along);
+                        project::to_disc(u, v)
+                    })
+                    .collect();
+                let (ax, ay) = points[0];
+                let (bx, by) = points[16];
+                let (dx, dy) = (bx - ax, by - ay);
+                let chord = (dx * dx + dy * dy).sqrt();
+                if chord < 1e-9 {
+                    continue;
+                }
+                let worst = points[1..16]
+                    .iter()
+                    .map(|p| ((p.0 - ax) * dy - (p.1 - ay) * dx).abs() / chord)
+                    .fold(0.0_f64, f64::max);
+                bows.push(worst * radius_px);
+            }
+        }
+        bows.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+        #[allow(clippy::cast_precision_loss)]
+        let under_two = bows.iter().filter(|b| **b < 2.0).count() as f64 / bows.len() as f64;
+        (bows[bows.len() / 2], under_two * 100.0)
+    };
+
+    let none = measure(&|x, y| (x, y));
+    let first_cut = measure(&|x, y| {
+        let (wx, wy) = noise.warp(x, y, 0.105);
+        (fold_unit(wx), fold_unit(wy))
+    });
+    let equal_gradient = measure(&|x, y| {
+        let ladder = Warp {
+            persistence: 1.0 / WARP.lacunarity,
+            ..WARP
+        };
+        let (wx, wy) = ladder.displace(noise, x, y);
+        (fold_unit(wx), fold_unit(wy))
+    });
+    let shipped = measure(&|x, y| Projection::new(noise, WARP).warp_point(x, y));
+
+    eprintln!(
+        "orrery straightness, median bow of a 60 px axis-aligned edge / share under 2 px: \
+         none {:.2} px / {:.1}%, first cut (Noise::warp 0.105) {:.2} px / {:.1}%, equal gradient \
+         {:.2} px / {:.1}%, shipped {:.2} px / {:.1}%",
+        none.0,
+        none.1,
+        first_cut.0,
+        first_cut.1,
+        equal_gradient.0,
+        equal_gradient.1,
+        shipped.0,
+        shipped.1
+    );
+
+    assert!(
+        shipped.0 > 2.5 && shipped.1 < 25.0,
+        "a 60 px edge bows {:.2} px, and {:.1}% of them bow under 2 px — the warp is translating \
+         the fold's boundaries rather than crinkling them",
+        shipped.0,
+        shipped.1
+    );
+    // The controls, so the threshold above is known to discriminate rather
+    // than hoped to.
+    assert!(
+        shipped.0 > 3.0 * first_cut.0,
+        "the shipped ladder bows {:.2} px against the first cut's {:.2} px, which is not the \
+         improvement this test is here to hold",
+        shipped.0,
+        first_cut.0
+    );
+    assert!(
+        shipped.0 > 2.0 * equal_gradient.0,
+        "the equal-gradient ladder bows {:.2} px against the shipped {:.2} px, so persistence \
+         above 1/lacunarity is not doing the work its constant claims",
+        equal_gradient.0,
+        shipped.0
+    );
+    assert!(none.0 < 0.5, "the no-warp control bows {:.2} px", none.0);
+}
+
+/// The other half of F2's trade-off: **the warp must not scatter the
+/// constellations.**
+///
+/// The fine octaves that crinkle a boundary also displace marks differentially,
+/// and the locality of a call-graph community is what makes a figure a figure
+/// rather than a web (§7.8: "a compiler emits a translation unit contiguously,
+/// so a call-graph community lands as a compact patch of sky and its figure
+/// looks like a figure rather than a web"). So the spectrum is chosen against
+/// both, and both are asserted.
+///
+/// **The measurement corrected an expectation, which is why it is here.** A
+/// synthetic 30 px cluster spreads by 13% under the shipped ladder against 10%
+/// under the first cut's, which looked like a real cost. On the actual
+/// subjects it is not: `bat` keeps 95 figures against 98 and a mean span of
+/// 1113 against the same order, `kernel32` 10 against 11. A community spans
+/// 84–156 px, and the octaves that crinkle a 60 px edge average out over that
+/// distance while the 890 px and 297 px octaves — which decide the differential
+/// at community scale — are unchanged.
+///
+/// Measured on a twelve-community subject: the shipped ladder leaves **8
+/// figures spanning 1376 bp** against the unwarped control's **12 figures
+/// spanning 1235 bp** — an 11% spread and some merging, both well inside the
+/// bounds below.
+///
+/// Mutation: `WARP_PERSISTENCE` at 0.95 — a ladder whose fine octaves carry
+/// almost the full amplitude — fails with `only 5 figures survive on a
+/// twelve-community subject — the warp has dissolved the constellations into
+/// fragments the 0.14 R cut then drops`.
+#[test]
+fn the_warp_does_not_scatter_the_constellations() {
+    // A subject with *many* communities, not the default sample: the default
+    // makes one figure, and one figure's span is too noisy to hold a ratio
+    // against. Twelve chains of six is the same shape the label-cap sweep
+    // uses, and it is the population the property is about.
+    let crowded = features_for(Subject {
+        functions: 72,
+        chained: true,
+        communities: 12,
+        thunks: 0,
+        imports: 5,
+        ..Subject::default()
+    });
+    let stats = stats_at(&crowded, 2_048);
+    assert!(
+        stats.figures >= 6,
+        "only {} figures survive on a twelve-community subject — the warp has dissolved the \
+         constellations into fragments the 0.14 R cut then drops",
+        stats.figures
+    );
+
+    // The same sky with no warp at all, as the control.
+    let plain = {
+        let features = &crowded;
+        let seeds = PlateSeeds::from_features(ID, features).expect("seeds");
+        let runs = features.bytes.class_map.runs().expect("runs");
+        let map = crate::address::AddressMap::from_sections(&features.container.sections);
+        let axis = project::Axis::build(&runs, features.input.file_size);
+        let flat = Projection::new(
+            crate::field::noise::Noise::from_seed(&seeds.layer_seed(LAYER_WARP)),
+            crate::field::noise::Warp {
+                amplitude: 0.0,
+                ..WARP
+            },
+        );
+        let jitter = seeds.noise(LAYER_JITTER);
+        let (stars, _) = sky::stars(features, &map, &axis, &flat, jitter);
+        let (figures, _) = build_figures(features, &stars);
+        #[allow(clippy::cast_precision_loss)]
+        let mean = figures.iter().map(Figure::span).sum::<f64>() / figures.len().max(1) as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let bp = (mean * 10_000.0).round().max(0.0) as u32;
+        (figures.len(), bp)
+    };
+
+    eprintln!(
+        "orrery figures: {} figures spanning {} bp warped, {} figures spanning {} bp unwarped",
+        stats.figures, stats.mean_figure_span_bp, plain.0, plain.1
+    );
+    assert!(
+        f64::from(stats.mean_figure_span_bp) < 1.35 * f64::from(plain.1),
+        "the warp scattered the figures: mean span {} bp against the unwarped {} bp",
+        stats.mean_figure_span_bp,
+        plain.1
+    );
+    // …and it did not dissolve them into fragments either.
+    assert!(
+        stats.figures <= plain.0 + plain.0 / 2,
+        "the warp fragmented the figures: {} against the unwarped {}",
+        stats.figures,
+        plain.0
+    );
+}
+
 /// §7.8's fold: **not clamped, not attenuated** — and the rim it leaves,
 /// re-measured, because the design's figure does not survive the foundation's
 /// warp.
 ///
 /// The band is a *consequence* of the warp amplitude rather than a parameter.
-/// §7.8 reports it as 2% against the prototype's own noise; at the amplitude
-/// that reproduces the design's longest wavelength under the foundation's, the
-/// measurement is **8.9%** — 8.7% of the square's samples fold, reaching 0.089
-/// inside the boundary. Both numbers are printed on every run.
+/// **Which reading of "folding with a 2% window" this plate took, and why.**
+/// The phrase admits two: an *outcome* (the width of the band that ends up
+/// receiving folded material) or a *parameter* (a 2%-wide transition over
+/// which the reflection is blended instead of creased). This plate reads it as
+/// an outcome, because it sits in the same grammatical slot as "the outermost
+/// 11%" two clauses earlier — which is unambiguously a measured band — and
+/// because §7.8's *definitional* clause for stage 3 gives the octave count and
+/// the amplitude and nothing else. The other reading is a real technique and
+/// is not implemented: `field::noise::fold_unit` is a hard reflection.
+///
+/// The consequence was checked rather than assumed: the radial ink density is
+/// flat from `0.60 R` to the limb, so the fold leaves no rim pile-up, and the
+/// crease a hard reflection makes is invisible under a stipple.
+///
+/// §7.8 reports the band as 2% against the prototype's own noise; under this
+/// plate's four-octave ladder the measurement is **9.0%** — 5.2% of the
+/// square's samples fold, reaching 0.090 inside the boundary. Both numbers are
+/// printed on every run.
 ///
 /// The band is asserted rather than merely reported because it is the rim a
 /// viewer sees: too shallow and the fold does nothing, too deep and the
@@ -947,7 +1604,7 @@ fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
 #[test]
 fn the_fold_is_a_textured_band_and_not_a_pile_up() {
     let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
-    let projection = Projection::new(noise, WARP_AMPLITUDE);
+    let projection = Projection::new(noise, WARP);
     let mut deepest = 0.0_f64;
     let mut folded = 0_u32;
     let mut on_the_line = 0_u32;
@@ -986,7 +1643,7 @@ fn the_fold_is_a_textured_band_and_not_a_pile_up() {
     assert!(
         (0.06..=0.12).contains(&deepest),
         "the folded rim reaches {deepest:.4} into the square; §7.8's own figure is 2% against \
-         the prototype's noise and 8.9% is the re-measured one under the foundation's"
+         the prototype's noise and 9.0% is the re-measured one under this plate's ladder"
     );
     assert_eq!(
         on_the_line, 0,
@@ -1158,7 +1815,7 @@ fn the_star_cap_binds_at_one_function_past_it_and_not_at_it() {
         class_tally: [0; 13],
     }]);
     let axis = project::Axis::build(&[], 4 << 20);
-    let projection = Projection::new(crate::field::noise::Noise::from_u64(7), WARP_AMPLITUDE);
+    let projection = Projection::new(crate::field::noise::Noise::from_u64(7), WARP);
     let jitter = crate::seed::LayerNoise::from_u64(11);
 
     for (count, wanted) in [(sky::MAX_STARS, false), (sky::MAX_STARS + 1, true)] {
@@ -1336,7 +1993,13 @@ fn the_stipple_cap_answers_differently_at_two_canvas_sizes() {
 fn the_caps_are_reported_in_the_designs_row_order() {
     let sky = Sky {
         axis: project::Axis::build(&[], 1_024),
-        projection: Projection::new(crate::field::noise::Noise::from_u64(1), 0.0),
+        projection: Projection::new(
+            crate::field::noise::Noise::from_u64(1),
+            crate::field::noise::Warp {
+                amplitude: 0.0,
+                ..WARP
+            },
+        ),
         field: tone::ToneField::build(
             &project::Axis::build(&[], 1_024),
             &[],

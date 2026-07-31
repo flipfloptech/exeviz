@@ -74,8 +74,40 @@
 //! The prototype's value noise is not the foundation's, and §7.2.6's
 //! extraction "moves every consumer's field". This plate was re-proofed
 //! against [`field::noise`](crate::field::noise) rather than ported on top of
-//! it, and `WARP_AMPLITUDE` carries the one §7.8 constant the re-proofing
-//! moved, with its measurement.
+//! it. `WARP` carries the ladder that came out of that, with the sweep it
+//! was chosen from and the two constants §7.8 does not fix.
+//!
+//! # Flatness: why this plate sits at twice its prototype row (§11.11.2)
+//!
+//! §11.11.2 publishes the prototype's 2048² pair as `ls` 6.05 / 43.8,
+//! `kernel32` 7.13 / 43.5, `bat` 8.66 / 43.0, and asks a merged plate to "say
+//! why when it does not" sit near it. This one measures **13.81 / 35.67,
+//! 16.67 / 35.39 and 14.52 / 36.30** — median block σ roughly doubled, flat
+//! fraction some 7 points lower.
+//!
+//! The cause was **measured by moving one constant at a time** and
+//! re-rendering `ls` at 2048², rather than guessed at:
+//!
+//! | constant moved back | `ls` M | Δ |
+//! |---|---|---|
+//! | *(nothing — as shipped)* | 13.806 | — |
+//! | `sky::MAGNITUDE_RADII` to the pre-tuning ladder (−40% on every star) | 13.800 | **−0.006** |
+//! | `tone::NEBULA_PEAK` 0.66 → 0.62 and the cloud band 0.062–0.275 → 0.045–0.215 | 12.381 | **−1.425** |
+//! | `STIPPLE_INK_LOW`/`STIPPLE_INK_HIGH` halved, 26–66% → 13–33% | 7.485 | **−6.321** |
+//!
+//! So it is the **stipple's per-dot ink depth**, by an order of magnitude over
+//! anything else: halving it lands almost exactly on the prototype's own
+//! figure. That band is §7.8's own normative number ("splatted with bilinear
+//! sub-pixel coverage at **26–66% ink**"), so the plate is at the
+//! specification and the difference is in how the two implementations put a
+//! dot down. A sky of discrete near-black dots on cream has high per-block σ
+//! by construction, and the depth of each dot is what sets it; the stars
+//! contribute essentially nothing, because 4,265 dots of 2–7 px across a
+//! 15,376-block grid is a fraction of a dot per block.
+//!
+//! Recorded here rather than only in a PR note, because §11.11.2's question is
+//! about the plate and the answer should live with it. `flatness.txt`'s header
+//! points at this paragraph.
 //!
 //! # Invariant B1
 //!
@@ -229,6 +261,22 @@ pub(super) const HAIRLINES: [(&str, f64); 11] = [
 /// The two marks §7.8 exempts from the hairline band, in reference pixels.
 pub(super) const HEAVY_LINES: [(&str, f64); 2] = [("border-rule", 1.45), ("plate-mark", 1.50)];
 
+/// The one stroke on the plate that is neither a hairline nor one of §7.8's
+/// two exempt rules: the **ground-coloured halo** under a constellation name.
+///
+/// §7.8 asks for it — "a ground-coloured stroke under the glyph skeleton — the
+/// engraver left that patch of the plate uncut" — and it is not a *line* in
+/// the sense the hairline sentence is about: it is a widened copy of the
+/// glyph's own path, laid down in the paper colour to clear the stipple out
+/// from under the letter. Its width is a multiple of the type's, so it scales
+/// with the type and not with the canvas.
+///
+/// It is here rather than inline because review F7 found it inline and found
+/// `every_line_is_a_hairline`'s doc claiming that the table was the only place
+/// a width is named. That claim is now true, and the exemption is declared
+/// with its reason instead of hidden in a call.
+pub(super) const LABEL_HALO_MULTIPLE: f64 = 3.2;
+
 /// The hairline band's bounds, in reference pixels (§7.8).
 pub(super) const HAIRLINE_BAND: (f64, f64) = (0.5, 0.9);
 
@@ -260,47 +308,127 @@ fn weight(name: &str) -> f64 {
 // The warp (§7.8 stage 3), and the §7.8 constant the re-proofing moved
 // ---------------------------------------------------------------------------
 
-/// Amplitude of projection stage 3's warp, in units of the unit square.
+/// §7.8 stage 3's ladder, in full: **four octaves of smooth value noise
+/// displacing the square before projection, ±6% at the longest wavelength.**
 ///
-/// **This is the one §7.8 constant this PR changed, and the reason is the
-/// re-proofing every Phase-B plate owes** (PR plan, Phase A item 1: "adopting
-/// one moves every consumer's field … for plates whose composition is tuned
-/// *against* their own noise — cartography's coast crinkle …, sediment's
-/// patchiness domains, **orrery's paper** — that means re-proofing the picture
-/// and possibly adjusting the plate's own constants").
+/// # Why this is a declared ladder and not `Noise::warp`
 ///
-/// §7.8 quotes "**±6% at the longest wavelength**", against the prototype's
-/// own four-octave sum. The foundation's warp
-/// ([`Noise::warp`](crate::field::noise::Noise::warp)) is a different function:
-/// `a·fbm(2.3, 3) + 0.42a·fbm(6.1, 2)` per axis, and **`fbm` divides by its own
-/// amplitude total**. Over three octaves that total is `1 + ½ + ¼ = 1.75`, so
-/// the longest-wavelength octave carries `a / 1.75` of the displacement — and
-/// the amplitude that puts *the longest wavelength* at the design's ±6% is
-/// `0.06 × 1.75 = 0.105`, not 0.06.
+/// The first cut of this plate called the foundation's
+/// [`Noise::warp`](crate::field::noise::Noise::warp) with an amplitude solved
+/// so that its longest-wavelength octave measured ±6%. That reconciled two of
+/// §7.8's three normative figures and **silently dropped the third**:
+/// `Noise::warp` is `a·fbm(2.3, 3) + 0.42a·fbm(6.1, 2)`, which is *five*
+/// octave draws per axis at frequencies 2.3, 4.6, 6.1, 9.2 and 12.2 — not
+/// four, and not a lacunarity-2 ladder. The "1.75 over three octaves"
+/// arithmetic in that justification is correct and describes only the first
+/// bundle.
 ///
-/// The difference is not academic and it is not a rounding: it is 1.75×, and
-/// **it changes the picture in exactly the way §7.8 says it would**. Rendered
-/// at 0.058 — the amplitude whose *total* peak is 6% — `bat`'s nebulosity comes
-/// back with near-vertical and near-horizontal edges where the order-12 fold
-/// crosses a class boundary, which is the failure §7.8 opens with ("a
-/// dead-straight vertical seam down the middle of the disc with the top-level
-/// Hilbert quadrant edges visible as rectangles"). At 0.105 those edges are
-/// coastlines. Measured, the seam's own x-coordinate has σ 0.0083 of the square
-/// at 0.058 against **0.0150** at 0.105, and the plate's acceptance is a seam
-/// test rather than an amplitude
-/// (`the_warp_turns_the_folds_straight_seam_into_a_coastline`).
+/// The octave count is not pedantry, because it is the knob the plate's real
+/// defect turns on. With `Noise::warp`'s finest wavelength at **168 px** at
+/// 2048², the displacement field is locally affine below about 84 px — and an
+/// affine map takes a straight line to a straight line, so the order-12 fold's
+/// axis-aligned cell and quadrant boundaries survived as visibly straight
+/// edges in the nebulosity. §7.8's headline failure (the dead-straight central
+/// seam) *was* fixed; the second half of the same sentence, "the top-level
+/// Hilbert quadrant edges visible as rectangles", was not.
 ///
-/// **The other half of §7.8's warp sentence does not survive the move, and
-/// saying so is cheaper than pretending it does.** "Folding with a 2% window"
-/// describes the band of the square that receives folded material, and under
-/// the prototype's own noise a ±6% warp left one 2% wide. Under the
-/// foundation's, at the amplitude that reproduces the design's longest
-/// wavelength, folded material reaches **8.9%** into the square. The two
-/// figures cannot both be honoured with one constant, so the warp's own
-/// specification is honoured and the fold's description is re-measured
-/// (`the_fold_is_a_textured_band_and_not_a_pile_up`). Both numbers are
-/// re-measured on every run; neither is transcribed.
-pub(super) const WARP_AMPLITUDE: f64 = 0.1050;
+/// So the warp is a ladder this plate declares, built on the foundation's
+/// [`Warp`](crate::field::noise::Warp), and every one of §7.8's figures is a
+/// constant below rather than an arithmetic consequence:
+///
+/// | octave | frequency | wavelength @2048² | amplitude | @2048² |
+/// |---|---|---|---|---|
+/// | 0 | 2.30 | 890 px | 0.0600 | 123 px |
+/// | 1 | 6.90 | 297 px | 0.0288 | 59 px |
+/// | 2 | 20.70 | 99 px | 0.0138 | 28 px |
+/// | 3 | 62.10 | 33 px | 0.0066 | 14 px |
+///
+/// # The two constants that are not §7.8's, and how they were chosen
+///
+/// [`WARP_LACUNARITY`] and [`WARP_PERSISTENCE`] are this plate's, because §7.8
+/// gives an octave count and a longest-wavelength amplitude and says nothing
+/// about the ladder between them. They were chosen by measurement over a
+/// fourteen-point sweep of the spectrum against three statistics — the
+/// disc-space **bow** of a short axis-aligned segment, the share of the square
+/// that leaves a vertical edge tilted under 5°, and the **spread** a warp
+/// inflicts on a compact 30 px cluster of marks, which is what a constellation
+/// is. The full sweep is in the PR notes; the shape of it:
+///
+/// | ladder | finest λ | median bow of a 60 px edge | share under 2 px |
+/// |---|---|---|---|
+/// | no warp at all | — | 0.25 px | 93.6% |
+/// | `Noise::warp` at 0.105 (the first cut) | 168 px | 0.84 px | 85.9% |
+/// | equal gradient (`persistence = 1/3`) | 33 px | 1.59 px | 62.7% |
+/// | **shipped: lacunarity 3, persistence 0.48** | **33 px** | **4.15 px** | **16.3%** |
+///
+/// Those four rows are not remembered: all four ladders are measured side by
+/// side, every run, by
+/// `a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated`, which
+/// keeps the two rejected ones as controls (§11.8.1 rule 1).
+///
+/// **The obvious lever does not work, and that is the finding.** Setting
+/// `persistence = 1/lacunarity` gives every octave the same displacement
+/// *gradient*, which is the textbook fbm relationship and the natural
+/// prescription for "add fine octaves that bend edges without moving anything
+/// globally". Measured, it barely helps: the finest wavelength is already
+/// 33 px and a 60 px edge still bows only 1.59 px, because the equal-gradient
+/// rule leaves that octave with an amplitude of 4 px and **value noise does
+/// not saturate** — equal *peak* gradient is not equal *realised* bending. The
+/// lever that works is persistence **above** `1/lacunarity`, here 0.48 against
+/// 0.333.
+///
+/// # The trade-off, and where the line was drawn
+///
+/// The warp displaces **placement**, so fine octaves scatter marks locally,
+/// and the locality of a call-graph community is exactly what makes a
+/// constellation a figure rather than a web. Persistence is that dial, and it
+/// was expected to bind. **Measured, on real subjects, it does not**: over the
+/// candidate ladders `bat` holds 93–95 figures against the first cut's 98 and
+/// `kernel32` 10 against 11, with mean figure spans within 2%. A community
+/// spans 84–156 px on those subjects, and the octaves that bend a 60 px edge
+/// average out over that distance while the 890 px and 297 px octaves — which
+/// decide the differential at community scale — are unchanged. A synthetic
+/// 30 px cluster *does* spread 13% against the first cut's 10%, which is what
+/// made the trade-off look real; the constellations are not 30 px objects.
+/// `the_warp_does_not_scatter_the_constellations` holds the property against
+/// its own unwarped control.
+///
+/// Two other things move in the right direction at the same time: the ladder's
+/// **total** amplitude is 0.1093 against `Noise::warp`'s 0.1491, and its
+/// finest wavelength is 33 px against 168 px. The plate warps *less* overall
+/// and *more* where a viewer reads an edge.
+pub(super) const WARP: crate::field::noise::Warp = crate::field::noise::Warp {
+    amplitude: WARP_AMPLITUDE,
+    frequency: WARP_FREQUENCY,
+    lacunarity: WARP_LACUNARITY,
+    persistence: WARP_PERSISTENCE,
+    octaves: WARP_OCTAVES,
+};
+
+/// §7.8: **±6% at the longest wavelength.** Literally, with no normalisation
+/// to reason around — [`Warp`](crate::field::noise::Warp) is unnormalised for
+/// exactly this reason.
+pub(super) const WARP_AMPLITUDE: f64 = 0.06;
+
+/// Frequency of the longest wavelength, in periods across the unit square:
+/// 890 px at 2048², which is the scale the Milky Way's own shapes read at.
+///
+/// Inherited from `Noise::warp`'s primary bundle, so the composition's
+/// large-scale structure is the one already proofed.
+pub(super) const WARP_FREQUENCY: f64 = 2.3;
+
+/// §7.8: **four octaves.**
+pub(super) const WARP_OCTAVES: u32 = 4;
+
+/// Frequency ratio between octaves. Not §7.8's; see `WARP`.
+pub(super) const WARP_LACUNARITY: f64 = 3.0;
+
+/// Amplitude ratio between octaves. Not §7.8's; see `WARP`.
+///
+/// Deliberately **above** `1 / WARP_LACUNARITY` = 0.333: the equal-gradient
+/// ladder leaves the fine octaves too small to bend anything, which is the
+/// measurement in `WARP`'s table.
+pub(super) const WARP_PERSISTENCE: f64 = 0.48;
 
 // ---------------------------------------------------------------------------
 // The stipple budget (§12.3)
@@ -436,6 +564,21 @@ struct Figure {
     names: Vec<String>,
 }
 
+impl Figure {
+    /// The largest distance between two of this figure's stars, in unit-disc
+    /// coordinates (so 1.0 is the star field's radius).
+    fn span(&self) -> f64 {
+        let mut worst = 0.0_f64;
+        for (index, left) in self.points.iter().enumerate() {
+            for right in &self.points[index + 1..] {
+                let (dx, dy) = (right.0 - left.0, right.1 - left.1);
+                worst = worst.max((dx * dx + dy * dy).sqrt());
+            }
+        }
+        worst
+    }
+}
+
 impl Sky {
     /// Build every mark, in unit-disc coordinates.
     fn build(features: &Features, opts: &RenderOpts) -> Result<Self, RenderError> {
@@ -445,10 +588,7 @@ impl Sky {
         })?;
         let map = AddressMap::from_sections(&features.container.sections);
         let axis = Axis::build(&runs, features.input.file_size);
-        let projection = Projection::new(
-            Noise::from_seed(&seeds.layer_seed(LAYER_WARP)),
-            WARP_AMPLITUDE,
-        );
+        let projection = Projection::new(Noise::from_seed(&seeds.layer_seed(LAYER_WARP)), WARP);
         let packing = packing_spans(features, &map)?;
         let field = ToneField::build(&axis, &runs, &features.bytes.entropy, &packing);
         let jitter = seeds.noise(LAYER_JITTER);
@@ -739,6 +879,18 @@ pub struct SkyStats {
     pub thunks: usize,
     /// Constellation figures the cut left, before the label cap.
     pub figures: usize,
+    /// Stars those figures join.
+    pub figure_stars: usize,
+    /// Mean figure **span** — the largest distance between two of a figure's
+    /// own stars — in ten-thousandths of the star field's radius.
+    ///
+    /// The number the warp's spectrum trades against (see `WARP`): a warp
+    /// with fine octaves bends the fold's boundaries into coastlines, and the
+    /// same fine octaves scatter the members of a call-graph community, which
+    /// is what turns a figure into a web. Reported so the trade-off is a
+    /// measurement rather than an impression, and asserted by
+    /// `the_warp_does_not_scatter_the_constellations`.
+    pub mean_figure_span_bp: u32,
     /// Names actually set, which is `min(figures, 10)` before collisions.
     pub labels: usize,
     /// Stipple candidates the render will draw.
@@ -777,8 +929,20 @@ pub fn describe(features: &Features, opts: &RenderOpts) -> Result<SkyStats, Rend
     let code_share_bp = (sky.axis.code_share() * 10_000.0).round().max(0.0) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let mean_tone_bp = (sky.field.mean() * 10_000.0).round().max(0.0) as u32;
+    let figure_stars: usize = sky.figures.iter().map(|figure| figure.points.len()).sum();
+    let mean_span = if sky.figures.is_empty() {
+        0.0
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let count = sky.figures.len() as f64;
+        sky.figures.iter().map(Figure::span).sum::<f64>() / count
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let mean_figure_span_bp = (mean_span * 10_000.0).round().max(0.0) as u32;
     Ok(SkyStats {
         stars: sky.stars.len(),
+        figure_stars,
+        mean_figure_span_bp,
         by_magnitude,
         thunks: sky.thunks.len(),
         figures: sky.figures.len(),
@@ -1235,7 +1399,7 @@ fn draw_labels(canvas: &mut Canvas, sky: &Sky, ink: &Ink, frame: Frame) {
             canvas.fill_path(&path, ink.paper_at(0.80));
         }
         if let Some(path) = font::text_path(&name, origin, cap) {
-            canvas.stroke_path(&path, ink.paper.to_color(), stroke * 3.2);
+            canvas.stroke_path(&path, ink.paper.to_color(), stroke * LABEL_HALO_MULTIPLE);
             canvas.stroke_path(&path, ink.ink, stroke);
         }
     }

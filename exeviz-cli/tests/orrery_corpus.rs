@@ -33,13 +33,36 @@ use exeviz_render::plates::{orrery, Orrery};
 
 use support::{all_fixtures, assert_exit, fixture, fixtures_dir, CAP_SIZE_WITNESSES};
 
-/// §11.3's fast set — the fixtures every plate renders on every PR, which is
-/// the population the witness list must be complete over.
+/// §11.3's fast set — the four fixtures every plate renders on every PR.
 const FAST_FIXTURES: [&str; 4] = [
     "elf/elf64-x86_64-dyn.elf",
     "elf/elf64-x86_64-codegen.elf",
     "elf/elf64-x86_64-sparse.elf",
     "pe/pe64-x86_64.exe",
+];
+
+/// **Every fixture the golden plan renders this plate at**, which is the
+/// population the witness list must be complete over — the fast four plus
+/// §11.3's six full-set fixtures plus the 2048² fixture.
+///
+/// Review F9: the completeness sweep used to cover the fast four while the
+/// harness's `new_report` clause, which is what actually emits provenance
+/// rows, runs over the whole plan. A full-set-only fixture whose report varied
+/// with the canvas would have gained a row on regeneration and gone
+/// unwitnessed. `describe` does not rasterise, so covering the plan costs
+/// almost nothing.
+const PLAN_FIXTURES: [&str; 11] = [
+    "elf/elf64-x86_64-dyn.elf",
+    "elf/elf64-x86_64-codegen.elf",
+    "elf/elf64-x86_64-sparse.elf",
+    "pe/pe64-x86_64.exe",
+    "elf/elf64-x86_64-so.elf",
+    "elf/elf64-x86_64-so-noentry.elf",
+    "elf/elf64-x86_64-static-stripped.elf",
+    "elf/elf64-x86_64-pie-unstripped.elf",
+    "elf/elf32-i386-dyn.elf",
+    "pe/pe32-i386.dll",
+    "pe/pe64-x86_64-packed.exe",
 ];
 
 /// Analyse one fixture, or `None` for an input §9.1 refuses to identify.
@@ -58,9 +81,9 @@ fn analyze(relative: &str) -> Option<exeviz_core::features::Features> {
 ///
 /// `CAP_SIZE_WITNESSES` is the list that puts those rows in the table, and a
 /// list is only as good as the thing that keeps it complete. This is that
-/// thing: every fast-set fixture is described at 512² and at 2048² — which
-/// builds the whole sky and skips only the rasterising — and a fixture whose
-/// two answers differ must be declared.
+/// thing: **every fixture the golden plan renders this plate at** is described
+/// at 512² and at 2048² — which builds the whole sky and skips only the
+/// rasterising — and a fixture whose two answers differ must be declared.
 ///
 /// The reverse is checked too, in the golden harness
 /// (`every_cap_size_witness_is_committed_at_both_sizes_and_they_disagree`): a
@@ -72,7 +95,8 @@ fn analyze(relative: &str) -> Option<exeviz_core::features::Features> {
 #[test]
 fn every_fixture_whose_cap_report_varies_with_size_is_a_declared_witness() {
     let mut varying = 0;
-    for name in FAST_FIXTURES {
+    let mut swept = 0;
+    for name in PLAN_FIXTURES {
         let Some(features) = analyze(name) else {
             continue;
         };
@@ -82,6 +106,7 @@ fn every_fixture_whose_cap_report_varies_with_size_is_a_declared_witness() {
         let large = orrery::describe(&features, &RenderOpts::new(2_048, true))
             .expect("the sky describes")
             .caps;
+        swept += 1;
         if small == large {
             continue;
         }
@@ -96,10 +121,19 @@ fn every_fixture_whose_cap_report_varies_with_size_is_a_declared_witness() {
             large.names()
         );
     }
+    eprintln!(
+        "orrery: {swept} of {} plan fixtures describe; {varying} vary with the canvas",
+        PLAN_FIXTURES.len()
+    );
+    assert!(
+        swept >= 10,
+        "only {swept} of the plan's fixtures could be described, so the sweep is narrower than \
+         the plan it guards"
+    );
     assert!(
         varying > 0,
-        "no fast-set fixture's cap report varies with the canvas, so the witness list is \
-         unnecessary and should be deleted rather than kept as decoration"
+        "no fixture in the golden plan has a cap report that varies with the canvas, so the \
+         witness list is unnecessary and should be deleted rather than kept as decoration"
     );
 }
 

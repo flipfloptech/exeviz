@@ -1454,6 +1454,12 @@ fn flatness_header() -> String {
      # 512² renders of the fixture corpus, which is a different and much smaller subject,\n\
      # so they are not the same numbers and are not meant to be.\n\
      #\n\
+     # A plate that does NOT sit near its §11.11.2 row owes an explanation, and the\n\
+     # explanation lives with the plate. `orrery` measures roughly twice its prototype\n\
+     # row at 2048²; the attribution — measured constant by constant, and it is the\n\
+     # stipple's 26-66%% ink band rather than the stars or the tone — is in that plate's\n\
+     # module documentation under \"Flatness\".\n\
+     #\n\
      # plate        fixture                                             M       F%  blocks  live\n"
         .to_owned()
 }

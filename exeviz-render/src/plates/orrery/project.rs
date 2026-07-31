@@ -23,7 +23,7 @@
 use exeviz_core::features::{ByteClass, ClassRun};
 
 use crate::field::hilbert;
-use crate::field::noise::{fold_unit, Noise};
+use crate::field::noise::{fold_unit, Noise, Warp};
 
 /// Hilbert order of the fold (§7.8 stage 2): a 4096² lattice.
 ///
@@ -214,14 +214,27 @@ impl Axis {
 /// disc.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Projection {
-    warp: Noise,
-    amplitude: f64,
+    noise: Noise,
+    warp: Warp,
 }
 
 impl Projection {
     /// The projection for one render's `"warp"` layer (§6.1).
-    pub(super) fn new(warp: Noise, amplitude: f64) -> Self {
-        Projection { warp, amplitude }
+    pub(super) fn new(noise: Noise, warp: Warp) -> Self {
+        Projection { noise, warp }
+    }
+
+    /// Stages 2 and 4 **without** stage 3 — the unwarped placement.
+    ///
+    /// Not a code path the plate draws through: it exists so the warp can be
+    /// measured against its own absence, which is the only way to assert that
+    /// stage 3 is applied to the *placement* rather than to the density sample
+    /// (§7.8's own rejected variant, and the defect review F1 found shipping
+    /// with no guard at all).
+    #[cfg(test)]
+    pub(super) fn place_unwarped(t: f64, jitter: (f64, f64)) -> (f64, f64) {
+        let (u, v) = Projection::fold(t, jitter);
+        to_disc(u, v)
     }
 
     /// Stage 2 alone: axis position → unit square, before the warp.
@@ -253,7 +266,7 @@ impl Projection {
     /// Stage 3: displace the square by the warp and fold what leaves it back
     /// in (§7.8).
     pub(super) fn warp_point(&self, u: f64, v: f64) -> (f64, f64) {
-        let (wx, wy) = self.warp.warp(u, v, self.amplitude);
+        let (wx, wy) = self.warp.displace(self.noise, u, v);
         (fold_unit(wx), fold_unit(wy))
     }
 

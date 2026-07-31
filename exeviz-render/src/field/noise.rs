@@ -222,6 +222,144 @@ impl Noise {
     }
 }
 
+/// A domain warp with a **declared octave ladder** — the general form of
+/// [`Noise::warp`], and the one a plate uses when §7 names an octave count.
+///
+/// [`Noise::warp`] is one fixed spectrum: `a·fbm(2.3, 3) + 0.42a·fbm(6.1, 2)`,
+/// which is five octave draws per axis at frequencies 2.3, 4.6, 6.1, 9.2 and
+/// 12.2, with `fbm`'s own normalisation folded in. That is a fine warp and it
+/// stays, because cartography's §7.10 domain warp is specified as one number
+/// ("±7.5%") and has no octave count to honour. It is the wrong shape for a
+/// plate whose §7 subsection specifies the ladder, for three reasons that only
+/// became visible under review:
+///
+/// * **the octave count is not a parameter**, so a design that says "four
+///   octaves" cannot be implemented;
+/// * **`fbm`'s normalisation makes the amplitude mean something else** — the
+///   longest wavelength carries `a / 1.75`, not `a`, so "±6% at the longest
+///   wavelength" is not `a = 0.06`;
+/// * **the finest wavelength is fixed** at `frequency × 2` of the second
+///   bundle, and the finest wavelength is what decides whether a straight edge
+///   in the source is left straight.
+///
+/// The last one is the substantive one. A displacement field is *locally
+/// affine* well below its own finest wavelength, and an affine map takes a
+/// straight line to a straight line: a warp whose finest octave is 168 px at
+/// 2048² translates and gently bows a 100 px edge, and does not crinkle it.
+/// So a plate that needs a fold's lattice boundaries to read as coastlines has
+/// to reach octaves at the scale a viewer reads the boundary, and that is a
+/// choice about the *spectrum*, not about the amplitude.
+///
+/// # The ladder
+///
+/// ```text
+/// dx = Σ_k  A_k · signed(f_k·x + k·S,      f_k·y − k·S)
+/// dy = Σ_k  A_k · signed(f_k·x + k·S + Y0, f_k·y − k·S + Y1)
+/// A_k = amplitude · persistence^k          f_k = frequency · lacunarity^k
+/// ```
+///
+/// **Unnormalised, deliberately**: `amplitude` is the displacement amplitude of
+/// the *longest wavelength*, which is how §7 states it, so a plate's constant
+/// and the design's sentence are the same number. The total is up to
+/// `amplitude · Σ persistence^k`, which [`Warp::total_amplitude`] reports.
+///
+/// **`persistence = 1 / lacunarity` gives every octave the same displacement
+/// *gradient*** — and the gradient, not the amplitude, is what tilts an edge.
+/// That is the standard fbm relationship (½ and 2) generalised, and it is what
+/// lets a plate add fine octaves that bend boundaries without moving anything
+/// at the scale of the composition.
+///
+/// Everything here is arithmetic over [`Noise::signed`]; no transcendental, no
+/// allocation, and a fixed octave count rather than a convergence (§10
+/// mechanism 4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Warp {
+    /// Displacement amplitude of the longest wavelength, in the caller's own
+    /// coordinate units.
+    pub amplitude: f64,
+    /// Frequency of the longest wavelength, in periods per unit of the
+    /// caller's coordinates.
+    pub frequency: f64,
+    /// Frequency ratio between successive octaves.
+    pub lacunarity: f64,
+    /// Amplitude ratio between successive octaves.
+    pub persistence: f64,
+    /// How many octaves. A fixed count, never a convergence.
+    pub octaves: u32,
+}
+
+/// Per-octave coordinate shift, so two octaves never share a lattice
+/// alignment. The same constant [`Noise::fbm`] uses, for the same reason.
+const WARP_SHIFT: f64 = 37.19;
+
+/// Fixed offsets that decorrelate the `y` displacement from the `x` one.
+const WARP_DECORRELATE: (f64, f64) = (5.5, -2.2);
+
+impl Warp {
+    /// The displaced point `(x + dx, y + dy)`.
+    #[must_use]
+    pub fn displace(self, noise: Noise, x: f64, y: f64) -> (f64, f64) {
+        let (mut dx, mut dy) = (0.0, 0.0);
+        let mut amplitude = self.amplitude;
+        let mut frequency = self.frequency;
+        for octave in 0..self.octaves {
+            let shift = f64::from(octave) * WARP_SHIFT;
+            let (sx, sy) = (x * frequency + shift, y * frequency - shift);
+            dx += amplitude * noise.signed(sx, sy);
+            dy += amplitude * noise.signed(sx + WARP_DECORRELATE.0, sy + WARP_DECORRELATE.1);
+            amplitude *= self.persistence;
+            frequency *= self.lacunarity;
+        }
+        (x + dx, y + dy)
+    }
+
+    /// The `octaves` amplitudes, longest wavelength first.
+    #[must_use]
+    pub fn amplitudes(self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.octaves as usize);
+        let mut amplitude = self.amplitude;
+        for _ in 0..self.octaves {
+            out.push(amplitude);
+            amplitude *= self.persistence;
+        }
+        out
+    }
+
+    /// The `octaves` frequencies, longest wavelength first.
+    #[must_use]
+    pub fn frequencies(self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.octaves as usize);
+        let mut frequency = self.frequency;
+        for _ in 0..self.octaves {
+            out.push(frequency);
+            frequency *= self.lacunarity;
+        }
+        out
+    }
+
+    /// Largest displacement the ladder can produce on one axis, if every
+    /// octave saturated and agreed — `amplitude · Σ persistence^k`.
+    #[must_use]
+    pub fn total_amplitude(self) -> f64 {
+        self.amplitudes().iter().sum()
+    }
+
+    /// The finest wavelength in the ladder, in the caller's coordinate units.
+    ///
+    /// The number that decides whether a straight edge stays straight: the
+    /// field is locally affine well below half of it.
+    #[must_use]
+    pub fn finest_wavelength(self) -> f64 {
+        self.frequencies().last().map_or(f64::INFINITY, |f| {
+            if *f > 0.0 {
+                1.0 / f
+            } else {
+                f64::INFINITY
+            }
+        })
+    }
+}
+
 /// Reflect a coordinate into `[0, 1]` — the [`Noise::warp`] companion §7.8
 /// asks for by name.
 ///
@@ -248,11 +386,24 @@ impl Noise {
 /// measure-preserving: no interval is compressed, so a uniform density stays
 /// uniform except where two preimages overlap, which is the rim.
 ///
-/// **The 2% is a measurement, not a parameter of this function.** It is the
-/// width of the band that receives folded material, which is set by the
-/// caller's warp amplitude; §7.8's own figure is quoted against its ±6% warp,
-/// and a plate that changes its amplitude re-measures it
-/// (`orrery::the_fold_leaves_the_two_percent_rim_the_design_measured`).
+/// **This function has no window parameter, and that is a choice a caller
+/// inherits rather than a fact about §7.8.** The design's phrase — "folding
+/// with a 2% window" — reads two ways, and both are live:
+///
+/// * as an **outcome**: the width of the band that ends up receiving folded
+///   material, set by the caller's warp amplitude and spectrum. On that
+///   reading the sentence sits in the same grammatical slot as "the outermost
+///   11%" two clauses earlier, which is plainly a measured band.
+/// * as a **parameter of the fold operator**: a 2%-wide transition over which
+///   the reflection is blended rather than creased. That is a real technique
+///   and would also produce "a soft textured edge".
+///
+/// This function implements the first reading — a hard reflection — and the
+/// orrery, the only caller today, records *why it read the sentence that way*
+/// and re-measures the resulting band (§7.8's stage 3 in
+/// `plates::orrery`). The interpretation belongs to the plate; what lives here
+/// is the operator. A caller that wants the second reading needs a different
+/// function, and this one does not pretend to be it.
 ///
 /// A non-finite coordinate comes back as `0.5` rather than propagating a NaN
 /// into a lattice index.

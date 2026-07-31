@@ -2115,6 +2115,18 @@ serves rather than being restated in the workflow. The nightly leg runs it uncon
 catches anything that went stale between bumps. A golden failure in the nightly set blocks the
 release, not the next PR.
 
+**What a 512² golden cannot see, stated so no plate relies on it.** The fast set is a regression net
+for *composition*, not for detail: at 512² a feature that is 40 px across at 2048² is ten pixels, and
+one that is 12 px is three. PR 14 found this the expensive way — girih's corner medallion was drawn as
+a pinwheel of eight severed bars instead of a woven octagram, at all four corners of every panel, and
+**no pixel golden, no provenance golden and no flatness row moved**, because at the golden size the
+whole medallion is a thirty-pixel blob. The gate could not see it either: re-freezing after the fix
+moved `M` by 0.2–1.6 on a metric whose block edge at 512² is four pixels. The two mechanisms that do
+catch this class are a 2048² render a human looks at (§7.2.5's print proof, per plate, before its
+goldens are cut) and a **property test on the geometry** rather than on the picture — for girih, a
+connected-component count of the knot's ink, which is one piece when it is woven and eight when it is
+not. A plate whose fine detail matters owes itself one of those; the golden set is not it.
+
 The pixel table records what it was regenerated under, in a stamp the regeneration writes:
 `# regenerated at analysis_version N normalization_version M rows R digest D`, where the digest is
 BLAKE3 over those constants and every row of the table. An earlier draft of this sentence asked for
@@ -2144,6 +2156,43 @@ On the stripped/unstripped fixture pair (deterministic, so thresholds are stable
 ### 11.8 Unit and property tests
 
 Hilbert `d2xy` bijectivity/adjacency/locality (§7.3.1); integer-entropy vs float reference (±1 quantum) and `LOG2Q` table regeneration; **value-curve mean/MAD against a rational reference implementation, including the extremal case `n = 2, {0, 255}`, which must produce exactly 255 and must not be asserted to saturate** (§3.4.1); RLE gap-free invariant (Σ lengths == file size); `finalize()` ordering and index-assignment; schema-walk no-floats test; declared-field-order test; `u16` texture-bound proofs as debug asserts + tests; serial-vs-parallel byte-pass equality; **every committed numeric table regenerated and compared** (`LOG2Q`, the CIE/Michel-Lévy table, the sRGB encode table, the cos/sin and sine tables — §10.11); **girih's tiling closure** (every merged zonogon is regular to the last bit, every strap crossing is an edge midpoint shared exactly, the weave two-colouring alternates along every strand); **loom's binding identity** (`rise = shafts/2`, advance coprime with shaft count); **murmuration's spacing invariance** (the same rules at two flock sizes produce the same dimensionless statistics).
+
+#### 11.8.1 Conventions for a plate's own tests (Phase B)
+
+Five rules, all of them learned from the first Phase-B plate's review rather than proposed in advance,
+and all of them cheap. The ten plates that follow inherit them; a reviewer is entitled to ask for each
+one by name.
+
+1. **An assertion is mutation-checked, and the mutation is named in the doc comment.** Revert the
+   mechanism the test defends, watch the test fail, and record what the failing numbers were — girih's
+   bow-tie test says "62 / 39 / 17 self-intersecting faces with the splitting removed" and its knot
+   test says "15 components with the runs' pen". A test whose failure mode nobody has observed is a
+   test nobody has read. This is also the only reliable way to catch the *nearly vacuous* assertion:
+   girih shipped one that filtered self-intersecting faces to positive-area ones, which hid 62 of 62
+   defects at `m = 4`, and it passed every day until someone reverted the fix.
+2. **A test is named for the mechanism it defends, and only that one.** Two guards that fail
+   differently need two tests: girih's `C(q,2)` completeness guard is caught by its consequence (two
+   tiles at one centroid) and its stray-line guard is not, so the second gets a direct unit test on a
+   hand-built input plus an A/B on the output it changes. A test named after a failure it cannot
+   reproduce is worse than no test, because it is *credited* as coverage.
+3. **A cap you cannot report is a cap you must prove cannot bind.** §12.3's `exeviz:caps` needs a
+   channel the `Plate` trait does not have yet, so a plate that declares caps and cannot report them
+   ships a test that drives its densest reachable parameters and asserts the caps stay clear (girih:
+   26% / 19% / 19% of its three limits, failing if any reaches 90%). The day a plate can hit a cap is
+   the day CI says so, rather than the day someone reads a `tEXt` chunk that was never written.
+4. **A plate ported from a prototype gets a parameter-reconstruction check.** Hold *every* parameter at
+   the prototype's value — including the ones the design deliberately changed, reconstructed from a
+   pinned identity — run the shipped geometry over them, and assert the prototype's published figures.
+   Girih's reproduces §7.14's `ls` tally to the tile (872 / 250 / 5 at merge tolerance 0.183). The
+   check that does *not* discriminate, and which that one replaced, is comparing the shipped panel's
+   tally against the prototype's: those tallies are set by parameters the port did not change, and
+   their ensemble spread over offset draws is ±3% on totals and 6–71 on great polygons, so agreement
+   there is evidence of nothing.
+5. **Sweep the parameter rectangle, not the point today's subjects land on.** A branch no fixture
+   reaches is a branch that ships untested: girih's medallion narrows its strap in roughly half of its
+   reachable band/radius grid and *no* corpus or dogfood subject enters that region, which is exactly
+   where its second defect lived. Where the parameters are a small rectangle, walk a grid over it and
+   assert the invariant at every point.
 
 ### 11.9 CI golden/version rule, and what it costs at twelve plates
 
@@ -2391,6 +2440,14 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 | murmuration | 20,000 birds, 65,536 springs, 14 trail positions | (`instr_count` desc, `entry_va` asc); (`count` desc, from asc, to asc) |
 
 No render dimension scales unboundedly with input size, and every cap above has a total order, so a cap binding is a deterministic event rather than a scheduler-dependent one (§10.10).
+
+**Reporting a cap needs a channel the `Plate` trait does not have.** `Plate::render` returns a
+`Pixmap` and nothing else, so no plate can currently populate `exeviz:caps`; the tapestry and girih
+both compute their cap names and neither writes them. Closing that is one `FOUNDATION_VERSION` event —
+a `RenderOutput`, or a caps out-parameter — and it should land **before the first plate whose caps can
+actually bind**: `orrery` (65,536 stars), `murmuration` (20,000 birds, 65,536 springs) and
+`cartography` (8,192 roads). Until then, a plate that declares caps carries §11.8.1 rule 3's test
+instead: prove the cap cannot bind at any reachable parameter, and fail when that stops being true.
 
 ### 12.4 Sidecar sizing (honest numbers)
 

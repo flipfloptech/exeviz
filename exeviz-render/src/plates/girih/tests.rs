@@ -881,14 +881,21 @@ fn no_cap_can_bind_at_the_shipped_parameter_range() {
 /// had been transcribed wrongly, the tiling would land somewhere else in that
 /// ensemble.
 ///
-/// It lands on the prototype's published figures: `m = 5`, **866 rhombi, 252
-/// hexagons, 5 decagons** against §7.14's 872 / 250 / 5. The decagon count is
-/// the discriminating digit — the ensemble spread for great polygons at these
-/// parameters is 0–5 — and the rhombi agree to 0.7%.
+/// It lands on the prototype's published figures **exactly**: `m = 5`, **872
+/// rhombi, 250 hexagons, 5 decagons**, which is §7.14's tally to the tile.
 ///
-/// What it proves: the geometry ported faithfully. What it does not: anything
-/// about the shipped panels, which use §7.14's offsets and are *supposed* to
-/// differ.
+/// Getting there took one more parameter than the first version of this test
+/// used, and review found it: the merge tolerance. Hard-coding "peak entropy =
+/// 1.0" saturates it at 0.22 and lands on 866 / 252 / 5 — close, and not the
+/// same tiling. `ls`'s own peak section entropy is 2,718 / 4,096 = 0.6636,
+/// which gives `0.09 + 0.14 × 0.6636 = 0.1829` — **PROTO-10's published 0.183**
+/// — and at that tolerance this crate's tiling is the prototype's, tile for
+/// tile. So the check now pins four numbers rather than three, and asserts
+/// equality rather than a 2% band.
+///
+/// What it proves: the multigrid, the clustering and both guards ported
+/// faithfully. What it does not: anything about the shipped panels, which use
+/// §7.14's offsets and are *supposed* to differ.
 #[test]
 fn the_prototypes_parameters_reproduce_the_prototypes_published_tiling() {
     // `/usr/bin/ls` as PR 10's gallery analysed it: 195,312 bytes, 327
@@ -907,6 +914,10 @@ fn the_prototypes_parameters_reproduce_the_prototypes_published_tiling() {
     const FINGERPRINT: &str = "35badfc72afe13042dcf09979d8246487369775530faaaaba3b230ddd2631cd2";
     const FUNCTIONS: f64 = 327.0;
     const WIDEST_FAN_OUT: usize = 65;
+    /// `ls`'s peak section entropy, `bits × 512` (§3.4) — `.rodata`'s. The
+    /// merge tolerance is the one parameter of the four that is *not*
+    /// saturated on this subject, so it has to be the real one.
+    const PEAK_ENTROPY_Q: f64 = 2_718.0;
     /// The prototype's symmetry-order table, in `fingerprint[16]` order.
     const GRID_CHOICES: [usize; 8] = [5, 6, 5, 4, 5, 4, 6, 5];
 
@@ -942,7 +953,11 @@ fn the_prototypes_parameters_reproduce_the_prototypes_published_tiling() {
 
     // The prototype's density and tolerance, which are also this build's.
     let across = tiles_across(FUNCTIONS as usize);
-    let merge_tol = merge_tolerance(1.0, grids);
+    let merge_tol = merge_tolerance(PEAK_ENTROPY_Q / 4096.0, grids);
+    assert!(
+        (merge_tol - 0.183).abs() < 5e-4,
+        "the reconstructed tolerance is {merge_tol}, not PROTO-10's 0.183"
+    );
     let reach = across * PANEL_REACH + 2.0;
     let tiling = tiling::build(grids, &offsets, reach * (1.0 + FOCUS_SLACK), merge_tol);
 

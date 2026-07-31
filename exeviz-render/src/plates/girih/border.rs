@@ -111,6 +111,7 @@ type MedallionCrossing = (usize, f64, Point, (f64, f64), (f64, f64));
 type Side = (Point, (f64, f64), (f64, f64));
 
 /// The two strokes and the two overshoots every border mark is drawn with.
+#[derive(Clone)]
 struct Pen {
     outline: Stroke,
     fill: Stroke,
@@ -126,6 +127,28 @@ fn stroke_strand(canvas: &mut Canvas, pen: &Pen, points: &[Point], ink: &Ink) {
 
 fn fill_strand(canvas: &mut Canvas, pen: &Pen, points: &[Point], ink: &Ink) {
     if let Some(path) = polyline_path(points) {
+        canvas.stroke_path_with_stroke(&path, ink.border_band, &pen.fill);
+    }
+}
+
+/// The same, for a strand that closes on itself — the octagram's squares.
+///
+/// A **closed** path, so tiny-skia mitres the join where the ring meets its own
+/// start. Stroked as an open polyline it butt-caps there instead, and the two
+/// caps meet at 90° leaving a half-covered pixel at one corner of each square:
+/// invisible at the shipped proportions, and enough to make "is the corner
+/// continuous ink" unanswerable, which is how it was found.
+fn stroke_ring(canvas: &mut Canvas, pen: &Pen, ring: &[Point], ink: &Ink) {
+    let corners = &ring[..ring.len().saturating_sub(1)];
+    if let Some(path) = polygon_path(corners) {
+        canvas.stroke_path_with_stroke(&path, ink.band_edge, &pen.outline);
+    }
+}
+
+/// See [`stroke_ring`].
+fn fill_ring(canvas: &mut Canvas, pen: &Pen, ring: &[Point], ink: &Ink) {
+    let corners = &ring[..ring.len().saturating_sub(1)];
+    if let Some(path) = polygon_path(corners) {
         canvas.stroke_path_with_stroke(&path, ink.border_band, &pen.fill);
     }
 }
@@ -175,6 +198,15 @@ fn over_pass(canvas: &mut Canvas, pen: &Pen, at: Point, dir: (f64, f64), ink: &I
 ///
 /// The lap is cut to the slack between the two spans, so even the fill's
 /// overshoot stops short of the corner.
+///
+/// **The narrowing applies to the whole knot, squares included.** Review found
+/// the first version of this repair narrowing only the over-passes: inside the
+/// ~15% of the band/edge/radius rectangle where the cap binds, the squares were
+/// still stroked at the full width and an over-pass sized for the narrow one no
+/// longer covered them — seven components instead of one, which is the same
+/// defect one step further in. No corpus or dogfood subject reaches that region
+/// (`ls` is the closest at 0.40 px of headroom), which is exactly why it is
+/// worth closing rather than leaving to the next subject.
 fn medallion_pen(band: f64, edge: f64, radius: f64) -> Option<Pen> {
     let reach = 0.5 * MEDALLION_CROSSING_SPAN * radius;
     let sin_cross = libm::sin(MEDALLION_CROSSING_ANGLE);
@@ -199,9 +231,11 @@ fn medallion_pen(band: f64, edge: f64, radius: f64) -> Option<Pen> {
 /// A woven octagram: two squares at 45° to each other, interlaced. Eight
 /// crossings, so the alternation closes.
 ///
-/// The two squares are drawn at the border's own strap width; the over-passes
-/// get [`medallion_pen`], because the knot's crossings are an order of
-/// magnitude closer together than the runs'.
+/// Everything here is drawn with [`medallion_pen`]'s pen — squares and
+/// over-passes alike — because the knot's crossings are an order of magnitude
+/// closer together than the runs', and a strap the over-passes cannot cover is
+/// a strap the knot may not be drawn at. Only when there is no room to weave at
+/// all does the border's own width get used, for two plain squares.
 fn medallion(
     canvas: &mut Canvas,
     band: f64,
@@ -221,10 +255,10 @@ fn medallion(
         lap: 0.0,
         reach: 0.0,
     };
-    stroke_strand(canvas, &squares, &square_a, ink);
-    stroke_strand(canvas, &squares, &square_b, ink);
-    fill_strand(canvas, &squares, &square_a, ink);
-    fill_strand(canvas, &squares, &square_b, ink);
+    stroke_ring(canvas, &squares, &square_a, ink);
+    stroke_ring(canvas, &squares, &square_b, ink);
+    fill_ring(canvas, &squares, &square_a, ink);
+    fill_ring(canvas, &squares, &square_b, ink);
 
     let Some(knot) = medallion_pen(band, edge, radius) else {
         // No room to weave: two plain overlapping squares, which is a knot a
@@ -560,6 +594,87 @@ mod tests {
         components
     }
 
+    /// Maximal runs of non-strand pixels along a ring's own centreline.
+    ///
+    /// A correctly woven octagram gives **exactly 8** per square, and the count
+    /// is a property of the weave rather than of the proportions: each square
+    /// passes *under* at four of the eight crossings, and each of those shows
+    /// the over-strand's two outline edges crossing it. Anything that severs a
+    /// corner adds a run; anything that stops a strand going under removes one.
+    fn dark_runs(canvas: &Canvas, ring: &[Point], samples: usize) -> usize {
+        let size = canvas.size() as usize;
+        let pixels = canvas.pixmap().pixels();
+        let perimeter: f64 = ring.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
+        let mut runs = 0;
+        let mut previous_dark = false;
+        let mut first_dark = false;
+        for step in 0..samples {
+            #[allow(clippy::cast_precision_loss)]
+            let target = perimeter * step as f64 / samples as f64;
+            let mut walked = 0.0;
+            let mut point = ring[0];
+            for pair in ring.windows(2) {
+                let span = pair[0].distance(pair[1]);
+                if walked + span >= target {
+                    let t = if span > 0.0 {
+                        (target - walked) / span
+                    } else {
+                        0.0
+                    };
+                    point = Point::new(
+                        pair[0].x + (pair[1].x - pair[0].x) * t,
+                        pair[0].y + (pair[1].y - pair[0].y) * t,
+                    );
+                    break;
+                }
+                walked += span;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (x, y) = (
+                point.x.round().clamp(0.0, (size - 1) as f64) as usize,
+                point.y.round().clamp(0.0, (size - 1) as f64) as usize,
+            );
+            let colour = pixels[y * size + x].demultiply();
+            let dark = !(colour.red() > 150 && colour.green() > 150 && colour.blue() > 150);
+            if step == 0 {
+                first_dark = dark;
+            }
+            if dark && !previous_dark {
+                runs += 1;
+            }
+            previous_dark = dark;
+        }
+        if first_dark && previous_dark {
+            runs -= 1; // one run wrapped the ring's start
+        }
+        runs
+    }
+
+    /// Both squares' dark-run counts, for one drawn knot.
+    fn weave_counts(canvas: &Canvas, centre: Point, radius: f64) -> (usize, usize) {
+        let (square_a, square_b) = octagram(centre, radius);
+        (
+            dark_runs(canvas, &square_a, 1_500),
+            dark_runs(canvas, &square_b, 1_500),
+        )
+    }
+
+    /// Draw a knot the way the defect did: `pen` for everything.
+    fn draw_with_one_pen(canvas: &mut Canvas, pen: &Pen, centre: Point, radius: f64, ink: &Ink) {
+        let (square_a, square_b) = octagram(centre, radius);
+        stroke_ring(canvas, pen, &square_a, ink);
+        stroke_ring(canvas, pen, &square_b, ink);
+        fill_ring(canvas, pen, &square_a, ink);
+        fill_ring(canvas, pen, &square_b, ink);
+        weave(
+            canvas,
+            pen,
+            &octagram_crossings(&square_a, &square_b),
+            ink,
+            false,
+        );
+    }
+
     fn knot_canvas() -> (Canvas, Ink) {
         let mut canvas = Canvas::new(160).expect("a canvas");
         let ink = Ink::resolve(&SCHEMES[0]);
@@ -567,13 +682,24 @@ mod tests {
         (canvas, ink)
     }
 
-    /// **Issue 1's regression test.** The corner medallion is a woven octagram,
-    /// not a pinwheel of severed bars.
+    /// **The corner medallion is a woven octagram, not a pinwheel of severed
+    /// bars** (review round 1, Issue 1) **at every proportion the plate can
+    /// reach** (round 2, nit 1).
     ///
-    /// Both halves matter. The first draws the knot the way the plate does and
-    /// asserts its ink is *one* connected piece. The second draws the same knot
-    /// with the straight runs' pen — which is exactly the defect review found —
-    /// and asserts it falls apart, so the first half cannot pass vacuously.
+    /// Two measurements, because they see different failures, and each is
+    /// stated with the mutation it catches:
+    ///
+    /// * **dark runs along each square's centreline == 8.** Four under-crossings
+    ///   × the over-strand's two outline edges. Proportion-independent, and it
+    ///   is what catches a *severed corner*: the runs' pen — the original defect
+    ///   — gives 9 and 7.
+    /// * **connected components of strand ink == 1** at proportions where the
+    ///   two squares' bands overlap. It is what catches the *narrowing* defect,
+    ///   where the over-passes were cut back for coverage and the squares were
+    ///   not: 7 components against 1. (At thin bands a correct knot is
+    ///   legitimately 8 pieces — one arc per under-crossing per square — so this
+    ///   one is asserted only where a whole knot is one piece, and the sweep
+    ///   below uses the dark runs instead.)
     #[test]
     fn the_corner_medallion_is_one_woven_knot_and_not_eight_bars() {
         let (band, edge, radius) = KNOT;
@@ -586,30 +712,145 @@ mod tests {
             1,
             "the knot's ink is in pieces — an over-pass is erasing a corner"
         );
+        assert_eq!(weave_counts(&canvas, centre, radius), (8, 8));
 
-        // The defect, reproduced: the runs' pen weaving the knot's crossings.
-        let (mut broken, ink) = knot_canvas();
-        let (square_a, square_b) = octagram(centre, radius);
-        let runs_pen = Pen {
-            outline: band_stroke(band + 2.0 * edge),
-            fill: band_stroke(band),
-            lap: edge * LAP_EDGES,
-            reach: band * 1.5 + edge * 2.0,
-        };
-        stroke_strand(&mut broken, &runs_pen, &square_a, &ink);
-        stroke_strand(&mut broken, &runs_pen, &square_b, &ink);
-        fill_strand(&mut broken, &runs_pen, &square_a, &ink);
-        fill_strand(&mut broken, &runs_pen, &square_b, &ink);
-        weave(
-            &mut broken,
-            &runs_pen,
-            &octagram_crossings(&square_a, &square_b),
+        // The original defect: the straight runs' pen weaving the knot.
+        let (mut severed, ink) = knot_canvas();
+        draw_with_one_pen(
+            &mut severed,
+            &Pen {
+                outline: band_stroke(band + 2.0 * edge),
+                fill: band_stroke(band),
+                lap: edge * LAP_EDGES,
+                reach: band * 1.5 + edge * 2.0,
+            },
+            centre,
+            radius,
             &ink,
-            false,
         );
         assert!(
-            strand_components(&broken) > 1,
-            "the mutation did not break the knot, so the assertion above proves nothing"
+            strand_components(&severed) > 1 && weave_counts(&severed, centre, radius) != (8, 8),
+            "the severed-corner mutation did not break the knot, so the assertions above prove \
+             nothing"
+        );
+
+        // Inside the narrowing region — where the coverage cap cuts the strap
+        // back — the knot still weaves four-over-four.
+        let (fat, fat_edge, fat_radius) = (14.0, 4.2, 42.0);
+        let capped = medallion_pen(fat, fat_edge, fat_radius).expect("still a knot");
+        assert!(
+            f64::from(capped.fill.width) < fat,
+            "this parameter point is not inside the narrowing region"
+        );
+        let (mut narrowed, ink) = knot_canvas();
+        medallion(&mut narrowed, fat, fat_edge, centre, fat_radius, &ink, true);
+        assert_eq!(weave_counts(&narrowed, centre, fat_radius), (8, 8));
+        assert_eq!(strand_components(&narrowed), 1);
+    }
+
+    /// The whole band/edge/radius rectangle the plate can reach, not just the
+    /// corner of it today's subjects land in.
+    ///
+    /// The band is `min(0.17 · border width, 0.85 · the field's strap)` and the
+    /// radius is what the border band has left, so the reachable set is a
+    /// rectangle — and about a fifth of it narrows the strap. Every point of a
+    /// grid over it weaves four-over-four on both squares.
+    #[test]
+    fn every_reachable_knot_weaves_four_over_four() {
+        let mut narrowed = 0;
+        let mut total = 0;
+        for band_step in 0..5 {
+            for radius_step in 0..4 {
+                let band = 6.0 + f64::from(band_step) * 4.0;
+                let radius = 30.0 + f64::from(radius_step) * 12.0;
+                let edge = (band * 0.30).max(2.1);
+                let Some(knot) = medallion_pen(band, edge, radius) else {
+                    // No room to weave at all: two plain squares, which is a
+                    // knot a reader can still read.
+                    continue;
+                };
+                total += 1;
+                if f64::from(knot.fill.width) < band {
+                    narrowed += 1;
+                }
+                let mut canvas = Canvas::new(200).expect("a canvas");
+                let ink = Ink::resolve(&SCHEMES[0]);
+                canvas.fill(ink.border_ground);
+                let centre = Point::new(100.0, 100.0);
+                medallion(&mut canvas, band, edge, centre, radius, &ink, true);
+                assert_eq!(
+                    weave_counts(&canvas, centre, radius),
+                    (8, 8),
+                    "band {band}, edge {edge:.2}, radius {radius}: the knot does not weave \
+                     four-over-four"
+                );
+            }
+        }
+        assert!(total >= 12, "only {total} reachable points were tried");
+        assert!(
+            narrowed > 0,
+            "no point in the sweep exercised the narrowing branch, so it is untested"
+        );
+        eprintln!("girih: {narrowed} of {total} knot proportions narrow the strap");
+    }
+
+    /// **The pen covers the band it draws, over the whole reachable
+    /// rectangle** — the invariant review's second nit was about.
+    ///
+    /// The defect was a *wiring* one rather than an arithmetic one:
+    /// `medallion_pen` solved its coverage inequality for a narrowed strap and
+    /// the squares were still stroked at the full width, so inside the ~half of
+    /// this grid where the cap binds the over-passes were too short for the
+    /// strand they crossed. It is unrepresentable now — `medallion` derives the
+    /// squares' strokes and the over-passes' from **one** `Pen` — and what is
+    /// asserted here is the arithmetic that pen must satisfy at every point:
+    /// it narrows exactly when it must, and its reach covers whatever width it
+    /// settled on.
+    ///
+    /// The pixel side of the same property is
+    /// `every_reachable_knot_weaves_four_over_four`, which draws every one of
+    /// these points; eight of the sixteen narrow.
+    #[test]
+    fn the_knot_pen_covers_the_band_it_draws() {
+        let sin_cross = libm::sin(MEDALLION_CROSSING_ANGLE);
+        let mut narrowed = 0;
+        for band_step in 0..5 {
+            for radius_step in 0..4 {
+                let band = 6.0 + f64::from(band_step) * 4.0;
+                let radius = 30.0 + f64::from(radius_step) * 12.0;
+                let edge = (band * 0.30).max(2.1);
+                let Some(pen) = medallion_pen(band, edge, radius) else {
+                    continue;
+                };
+                // The pen stores its width as `f32`, and where the cap binds
+                // the inequality below is exactly tight, so both comparisons
+                // carry one f32 ulp of slack (~1e-6 at these magnitudes).
+                const ULP: f64 = 1e-5;
+                let drawn = f64::from(pen.fill.width);
+                let cover_limit = 2.0 * pen.reach * sin_cross - 2.0 * edge;
+                assert!(
+                    (drawn - band.min(cover_limit)).abs() < ULP,
+                    "band {band}, radius {radius}: the pen settled on {drawn}, not on \
+                     min(band, {cover_limit})"
+                );
+                assert!(
+                    pen.reach >= (drawn + 2.0 * edge) / (2.0 * sin_cross) - ULP,
+                    "band {band}, radius {radius}: reach {} does not cover the {drawn}-wide \
+                     strand it redraws",
+                    pen.reach
+                );
+                assert!(
+                    pen.reach + pen.lap < MEDALLION_CORNER_SPAN * radius,
+                    "band {band}, radius {radius}: the over-pass reaches the corner"
+                );
+                if drawn < band {
+                    narrowed += 1;
+                }
+            }
+        }
+        assert!(
+            narrowed > 0,
+            "the narrowing branch is not exercised by this grid"
         );
     }
 

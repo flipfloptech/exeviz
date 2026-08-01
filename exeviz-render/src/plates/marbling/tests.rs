@@ -536,7 +536,44 @@ fn a_drop_pushes_its_predecessor_into_an_annulus_of_its_own_area() {
 /// the inverse is exact **for any `f` whatsoever**.
 ///
 /// All three profiles, and the claim in three parts: `p·N` is unchanged (to
-/// the bit), `det J` is 1, and the round trip is the identity.
+/// the bit), the round trip is the identity, and `det J` is 1 — the last one
+/// away from the profile's own corners, for the reason below.
+///
+/// **Five grids, not one** ([`SHEAR_GRIDS`]). The first version of this test
+/// swept a single 48×48 grid at one angle with one difference step, and its
+/// `det J` leg **passed by luck of that grid**: a comb has a corner at every
+/// tine and another at every half period (the distance to the *nearest* tine
+/// turns around there), and a central difference that straddles a corner
+/// measures the corner rather than the map. Review moved the grid — on a map
+/// that is *exactly* area preserving in every one of these cases — and got
+/// `det J − 1` of 3.8e-1, 2.3e-2, 4.8e-2 and 1.4e0 against a 1e-6 assertion.
+/// Measured here by deleting the guard, worst over the sweep:
+///
+/// | grid | Tine | Comb | Wave |
+/// |---|---|---|---|
+/// | the baseline grid | 1.215e-9 | 2.818e-8 | 4.209e-10 |
+/// | origin + 1e-4 | 1.490e-9 | **1.608e-1** | 3.857e-10 |
+/// | step + 3% | 1.319e-9 | 2.637e-8 | 5.470e-10 |
+/// | angle + 0.01 rad | 1.325e-9 | **4.754e-2** | 3.890e-10 |
+/// | `h` = 1e-5 | 1.301e-7 | **1.435e0** | 2.180e-9 |
+///
+/// Three of review's four reproduce to within a factor of 2.4 and two of them
+/// to 3%; "step + 3%" does not fire on *this* grid, and that is the finding
+/// rather than a discrepancy — **whether a grid straddles a corner is luck**,
+/// which is why all five stay in the suite and the guard is by name rather
+/// than by tolerance. The comb is where it bites: it has a corner every
+/// **0.0065** of `s` — 154 per unit, ~300 across the interval this sweep
+/// covers — against the tine's one, which none of the five grids happens to
+/// land on, so the guard does nothing for the tine today and everything for
+/// the comb. (Review counted 77 corners per unit, one per `step`; there are
+/// two per period, because the distance to the *nearest* tine turns around at
+/// the half period as well.)
+///
+/// So the repair is the one this file already uses for the drop's centre:
+/// **exclude the singular points by name** ([`cusp_distance`]), and keep the
+/// two companion legs — which involve no derivative and are exact everywhere —
+/// on every sample. The excluded fraction is asserted, so the guard cannot
+/// hollow the test out: it skips **17 of 34,560** samples, 0.05%.
 ///
 /// Mutation: making `N` non-perpendicular — `nx: tx, ny: ty` in
 /// [`Gesture::shear`], which is the "obvious" reading of "the normal
@@ -572,47 +609,162 @@ fn the_shear_identity_holds_for_every_profile() {
             },
         ),
     ];
+    let mut sampled = 0_usize;
+    let mut skipped = 0_usize;
     for (name, profile) in profiles {
-        let gesture = Gesture::shear(0.7, profile);
-        let Gesture::Shear { tx, ty, nx, ny, .. } = gesture else {
-            unreachable!("shear() builds a shear");
-        };
-        let mut worst_axis = 0.0_f64;
-        let mut worst_trip = 0.0_f64;
-        let mut worst_det = 0.0_f64;
-        for i in 0..48 {
-            for j in 0..48 {
-                #[allow(clippy::cast_precision_loss)]
-                let (x, y) = (-0.2 + i as f64 * 0.03, -0.2 + j as f64 * 0.03);
-                let (fx, fy) = gesture.forward(x, y);
-                worst_axis = worst_axis.max(((fx * nx + fy * ny) - (x * nx + y * ny)).abs());
-                let (bx, by) = gesture.inverse(fx, fy);
-                worst_trip = worst_trip.max((bx - x).abs().max((by - y).abs()));
-                let det = det_jacobian(|x, y| gesture.forward(x, y), x, y, 1e-6);
-                worst_det = worst_det.max((det - 1.0).abs());
+        for grid in SHEAR_GRIDS {
+            let gesture = Gesture::shear(grid.angle, profile);
+            let Gesture::Shear { tx, ty, nx, ny, .. } = gesture else {
+                unreachable!("shear() builds a shear");
+            };
+            let mut worst_axis = 0.0_f64;
+            let mut worst_trip = 0.0_f64;
+            let mut worst_det = 0.0_f64;
+            for i in 0..48 {
+                for j in 0..48 {
+                    #[allow(clippy::cast_precision_loss)]
+                    let (x, y) = (
+                        grid.origin + i as f64 * grid.step,
+                        grid.origin + j as f64 * grid.step,
+                    );
+                    let (fx, fy) = gesture.forward(x, y);
+                    worst_axis = worst_axis.max(((fx * nx + fy * ny) - (x * nx + y * ny)).abs());
+                    let (bx, by) = gesture.inverse(fx, fy);
+                    worst_trip = worst_trip.max((bx - x).abs().max((by - y).abs()));
+                    // The central difference is a measurement of the *map*
+                    // only where the map is differentiable across the whole
+                    // stencil. `p·N` moves by at most `h` over the stencil, so
+                    // twice that is the guard.
+                    sampled += 1;
+                    if cusp_distance(profile, x * nx + y * ny) <= 2.0 * grid.h {
+                        skipped += 1;
+                        continue;
+                    }
+                    let det = det_jacobian(|x, y| gesture.forward(x, y), x, y, grid.h);
+                    worst_det = worst_det.max((det - 1.0).abs());
+                }
             }
+            let where_ = format!("{name} on {}", grid.name);
+            // One ULP, not zero: `p·N` is invariant in exact arithmetic and
+            // the *computed* coordinate carries the rounding of one
+            // multiply-add. The round trip below is what that rounding costs.
+            assert!(
+                worst_axis <= 4.0 * f64::EPSILON,
+                "p·N moved by {worst_axis:.3e} under {where_}"
+            );
+            // The bound is the *conditioning* of the profile, not slop: a comb
+            // whose kernel is 0.3 sheets tall over a 0.01-sheet λ has a slope
+            // of 30, so the one-ULP wobble in `p·N` above comes back
+            // multiplied by it. Measured over the whole sweep: 1.110e-16
+            // (Tine), 4.663e-15 (Comb), 5.551e-17 (Wave).
+            assert!(
+                worst_trip < 1e-13,
+                "round trip moved a point by {worst_trip:.3e} under {where_}"
+            );
+            // **The bound scales with `h²`, because the residual is the
+            // difference scheme rather than the map.** A central difference
+            // truncates at `(h²/6)·|f'''|`, and near a tine `f'''` is set by
+            // the kernel's λ (1.8e6 at λ = 0.01), not by anything the guard
+            // can exclude. Measured across the sweep, worst `|det J − 1|`:
+            //
+            //   Tine  1.2e-9  → 1.3e-7   (×107 for ×10 in h)
+            //   Comb  2.8e-8  → 2.5e-6   (×88)
+            //   Wave  4.2e-10 → 2.2e-9   (×5, round-off rather than
+            //                             truncation — a sine has no corner)
+            //
+            // Two of the three scale as `h²` to within 12%, which is what says
+            // the residual is the scheme. The bound keeps a ~40× margin at
+            // both steps.
+            let tolerance = 1e-6 * (grid.h / 1e-6) * (grid.h / 1e-6);
+            assert!(
+                worst_det < tolerance,
+                "det J off by {worst_det:.3e} against {tolerance:.1e} under {where_}"
+            );
+            // T ⟂ N exactly, which is the hypothesis the three above rest on.
+            assert!(tx * nx + ty * ny == 0.0, "T·N = {}", tx * nx + ty * ny);
         }
-        // One ULP, not zero: `p·N` is invariant in exact arithmetic and the
-        // *computed* coordinate carries the rounding of one multiply-add. The
-        // round trip below is what that rounding costs, and it is 1e-16.
-        assert!(
-            worst_axis <= 4.0 * f64::EPSILON,
-            "p·N moved by {worst_axis:.3e} under {name}"
-        );
-        // The bound is the *conditioning* of the profile, not slop: a comb
-        // whose kernel is 0.3 sheets tall over a 0.01-sheet λ has a slope of
-        // 30, so the one-ULP wobble in `p·N` above comes back multiplied by
-        // it. Measured: 1.110e-16 (Tine), 4.663e-15 (Comb), 5.551e-17 (Wave).
-        assert!(
-            worst_trip < 1e-13,
-            "round trip moved a point by {worst_trip:.3e} under {name}"
-        );
-        assert!(
-            worst_det < 1e-6,
-            "det J off by {worst_det:.3e} under {name}"
-        );
-        // T ⟂ N exactly, which is the hypothesis the three above rest on.
-        assert!(tx * nx + ty * ny == 0.0, "T·N = {}", tx * nx + ty * ny);
+    }
+    // The guard is a scalpel, not a sieve: it may not remove enough of the
+    // sweep to make the `det J` leg vacuous. Measured: 17 of 34,560.
+    assert!(
+        skipped * 20 < sampled,
+        "the cusp guard skipped {skipped} of {sampled} samples"
+    );
+    eprintln!("marbling: the cusp guard skipped {skipped} of {sampled} shear samples");
+}
+
+/// One grid the shear identity is swept on.
+#[derive(Debug, Clone, Copy)]
+struct ShearGrid {
+    name: &'static str,
+    origin: f64,
+    step: f64,
+    angle: f64,
+    /// Central-difference step for the `det J` leg.
+    h: f64,
+}
+
+/// **The baseline grid and review's four perturbations of it**, kept in the
+/// suite rather than remembered: each one broke the unguarded `det J` leg on a
+/// map that is exactly area preserving, and each one is a grid a future author
+/// could reasonably have written instead.
+const SHEAR_GRIDS: [ShearGrid; 5] = [
+    ShearGrid {
+        name: "the baseline grid",
+        origin: -0.2,
+        step: 0.03,
+        angle: 0.7,
+        h: 1e-6,
+    },
+    ShearGrid {
+        name: "origin + 1e-4",
+        origin: -0.1999,
+        step: 0.03,
+        angle: 0.7,
+        h: 1e-6,
+    },
+    ShearGrid {
+        name: "step + 3%",
+        origin: -0.2,
+        step: 0.0309,
+        angle: 0.7,
+        h: 1e-6,
+    },
+    ShearGrid {
+        name: "angle + 0.01 rad",
+        origin: -0.2,
+        step: 0.03,
+        angle: 0.71,
+        h: 1e-6,
+    },
+    ShearGrid {
+        name: "h = 1e-5",
+        origin: -0.2,
+        step: 0.03,
+        angle: 0.7,
+        h: 1e-5,
+    },
+];
+
+/// Distance from `s` to the nearest drag-normal coordinate where this
+/// profile's derivative jumps.
+///
+/// Both tine kernels have a corner: `A·λ/(|s − s₀| + λ)` has one at the tine,
+/// and the fold puts another at every **half** period, because the distance to
+/// the nearest tine turns around there. A wave has none, and returns infinity.
+///
+/// This is the shear's analogue of the disc the drop's Jacobian test excludes
+/// around its centre — in both cases the map is fine and the *finite
+/// difference* is not.
+fn cusp_distance(profile: Profile, s: f64) -> f64 {
+    match profile {
+        Profile::Tine { s0, .. } => (s - s0).abs(),
+        Profile::Comb { s0, step, .. } => {
+            let half = 0.5 * step;
+            let turns = (s - s0) / half;
+            (turns - turns.round()).abs() * half
+        }
+        Profile::Wave { .. } => f64::INFINITY,
     }
 }
 

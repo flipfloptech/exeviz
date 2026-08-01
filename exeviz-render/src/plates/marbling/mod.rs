@@ -87,15 +87,39 @@
 //! cartography 4 of 4 on `F` alone because its paper grain is noisier than its
 //! finished map.
 //!
-//! What that costs is the other instrument. §11.11.5's ink pair is **inert on
-//! every gesture this plate makes**, and by construction: `ink%` counts
-//! content pixels two codes from the ground and `depth` averages their
-//! contrast, and *every gesture is exactly area preserving*, so no rake, comb,
-//! stroke or swirl can change either number. Removing all nineteen moves
-//! `ink%` by −0.22% and `depth` by +0.38%, both inside the ±1% band. The pair
-//! still catches what the gate cannot — the two *throw* regressions — and the
+//! What that costs is the other instrument, and the argument takes **two**
+//! premises rather than one — the second being the one that is easy to leave
+//! out, and the one §7.12's own second failure is about:
+//!
+//! 1. **Every gesture is exactly area preserving**, so the area of pigment in
+//!    the *plane* is invariant under the whole working order.
+//! 2. **The pigment saturates the window.** The sheet is a window onto that
+//!    plane, and premise 1 says nothing about what crosses its edge — pigment
+//!    leaving the frame is precisely §7.12's "do not throw in file order",
+//!    where `kernel32`'s `.text` ended up outside the visible square. What
+//!    closes the argument here is [`score::COVER`]: 2.2 sheets of pigment
+//!    leave bare size at **1.3–2.2%** of the sheet on the three subjects and
+//!    **0.5–2.2%** across the committed fixtures, so the flux
+//!    across the window edge trades pigment for pigment, and both sides of the
+//!    trade are far more than `flatness::INK_CODES` from the size.
+//!
+//! Together those make §11.11.5's `ink%` and `depth` — a coverage count and a
+//! mean contrast against this plate's own ground — near-invariants of all
+//! nineteen gestures. Measured: removing every one of them moves `ink%` by
+//! **−0.22%** and `depth` by **+0.38%**, where the flatness pair reads `M`
+//! −80.4% and `F` +24.16 on the same render.
+//!
+//! **Near-invariant, not invariant, and the difference is a third of the
+//! band.** 0.22% and 0.38% against ±1% is the residual premise 2 leaves — a
+//! theorem alone would give exactly 0.00% — so the second premise is
+//! load-bearing rather than decorative, and a gesture-side change three times
+//! larger than *deleting the working order* would still fire. The pair also
+//! keeps full grip on the half of the plate that is not a gesture: the two
+//! *throw* regressions are what it catches, at `depth` −8.44% and +6.88%. The
 //! measured table is in `marbling_corpus`'s
-//! `the_flatness_gate_is_this_plates_instrument_and_the_ink_pair_is_not`.
+//! `the_flatness_gate_is_this_plates_instrument_and_the_ink_pair_is_not`, and
+//! §11.11.5 now carries the derivation as its second, *derivable* class of
+//! limit beside cartography's measured one.
 //!
 //! # Cost
 //!

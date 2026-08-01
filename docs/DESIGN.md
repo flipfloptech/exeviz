@@ -2195,6 +2195,15 @@ arc per under-crossing per square) and reached 49 on the grid the shipped test s
 The second is what makes the defect *reproducible*; the golden set only makes it *visible in
 hindsight*.
 
+**And the print proof is an artifact no golden binds**, which is worth one sentence because PR 20 met
+it: `gallery/` is gitignored, so the 2048² renders a reviewer looks at are the one output of this
+project that nothing in CI can reproduce or compare. PR 20's first set came from a build script whose
+`cargo build` had failed with its status swallowed by a pipe, so three sheets were proofed from a
+binary two commits stale — caught only because their digests were compared against fresh renders. The
+discipline that catches it is cheap and is now the standing practice: **hash the proof, re-render it
+from the committed tree, and quote both digests in the PR notes.** A proof whose digest does not
+reproduce is a proof of something that is not being merged.
+
 **All three tables are generated whole, and all three are now compared against their generators.** A golden table is a header plus rows, and until PR 18b only the rows were ever checked — so `flatness.txt`'s header, which is where a re-freezer meets the rules, could drift from the function that writes it and did (inside one PR, silently, until review). `the_committed_table_headers_are_what_their_generators_write` compares the header of each of the three line by line, and `flatness.txt` gains a regeneration stamp of its own whose digest covers **its header and every row** — the same mechanism as the pixel table's below, for the same reason plus one more: §11.11.5's ink pair fails outside ±1%, and a frozen value nudged by hand by half a percent passes every gate and is caught only by the digest.
 
 The pixel table records what it was regenerated under, in a stamp the regeneration writes:
@@ -2264,6 +2273,8 @@ fixes.
 
 Each fixture rendered **at 512²** twice in separate processes, plus once with different CWD, locale (`LC_ALL=C` vs `en_US.UTF-8` vs `tr_TR.UTF-8`), `TZ`, and `RAYON_NUM_THREADS` ∈ {1, 8}; all outputs byte-compared as **whole encoded files**, which is where encoder determinism is checked (§11.3). The size is 512² and stated, because the matrix is six runs × every fixture × twelve plates × three triples: at 2048², with three `Slow` plates in it, that is hours of CI for a property that does not depend on canvas size. The 2048² path is covered once per plate by the full golden set. Runs on the full three-triple CI matrix (§10.9). Catches ambient-authority leaks that unit tests can't.
 
+**What this harness does *not* reach, named because PR 20 found it inert:** the thread knob it varies is `RAYON_NUM_THREADS`, and a plate that partitions its own work by a private constant does not read it — marbling splits its two passes across `BANDS = 8` row bands with `std::thread::scope`, so all six runs of the matrix use the same partition, and so does every golden, since CI renders at whatever the plate ships. A partition-dependent pixel would therefore pass this leg *and* the golden set. The plate owes the test instead, and §11.8.1 rule 7 is that obligation; the alternative — having the plate read the environment so this harness could vary it — is banned outright (§6.2, §10 mechanism 2) and would be the wrong repair anyway, since ambient authority on a render path is a larger defect than the one it would test for.
+
 **The code under test is built optimised, and the sweep is split fast/full** — amended at PR 16, on the measurement below, and stated here because the next nine plates depend on it holding.
 
 The property this section states is a property of the **shipped** binary: that two processes, two locales and two thread counts produce the same bytes. A debug build of the renderer was never the artifact the promise is about; it was only cargo's default. The root manifest therefore sets `opt-level = 3` for `exeviz-core`, `exeviz-render` and their dependencies in the `dev` and `test` profiles. `debug-assertions` stay **on** — they are not a speed knob and the tree relies on them (§11.3.1's mirror assertions) — so what changes is arithmetic throughput and nothing else.
@@ -2304,8 +2315,9 @@ Hilbert `d2xy` bijectivity/adjacency/locality (§7.3.1); integer-entropy vs floa
 
 #### 11.8.1 Conventions for a plate's own tests (Phase B)
 
-Six rules, all of them learned from a Phase-B plate's review rather than proposed in advance, and all
-of them cheap — the first five from the first such plate, the sixth from the second. The plates that
+Seven rules, all of them learned from a Phase-B plate's review rather than proposed in advance, and all
+of them cheap — the first five from the first such plate, the sixth from the second, the seventh from
+the eighth. The plates that
 follow inherit them; a reviewer is entitled to ask for each one by name.
 
 1. **An assertion is mutation-checked, the mutation is named in the doc comment, and the control is
@@ -2409,6 +2421,21 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
      whose marks pass through a geometric transform, and §7.2.1 corollary 1 already forbids the
      result: a plate's finest structural band must be driven by the bytes at that location and not by
      its own seed.
+7. **A plate that partitions its own rendering owes a test that varies the partition.** Nothing else
+   in the suite does. §11.4's harness varies `RAYON_NUM_THREADS`, which a plate that spawns its own
+   threads never reads, and the golden set renders at whatever partition the plate ships — so a
+   pixel that depends on where the work was split passes both. Marbling is the first plate to
+   partition anything (`BANDS = 8` row bands over two passes, §7.12), and its
+   `the_split_across_row_bands_cannot_change_a_pixel` renders one subject at **1, 3, 7, 8 and 64**
+   bands and byte-compares: 1 is the whole image in one band, 3 and 8 divide its 96 rows evenly, 7
+   does not (six bands of 14 and a remainder of 12), and 64 saturates — `ceil(96/64)` is a two-row
+   band, so the plate makes 48 chunks rather than the 64 asked for, which is the arithmetic a
+   partition test should be exercising rather than assuming. The mutation is cheap to reach and was red — giving the ±1.6% grain a per-*band*
+   index rather than a per-pixel one (§6.3) fails at *"1 bands and 3 bands disagree at byte
+   12288"* — and it is the shape of mistake this rule exists for: the *arithmetic* of an
+   embarrassingly parallel plate is trivially partition-independent, and the bookkeeping around it is
+   not. The rule is about the partition and not about threads: a plate that tiles, banks or
+   double-buffers its own work owes the same test, and a plate that draws in one pass owes nothing.
 
 ### 11.9 CI golden/version rule, and what it costs at twelve plates
 
@@ -2818,6 +2845,40 @@ symbol tier drawn, a capital and at least one road, and it fails that same
 mutation with *"the sparse fixture's envelope is ≥ 200 canonical functions
 (§11.1) and only 0 became settlements"*. A plate whose ink is a field owes a
 geometry test, not a third statistic on the picture.
+
+**A second class of limit, and this one is derivable before the plate is
+written.** Cartography's had to be measured; marbling's follows from what the
+plate *is*, and PR 20 states it as a two-premise argument because the first
+premise alone does not close it:
+
+1. **Every gesture is exactly area preserving** (§7.12), so no rake, comb,
+   stroke or swirl changes the area of pigment in the *plane*.
+2. **The pigment saturates the window.** Area preservation is a property of the
+   plane and the sheet is a window onto it, so premise 1 alone permits a
+   gesture to push pigment out of frame — which is §7.12's own second failure,
+   the one the shuffled throw exists to fix. What forbids it here is the
+   2.2 sheets of pigment: bare size is **1.3–2.2%** of the sheet on the three
+   subjects and 0.5–2.2% across the committed corpus,
+   so the flux across the window edge trades pigment for pigment, and both
+   sides of the trade are far more than the ink pair's two codes from the size.
+
+Together those make `ink%` and `depth` — a coverage count and a mean contrast
+*against the plate's own ground* — near-invariants of the entire nineteen-gesture
+working order, and the plate measures it: **removing every gesture moves `ink%`
+by −0.22% and `depth` by +0.38%**, where the flatness pair reads `M` −80.4% and
+`F` +24.16 on the same render.
+
+Two things follow, and the second is why this paragraph is not a licence.
+**The instrument still has grip on the other half of the plate** — the *throw*
+— which is what it catches on marbling (the territory map at `depth` −8.44%,
+the file-order throw at +6.88%), so the freeze is not vacuous and the plate is
+not exempt. And **the blindness is about a third of the band, not zero**: 0.22%
+and 0.38% against ±1%, so a gesture-side change three times larger than
+*removing every gesture* would still fire. The derivation says where to look
+first when the pair does not move; it does not say the pair may be skipped, and
+a plate that reasons its way to this conclusion owes the measurement anyway —
+because the residual is what says the second premise is load-bearing rather
+than decorative.
 
 **And the sentence that makes the whole arrangement honest: the pixel golden
 remains the primary detector.** Any change that moves a pixel moves a hash,

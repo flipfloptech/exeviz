@@ -46,9 +46,12 @@
 //! is how a point on the sheet says which address is under it. So those three
 //! are covered by that plate's goldens as well as by their vectors.
 //!
-//! [`light`] is still unconsumed — the unit vectors below are its entire
-//! coverage, because nothing renders through it yet; loom (PR 19) is its first
-//! consumer.
+//! **Loom (§7.9) is the fourth, since PR 19, and it is [`light`]'s first
+//! consumer** — the module was extracted *from* that plate's prototype and had
+//! no caller until it landed. Every pixel of that plate goes through
+//! [`light::Rgb`] and one [`light::SrgbEncoder`] table, three times per output
+//! pixel per axis, so the transfer and the LUT length are now covered by 11
+//! pixel goldens and 4 flatness rows as well as by the unit vectors below.
 //!
 //! The `FOUNDATION_VERSION` price is therefore no longer zero: a change to
 //! [`noise`] today regenerates the tapestry's pixel goldens and may move its

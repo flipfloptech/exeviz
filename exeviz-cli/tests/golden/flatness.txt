@@ -93,7 +93,7 @@
 # not a re-freeze — which is the false positive that rule met when `live` was
 # added.
 #
-# regenerated at rows 24 digest 12dc967eee24380f8fe73add2ecb59af407f8be98f44e300a3fad1355ddf4844
+# regenerated at rows 28 digest f9f0b7db3d62426c65a06275755589446d77569da5fc3569c42cb8f8114ffbba
 #
 # plate        fixture                                             M       F%      ink%    depth  blocks  live
 tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64   98.3015   69.128  13225  MF
@@ -108,6 +108,10 @@ orrery       elf/elf64-x86_64-dyn.elf                        5.919   47.09   18.
 orrery       elf/elf64-x86_64-codegen.elf                    6.773   45.36   18.5646   27.759  15376  MF
 orrery       elf/elf64-x86_64-sparse.elf                     8.245   39.92   21.7400   27.880  15376  MF
 orrery       pe/pe64-x86_64.exe                              2.271   54.03   15.9591   29.208  15376  MF
+loom         elf/elf64-x86_64-dyn.elf                       33.313    0.00   97.0100   42.382  15376  MF
+loom         elf/elf64-x86_64-codegen.elf                   39.474    0.00   97.6241   53.203  15376  MF
+loom         elf/elf64-x86_64-sparse.elf                    21.171    0.01   95.2068   30.893  15376  MF
+loom         pe/pe64-x86_64.exe                             31.850    0.00   97.2685   59.293  15376  MF
 cartography  elf/elf64-x86_64-dyn.elf                        1.652   60.72   90.4254   45.331  15376  MF
 cartography  elf/elf64-x86_64-codegen.elf                    1.640   60.30   90.2413   44.867  15376  MF
 cartography  elf/elf64-x86_64-sparse.elf                     1.405   61.40   91.1197   45.364  15376  MF

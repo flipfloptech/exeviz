@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 86 digest 4ce1b77e93886f3a276fddb897c0cefcd1aae43ee334f42770c7fc2b6efcd5a2
+# regenerated at analysis_version 6 normalization_version 1 rows 97 digest 76d195f856cf25beb050fa0f994b066b3a74c6eb1e506cac99152f1021362871
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -73,6 +73,17 @@ orrery       full   512   elf/elf32-i386-dyn.elf                       be7d32fba
 orrery       full   512   pe/pe32-i386.dll                             af68593a0b23827363f59a63fbdc5e0548526937aadb8dcb5d000a62240c7016
 orrery       full   2048  elf/elf64-x86_64-pie-unstripped.elf          a774ff3378d574b8433f0614ff440fec94dbca8b6051d254f0a6a17dbe9402ba
 orrery       full   2048  elf/elf64-x86_64-sparse.elf                  27fe8ffe11a019f12d9c52073df658acdf073c48a329d1113624e4ab456e0667
+loom         fast   512   elf/elf64-x86_64-dyn.elf                     3e49f45d312c9bf63c921181e15c44a6c1db0028e17d40008f047b01cfe3c900
+loom         fast   512   elf/elf64-x86_64-codegen.elf                 c870fc2638f7f58c4658bea67a82105b80f10c8e50a28c470aa380fb11e8fcd2
+loom         fast   512   elf/elf64-x86_64-sparse.elf                  0b5c72db8fb2e0e0c4d74f6a6d5b4afddd589eb2e843bbe2f344b43b671fbeb2
+loom         fast   512   pe/pe64-x86_64.exe                           1300c1ca5b3c0458513fabed4c9027804c38e68f270f9595ed6b16fa3e0bd5f1
+loom         full   512   elf/elf64-x86_64-so.elf                      ae397dc9e0e72f208b8fee0f3dc8d7c7742eaa4b4ba802c812cd993ce7724d19
+loom         full   512   elf/elf64-x86_64-so-noentry.elf              9646bf92d9423557cce147d8676cd3fafc65b4c4accffed1f61260bc24a60158
+loom         full   512   elf/elf64-x86_64-static-stripped.elf         07629d81cad83ba79ef7f03c4716956b3435961e980342ebc1b7b141e901ebb0
+loom         full   512   elf/elf64-x86_64-pie-unstripped.elf          1ba6b58bfff7832ce38288f1a0b058cff2c3a87d88d9060e3d205b668eea769b
+loom         full   512   elf/elf32-i386-dyn.elf                       d76e83571dc00231c4357e47ebc4caf014b305786088a4de5d9a66bc2f351772
+loom         full   512   pe/pe32-i386.dll                             346a917f89d240fca62d673cf322fc2534a5f35af8eac16993d876ee24def05a
+loom         full   2048  elf/elf64-x86_64-pie-unstripped.elf          c419cde0de428175dcdef77808a6b8f6494e26c8e5badedb2905c34449f1fff0
 cartography  fast   512   elf/elf64-x86_64-dyn.elf                     5bf218f5791e915cc73defee441084921c338d77e08bd03e77bd3da18b847a6a
 cartography  fast   512   elf/elf64-x86_64-codegen.elf                 157e8d6da9e5861fed747e868c3b06a356536594e8d5b92716f61e337f037628
 cartography  fast   512   elf/elf64-x86_64-sparse.elf                  e79f7cbc79a84d7046ad2ddb1d7eecd03439d0bcb6caaa89b819e2719851cac7

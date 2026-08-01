@@ -1409,6 +1409,8 @@ It is **one modest tree plus dust**, and for ELF binaries the entry point calls 
 
 **The growth process.**
 
+**Half of what is on the sheet is a reflection of the other half.** The body is grown into one half-plane and mirrored (see *Authored* below): every function is grown exactly once and drawn twice, at reflected positions, and the only thing that differs between the two halves is the fine detail — filaments, barbs, blossom jitter — redrawn from a second noise salt. A reader looking for a component on the left and finding it again on the right is seeing the plate's symmetry group, not two data points. Say it here rather than only in the *Authored* list, because it is the first thing a viewer notices and the last thing they should have to measure.
+
 1. **Skeleton.** Breadth-first from the entry function over `call_edges` (function→function only), heaviest call first, yielding a spanning forest.
 2. **Limbs.** The 11 largest components become primary limbs seated on a central capsule, laid out heaviest-first from the **low edge** of the growth wedge so the mass grades from a crown down to fine tendrils. (Organ-pipe ordering puts the heaviest limb at the wedge's centre — due east — and the mirror makes a dumbbell.)
 3. **Grafting.** Every remaining component is folded onto a limb: orphans sorted by `entry_va` and cut into 11 **equal-count contiguous slices**, one per limb, position within a slice mapping monotonically from limb base to tip. So **a limb is a region of the binary** and file neighbours stay neighbours on the organism. This is the third grafting rule tried and the only one that worked.
@@ -1429,9 +1431,12 @@ It is **one modest tree plus dust**, and for ELF binaries the entry point calls 
 
 **Terminal heads.** The sixteen `opclass_mix` counts fold into eight harmonics of a polar radius profile, so a head's silhouette is its instruction mixture; the argmax picks a habit (needle for arith/logic/shift/muldiv, droop for mov/stack, fork-of-forks for branch/jump/call, rosette with spore tips for SIMD/crypto/system, club for ret/nop/other), and mixture entropy sets how wide the head opens. The prototype's own verdict was that the heads are less differentiated than the code implies — most x86 is `mov`-dominant, so most heads are droops, and the harmonic differences are invisible at plate size. Three v1 corrections, together: **head count down** (the top ~12% of tips by `instr_count` flower, from 20%), **head size up** in proportion, and **harmonic amplitude doubled**. A visible difference between an arithmetic-heavy leaf and a memory-heavy leaf is the whole point of the mechanism.
 
-**Those three numbers are provisional and PR 17 settles them by render.** Nobody has drawn a 12% specimen. The failure the prototype recorded lies in one direction — "4000 equal starbursts is felt, not a plate" — and a bald organism lies in the other, and this document is picking a point between them by arithmetic rather than by looking. The PR's acceptance is a rendered sweep of three head fractions (20%, 12%, 8%) at matched ink, the middle one chosen unless a render says otherwise, and whatever it lands on is what freezes.
+**Those three numbers were provisional and PR 17 settled them by render.** The acceptance was a rendered sweep of three head fractions (20%, 12%, 8%) at matched ink, the middle one chosen unless a render said otherwise. **It did not: 12% froze.** Two things the sweep decided that the arithmetic could not:
 
-**Filaments** are placed under a **collision constraint**, not scattered: a fixed-count dart-throwing sequence — **32 darts per tip**, each rejected if it lands within **0.6 gauge units** of an accepted dart (the gauge being the mark scale the segment lengths already use, §7.2.3), accepted otherwise, with the sequence drawn from indexed noise so it cannot depend on iteration order. Both numbers are provisional in the same sense as the head fractions and are settled by the same rendered sweep; what is *not* negotiable is that the count is fixed and the rejection test is a distance, because a convergence loop or an adaptive count would break §10 mechanism 4. Without it, hundreds of overlapping ivory filaments saturate into a felt-like band and the plate reads soft where it should read engraved. A single **global ink budget** caps total filament count over the tips the body actually grew — the count must come from the grown body, never from `callees_out == 0` on the features, which after grafting is the wrong number and drew half a million filaments into `bat`.
+- *"Head size up in proportion" means the head's **area**, not its radius* — the reading that keeps the ink matched. Both readings are in the code as `HeadSize::Area` and `HeadSize::Length` so that the rejected one can be rendered rather than described, and the comparison that decides between them has to be the rendered one: `Σ (radius/gauge)²` is invariant under the area rule *by construction* (the count falls as `f`, `radius²` rises as `1/f`), so its 2.1%-against-155.3% is an identity of the two definitions and not evidence. Rendered, as a percentage of the content region at 2048² across 20 / 12 / 8%: **area** 9.404 / 8.261 / 7.117 on `ls`, 14.202 / 14.698 / 14.444 on `kernel32`, 17.962 / 17.737 / 17.354 on `bat`; **length** 9.404 / 7.571 / 5.891, 14.202 / 14.629 / 14.138, 17.962 / 18.904 / 19.114. The area rule is flatter on `ls` (32% spread against 60%) and on `bat` (3.5% against 6.4%) and level on `kernel32` (3.5% against 3.5%). It is the better of the two by measurement and by a margin worth stating honestly: on the dense subjects, not by much.
+- *The doubled harmonic amplitude is chosen on the **clamp rate**, not on a maximum.* Two `mov`-dominant heads that differ only in their secondary class — §7.5's own hard case — differ over 0.00% / 58.86% / 71.95% / 67.09% of their rendered ink at amplitudes 0 / 0.44 / 0.88 / 1.32. It is tempting to read the third figure as a peak and **that reading does not survive**: on a finer grid the curve is a plateau over roughly 0.77–1.10 whose argmax is 0.99, the seed noise across five dart ids exceeds the 4.9-point fall past it, and on two of four sibling `mov`-dominant pairs the doubling is *worse* than the prototype's 0.44 (Call/Nop 55.66 → 48.12, Shift/SimdInt 40.46 → 38.63). What does hold over the family is the profile's `[0.12, 2.4]` **clamp**, which is a deterministic property of the shape rather than an image statistic: at 0.88 it flattens 9.4–13.6% of the turn and at 1.32 it flattens 31.4–40.7%, on all four pairs. A clamped lobe is a flat spot on the silhouette, so the low end of the plateau is the right end, and that is why 0.88 ships.
+
+**Filaments** are placed under a **collision constraint**, not scattered: a fixed-count dart-throwing sequence — **32 darts per tip**, each rejected if it lands within **0.6 gauge units** of an accepted dart (the gauge being the mark scale the segment lengths already use, §7.2.3 — measured as the organism's mean tip spacing, `extent·√(π/2T)`, clamped to a legibility band), accepted otherwise, with the sequence drawn from indexed noise so it cannot depend on iteration order. What is *not* negotiable is that the count is fixed and the rejection test is a distance, because a convergence loop or an adaptive count would break §10 mechanism 4. **Both numbers were provisional and PR 17's sweep kept both**: 0.6 gauge admits 12 of 32 darts on a plate-scale head against 26 at 0.09, and at 0.09 a head carries visibly doubled filaments while at 0.6 every one is separately legible. The **count** was settled by eye on the sweep's crops rather than by a statistic, and this document says so rather than inventing one: at the shipped separation the same head keeps 9, 12 and 21 filaments at 16, 32 and 64 darts, so 64 is not "the same head for more throws" — it is 75% more ink — and 16 is a spray of nine. Thirty-two is the count where a head reads as a head and the paper still shows between its hairs. No test constrains it; every filament test parametrises over it. One thing the sweep added: at the prototype's 0.44 px floor a filament is a sub-pixel hair and thirty of them are grey mist, so the pen has a floor of **0.80 px** at the reference canvas — "fewer, heavier, more deliberate filaments" is two changes and the collision constraint is one of them. Without it, hundreds of overlapping ivory filaments saturate into a felt-like band and the plate reads soft where it should read engraved. A single **global ink budget** caps total filament count over the tips the body actually grew — the count must come from the grown body, never from `callees_out == 0` on the features, which after grafting is the wrong number and drew half a million filaments into `bat`.
 
 **Symbionts.** Imports grouped by library, capped at 210 by call volume, seated on the organism's **own measured outline** (not a circle) in per-library arcs and clumped into tufts. Form family is a hash of the library name — plume, polyp, ray, crozier — so `libc.so.6` grows the same colony wherever it appears; size from `call_count`. Suppressed wherever the body has no outline, so nothing floats detached. Uncapped, `kernel32`'s 932 symbols fuse into a continuous contour and the specimen looks bagged.
 
@@ -2533,7 +2538,10 @@ marks and what each mark asserts, and that is a design review, not a test.
 3. **Re-freezing is a version event**: a `PLATE_VERSION` bump re-freezes that plate's pairs, a
    `FOUNDATION_VERSION` bump may re-freeze all of them, and the re-freeze diff is part of the review.
 4. **There is no cross-plate floor**, for the reason in §11.11.3, and no plate is exempt from the
-   regression check.
+   regression check. "Not exempt" is checked twice over, because the harness can only see half of
+   it: it refuses a plate whose every frozen row is *arithmetically* inert (`M = 0`, or `F ≥ 90`
+   so the +10 check is past 100), and §11.11.5's per-plate blank-ground control is what asks the
+   other half — whether any render of the plate can reach the row at all.
 
 What this buys, concretely: a `FOUNDATION_VERSION` change legitimately regenerates ~132 goldens
 (§11.9) and no reviewer can eyeball 132 images. The gate turns "did any plate get flatter when we
@@ -2547,6 +2555,67 @@ What it does not buy, stated so nobody relies on it: **it cannot stop a new plat
 because a new plate freezes whatever it measures. The mechanism against that is the table in §11.11.2
 — a plate arriving at 0.6 sits in the review next to eleven others, and its author has to say why.
 That is a review aid, not a gate, and calling it one would be the same mistake as before.
+
+#### 11.11.5 The blank-ground control, and why a frozen pair needs one
+
+The gate freezes two numbers per plate per fixture and fails when they move the
+wrong way. It cannot say, on its own, **which layer of the picture those two
+numbers are describing** — and on a plate whose ground carries a texture, the
+answer can be "the ground". PR 17 is the worked example and the reason this
+subsection exists.
+
+Measured at 512² on the fast set, one constant at a time: with `PAPER_GRAIN`
+set to 0 and everything else shipped, the specimen plate's `M` falls **96.1%,
+93.1%, 77.1% and 97.3%** on the four frozen fixtures while `F` moves by
+**+0.03, +0.02, +0.13 and +0.07** points. `M` on that plate is the paper. And
+the paper is exactly what §7.2.1 corollary 1 **exempts** as ground texture — a
+mark family that carries no spatial claim — so the gate was watching the one
+layer the honesty rule says is not evidence. The consequence, measured by
+mutation against the frozen pairs: dropping a limb passes, thinning every
+filament below the prototype's pen passes, deleting every terminal head passes,
+and deleting the whole organism fails on one row of four.
+
+**The control.** A plate renders its own **ground** — everything the binary
+decides suppressed, the fixed-population furniture kept — and the frozen pair
+is checked against it under the gate's own rule (§11.11.4: `M` down 25%
+relative, or `F` up 10 absolute). A frozen row that a blank sheet of the
+plate's own paper does not trip is a row that cannot notice the drawing. This
+is §11.8.1 rule 6 applied to the gate rather than to a plate: *a statistic that
+is satisfied by the ground is not measuring the ink.*
+
+The obligation, per plate: **at least one frozen row must be distinguished from
+the plate's own ground**, and the control reports the verdict for every row so
+the ones that are not are visible. Only a plate can render its own ground, so
+the control lives in the plate's own suite and the shared harness reports its
+liveness column as what it is — *arithmetic* liveness (`M > 0`, `F + 10 < 100`),
+which is whether the check can fire and not whether a render can make it.
+
+Measured over the five plates that exist, ground against frozen:
+
+| plate | ground `M` / `F` (all four fixtures) | frozen `M` range | rows the ground trips |
+|---|---|---|---|
+| tapestry | 0.000 / 100.00 | 1.126–4.594 | 4 of 4 (`M` −100%) |
+| girih | 0.000 / 100.00 | 35.8–53.6 | 4 of 4 (`M` −100%) |
+| orrery | 1.703–1.722 / 100.00 | 2.271–8.245 | 4 of 4 (`M` −25% to −79%, `F` +46 to +60) |
+| cartography | 1.679–1.691 / 94.44–94.76 | 1.343–1.652 | 4 of 4 (`F` +30 to +34) |
+| **specimen** | 1.306–1.308 / 98.70–99.02 | 1.318–1.449 | **1 of 4** (the sparse fixture, `F` +34.5) |
+
+So the *defect* is one plate's and the *mechanism* is general: a plate whose
+frozen `F` is already in the nineties has less than ten points of room for the
+`F` half, and a plate whose ground is textured spends its `M` on the texture.
+Two of the twelve are already known to be heading there — §11.11.2 measures
+murmuration at `F` 74–91 and the score at 50–52 — so the control is a standing
+obligation rather than a patch:
+
+1. **Every plate ships a blank-ground control** with its frozen pairs, and a
+   plate whose every row is satisfied by its own ground does not merge on that
+   freeze. Specimen's passes on one row of four and reports the other three.
+2. **The remaining plates adopt it as they land**; the four that shipped before
+   it pass on all four rows today (table above), measured by rendering each
+   plate's ground through the same helper, so none of them is blocked on it.
+3. What this does **not** do is re-open §11.11.3. An inked-region statistic is
+   still not a cross-plate bar; this is a per-plate control on a per-plate
+   frozen value, which is a different question and the only one it answers.
 
 ### 11.12 The score and audio suite
 
@@ -3014,8 +3083,8 @@ produce a bad plate.
 | girih's symmetry order moves from `fingerprint[16]` to sketch lane 2 | §7.14 | the intervening "measured" rule was degenerate on a 22-binary corpus, and a fingerprint byte destroys family resemblance | PR 14 — a render of all three demo subjects, and a check that the three orders are not all the same across the fixture corpus |
 | girih's palette drops `fingerprint[2]`, leaving lane 0 alone | §7.14 | same reason; a scheme that changes on every rebuild is not a resemblance | PR 14 |
 | girih's **grid offsets** move from the prototype's `sketch[j mod 8]` folded as `(lane mod 100_003)/100_003` to lanes 4–7 with a `splitmix64(lane ⊕ j)` mixing step | §7.14 | forced twice over: the prototype's lanes 0–3 collide with §6.4's fixed meanings, and reusing a lane unmixed would make `γ₄ = γ₀`, collapsing two grid families into one. **This changes every `γ_j`, so every panel's tiling differs from the approved render** — a larger change than the palette, which is already on this list | PR 14, the same render |
-| specimen's head fraction (~12%), head size and doubled harmonic amplitude | §7.5 | the prototype's own top recommendation, arrived at by arithmetic between two named failure modes | PR 17 — a rendered sweep at 20/12/8% |
-| specimen's filament dart count (32) and separation (0.6 gauge) | §7.5 | the collision constraint is right; the numbers are not measured | PR 17, same sweep |
+| ~~specimen's head fraction (~12%), head size and doubled harmonic amplitude~~ | §7.5 | the prototype's own top recommendation, arrived at by arithmetic between two named failure modes | **PR 17 — settled**: 12% and 0.88 froze; "head size in proportion" resolved to the *area* reading by the rendered ink, with both readings in the code so the comparison re-runs. 0.88 rests on the **clamp rate**: the differentiation curve plateaus over 0.77–1.10 and reverses on half the head family, so no maximum is claimed |
+| ~~specimen's filament dart count (32) and separation (0.6 gauge)~~ | §7.5 | the collision constraint is right; the numbers are not measured | **PR 17 — settled**: both kept. The separation is measured (12 of 32 darts at 0.6 against 26 at 0.09, and no accepted pair inside the distance); the **count** was chosen by eye on the crops and §7.5 says so — 16/32/64 keep 9/12/21 filaments on the same head |
 | the tapestry's value-curve read | §7.3.4 | specified as interpolated, which is what the +31%/+13% measurement used; the surrounding entropy rule is a coverage-weighted mean and an implementer could reasonably have copied it | PR 13 — re-measure the block-σ delta with the specified read |
 | the sparse fixture's envelope | §11.1 | the regime is right (it is `ls`'s); no plate has rendered *this* fixture, which does not exist yet | PR 11 generates it, PR 13 onward render it |
 | the flatness gate's frozen pairs | §11.11 | the published table is measured on prototype renders at 2048²; the frozen values will come from 512² fast-set renders of the merged plates | each plate's own PR |

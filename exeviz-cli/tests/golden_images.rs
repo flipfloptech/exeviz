@@ -263,6 +263,14 @@ const FLAT_RISE_TOLERANCE: f64 = 10.0;
 ///   frozen at `F ≥ 90` can never rise by 10 absolute points **under any
 ///   render whatsoever**, a blank canvas included.
 ///
+/// **This is arithmetic liveness, not liveness against a render**, and the
+/// distinction is load-bearing: a row can be arithmetically live and still be
+/// unreachable by any picture the plate can draw. PR 17 is the worked example
+/// — three of specimen's four rows are satisfied by a blank sheet of its own
+/// paper — and §11.11.5's per-plate blank-ground control is the check for the
+/// second question. Nothing here can perform it: only a plate can render its
+/// own ground.
+///
 /// A row where neither half can fire is exempt from the regression check in
 /// fact, which §11.11.4 item 4 says no plate may be. The gate cannot fix that
 /// by inventing a floor on `M` — §11.11.3 is four pages of measurement saying
@@ -867,8 +875,16 @@ fn no_plate_got_flatter() {
             continue;
         }
         let live = rows.iter().filter(|(_, _, l)| l.live()).count();
+        // **Arithmetic** liveness, and the wording says so: this is `M > 0`
+        // and `F + 10 < 100`, which is whether the *check* can fire, not
+        // whether any render of the plate can make it fire. The two came apart
+        // at PR 17 — specimen's four rows are all arithmetically live and only
+        // one of them survives a blank sheet of the plate's own paper — and
+        // §11.11.5's per-plate blank-ground control is what answers the second
+        // question, because only the plate can render its own ground.
         eprintln!(
-            "flatness: {} — {live} of {} frozen rows can fail ({})",
+            "flatness: {} — {live} of {} frozen rows are arithmetically live ({}); \
+             whether a render can reach them is §11.11.5's blank-ground control, per plate",
             plate.id(),
             rows.len(),
             rows.iter()
@@ -1443,6 +1459,12 @@ fn flatness_header() -> String {
      # recognisably close to — for the tapestry, M 10.16 / F 6.7 on `ls`. These rows are\n\
      # 512² renders of the fixture corpus, which is a different and much smaller subject,\n\
      # so they are not the same numbers and are not meant to be.\n\
+     #\n\
+     # The `live` column is ARITHMETIC liveness — whether the check can fire, not\n\
+     # whether a render can make it. §11.11.5's per-plate blank-ground control asks\n\
+     # the second question, because only a plate can render its own ground: specimen\n\
+     # freezes four arithmetically live rows of which one is distinguished from a\n\
+     # blank sheet of its own paper.\n\
      #\n\
      # A plate that does NOT sit near its §11.11.2 row owes an explanation, and the\n\
      # explanation lives with the plate. `orrery` measures roughly twice its prototype\n\

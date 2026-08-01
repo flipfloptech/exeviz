@@ -31,6 +31,12 @@
 # 512² renders of the fixture corpus, which is a different and much smaller subject,
 # so they are not the same numbers and are not meant to be.
 #
+# The `live` column is ARITHMETIC liveness — whether the check can fire, not
+# whether a render can make it. §11.11.5's per-plate blank-ground control asks
+# the second question, because only a plate can render its own ground: specimen
+# freezes four arithmetically live rows of which one is distinguished from a
+# blank sheet of its own paper.
+#
 # A plate that does NOT sit near its §11.11.2 row owes an explanation, and the
 # explanation lives with the plate. `orrery` measures roughly twice its prototype
 # row at 2048²; the attribution — measured constant by constant, and it is the
@@ -42,6 +48,10 @@ tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64  1322
 tapestry     elf/elf64-x86_64-codegen.elf                    2.374   71.95  13225  MF
 tapestry     elf/elf64-x86_64-sparse.elf                     4.594   45.76  13225  MF
 tapestry     pe/pe64-x86_64.exe                              1.126   86.84  13225  MF
+specimen     elf/elf64-x86_64-dyn.elf                        1.320   93.70  15376  M
+specimen     elf/elf64-x86_64-codegen.elf                    1.331   89.35  15376  MF
+specimen     elf/elf64-x86_64-sparse.elf                     1.449   64.16  15376  MF
+specimen     pe/pe64-x86_64.exe                              1.318   94.49  15376  M
 orrery       elf/elf64-x86_64-dyn.elf                        5.919   47.09  15376  MF
 orrery       elf/elf64-x86_64-codegen.elf                    6.773   45.36  15376  MF
 orrery       elf/elf64-x86_64-sparse.elf                     8.245   39.92  15376  MF

@@ -109,8 +109,14 @@ jobs:
       # features across the build graph, so when exeviz-cli is in the graph,
       # core resolves with the union of requested features and the analysis
       # items exist. This step runs on every change.
+      # `--all-targets`, so the crate's **examples and tests** are in the
+      # isolated view too. Without it the B1 gate saw only the library: an
+      # example that reached an analysis item compiled in CI, because the
+      # workspace build resolves `exeviz-core` with its full features
+      # (PR 17 review, §8). `exeviz-render`'s dev-dependency on core is
+      # `types-only` + `test-support`, so this stays a genuine B1 view.
       - name: cargo check -p exeviz-render (isolated; core resolves types-only)
-        run: cargo check --locked -p exeviz-render
+        run: cargo check --locked -p exeviz-render --all-targets
       - name: cargo check -p exeviz-core --no-default-features --features types-only
         run: cargo check --locked -p exeviz-core --no-default-features --features types-only
       # palette's libm implementations are gated

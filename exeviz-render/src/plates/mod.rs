@@ -51,6 +51,7 @@
 pub mod cartography;
 pub mod girih;
 pub mod loom;
+pub mod marbling;
 pub mod murmuration;
 pub mod orrery;
 pub mod specimen;
@@ -59,6 +60,7 @@ pub mod tapestry;
 pub use cartography::Cartography;
 pub use girih::Girih;
 pub use loom::Loom;
+pub use marbling::Marbling;
 pub use murmuration::Murmuration;
 pub use orrery::Orrery;
 pub use specimen::Specimen;
@@ -106,6 +108,7 @@ static SPECIMEN: Specimen = Specimen;
 static ORRERY: Orrery = Orrery;
 static LOOM: Loom = Loom;
 static CARTOGRAPHY: Cartography = Cartography;
+static MARBLING: Marbling = Marbling;
 static GIRIH: Girih = Girih;
 static MURMURATION: Murmuration = Murmuration;
 
@@ -119,6 +122,7 @@ static REGISTERED: &[PlateRef] = &[
     &ORRERY,
     &LOOM,
     &CARTOGRAPHY,
+    &MARBLING,
     &GIRIH,
     &MURMURATION,
 ];

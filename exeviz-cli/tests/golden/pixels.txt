@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 97 digest 76d195f856cf25beb050fa0f994b066b3a74c6eb1e506cac99152f1021362871
+# regenerated at analysis_version 6 normalization_version 1 rows 108 digest 58b54450e746658bc3454a6e4dac0e4339f410defbcd6cccdb4de7ddf06438c2
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -95,6 +95,17 @@ cartography  full   512   elf/elf64-x86_64-pie-unstripped.elf          68c163946
 cartography  full   512   elf/elf32-i386-dyn.elf                       2d48354dbf3b47f0b1d0ac79ee6eaf6238d5b2a81d89c91c49d8c6cc719931d6
 cartography  full   512   pe/pe32-i386.dll                             136f325a93baf595034333e1ffedbd160262455ce1495c43b66650f436d0ba50
 cartography  full   2048  elf/elf64-x86_64-pie-unstripped.elf          f2e76ca8db60793cec90b410da08a8c77b669e975d2cd374edfc2c4a269bc739
+marbling     fast   512   elf/elf64-x86_64-dyn.elf                     6fec95afbf4f089936f9e8c6b7065ff11bcdc8d043afc29d3da3a0982333269e
+marbling     fast   512   elf/elf64-x86_64-codegen.elf                 5a9da4273d0cdf7a9796fe3394c99295e406bc5f6246b7cf278c9e90ac740a3f
+marbling     fast   512   elf/elf64-x86_64-sparse.elf                  0a767e93204b8f7508fb3e67a561f6e6d1a0096935fec97f214a8329c8be91ab
+marbling     fast   512   pe/pe64-x86_64.exe                           f126bc7fb0779ee8e56e8c854bf047f06a6a909cecfc3c2090047c6c7f575a66
+marbling     full   512   elf/elf64-x86_64-so.elf                      04a646239d6561e99fa04dc99d7216ad7b9aaaec7aedc656fbfc1b0f7b8a36dd
+marbling     full   512   elf/elf64-x86_64-so-noentry.elf              04a646239d6561e99fa04dc99d7216ad7b9aaaec7aedc656fbfc1b0f7b8a36dd
+marbling     full   512   elf/elf64-x86_64-static-stripped.elf         697ad504f0020b4bbec967254e0fcf0ba50f7ee35dd871a19f21c55f7e1798ff
+marbling     full   512   elf/elf64-x86_64-pie-unstripped.elf          eae1b78ff3ee4c87a3ad65780c92493698299412532053d6f0b583d2e9bb9fe4
+marbling     full   512   elf/elf32-i386-dyn.elf                       c8d77381c0640ebe6e90f51c73cef3174de58483ab73ed15f4977cc68006d053
+marbling     full   512   pe/pe32-i386.dll                             8c64c9800a38fbaf978e30763bc1aa164659f01127470623c7ffc2abaf672455
+marbling     full   2048  elf/elf64-x86_64-pie-unstripped.elf          ae50d62b2ed4d19a46adc916058262ea446a7cdbfd2a7fe1cc9bc68143c9481a
 girih        fast   512   elf/elf64-x86_64-dyn.elf                     c3444d66595b22efd322f00853daa0388f2d8c783cfb783fdc7d5dcf4deb8747
 girih        fast   512   elf/elf64-x86_64-codegen.elf                 706f32420ea080a85cdfb5655af97799dbfacc6208cc69007d8ad94211520bfa
 girih        fast   512   elf/elf64-x86_64-sparse.elf                  72795b1cdc12f7ece7985785021c57e3215da1066c24eac8e91add6f6130293e

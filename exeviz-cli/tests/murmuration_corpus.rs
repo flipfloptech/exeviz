@@ -112,10 +112,14 @@ fn no_fixture_reports_a_cap_that_varies_with_the_canvas_size() {
 ///
 /// Every function becomes a bird on every committed input — the densest
 /// fixture reaches **1.56%** of the 20,000 cap and the largest call graph
-/// **0.20%** of the 65,536 springs. The **trail** cap is
-/// the one that binds, on every fixture with a bird in it, because the freeze
-/// clock's floor of 24 steps is above the trail's 14 positions; that is
-/// reported here rather than asserted away.
+/// **0.20%** of the 65,536 springs — so `exeviz:caps` is absent from every
+/// committed render, which is what §11.8.1 rule 3's first clause asks a plate
+/// whose caps cannot bind to prove.
+///
+/// The trail is **not** in that arithmetic: it is a fixed count (§12.3, as
+/// annotated by this PR), it truncates the flight on all 11 fixtures because
+/// the freeze clock's floor of 24 steps is above the trail's 14 positions, and
+/// it reports nothing. The fact is asserted here; the name is not.
 #[test]
 fn every_fixture_flies_a_flock_and_leaves_both_caps_clear() {
     let mut worst_birds = 0.0_f64;
@@ -141,7 +145,15 @@ fn every_fixture_flies_a_flock_and_leaves_both_caps_clear() {
                 "{name}: {} steps is below the freeze clock's floor",
                 census.steps
             );
-            assert!(census.trail_capped, "{name}: the trail cap must bind");
+            assert!(
+                census.trail_truncated,
+                "{name}: the flight must outrun the 14-position trail"
+            );
+            assert!(
+                census.caps().is_empty(),
+                "{name} reports {:?}, and no committed fixture binds a data cap",
+                census.caps().names()
+            );
             trail_bound += 1;
         }
         eprintln!(
@@ -158,8 +170,8 @@ fn every_fixture_flies_a_flock_and_leaves_both_caps_clear() {
     assert_eq!(trail_bound, swept, "a fixture flew no birds");
     eprintln!(
         "murmuration caps over the corpus: birds reach {worst_birds:.2}% of 20,000 and \
-         springs {worst_springs:.2}% of 65,536; the trail cap binds on {trail_bound} of \
-         {swept} fixtures"
+         springs {worst_springs:.2}% of 65,536, so no render reports a cap; the trail \
+         truncates the flight on {trail_bound} of {swept} fixtures"
     );
     assert!(
         worst_birds < 90.0 && worst_springs < 90.0,
@@ -324,8 +336,11 @@ fn a_code_tier_plate_declines_an_input_with_no_code() {
 /// on. This is §11.8.1 rule 6 applied to the gate rather than to the plate: *a
 /// statistic that is satisfied by the ground is not measuring the ink.*
 ///
-/// **Measured, and it is 1 of 4** — the same score specimen shipped, for a
-/// different reason. The frozen rows and this plate's own ground at 512²:
+/// **Measured, and it is 1 of 4** — the same *score* specimen shipped and a
+/// **weaker position**, which is the part worth writing down: specimen's live
+/// row has +34.51 points of headroom against §11.11.4's 10, and this one has
+/// +11.70, so 1.70 points of grip on one row of four. The frozen rows and this
+/// plate's own ground at 512²:
 ///
 /// | fixture | frozen `M` / `F` | ground `M` / `F` | verdict |
 /// |---|---|---|---|
@@ -345,6 +360,12 @@ fn a_code_tier_plate_declines_an_input_with_no_code() {
 /// §11.11.2 predicted exactly this: "two of the twelve are already known to be
 /// heading there — §11.11.2 measures murmuration at `F` 74–91 and the score at
 /// 50–52".
+///
+/// The second half of this test measures **how much** grip the live row has,
+/// by putting five plausible regressions through the gate's own rule, and the
+/// answer is none: all five pass. That table is the evidence behind
+/// §11.11.5's new paragraph and behind this plate shipping a second frozen
+/// instrument ([`the_ink_this_plate_lays_down_is_frozen`]) that catches them.
 ///
 /// Mutation: pointing the control at `Murmuration.render` instead of
 /// `render_ground` — a control that is the thing it controls — fails with
@@ -408,11 +429,100 @@ fn the_freeze_is_not_satisfied_by_this_plates_own_ground() {
         "blank ground: {distinguished} of {swept} frozen rows are distinguished from this \
          plate's own sky"
     );
+
+    // **How much grip the one live row has**, measured rather than assumed —
+    // and this is the half that decided §11.11.5's new paragraph. The gate's
+    // own rule is applied to five regressions on the sparse fixture, the only
+    // row a ground can trip at all.
+    let features = analyze("elf/elf64-x86_64-sparse.elf").expect("the sparse fixture");
+    let opts = RenderOpts::new(SIZE, true);
+    let (frozen_m, frozen_f) = frozen
+        .iter()
+        .find(|(name, _, _)| name == "elf/elf64-x86_64-sparse.elf")
+        .map(|(_, m, f)| (*m, *f))
+        .expect("a frozen row for the sparse fixture");
+    let mut caught = 0;
+    for (name, params, look) in regressions() {
+        let rendered =
+            murmuration::render_tuned(&features, &opts, &params, &look).expect("it renders");
+        let measured = flatness::measure_plate(&rendered.pixmap, opts, FurnitureMode::None);
+        let median_drop = (frozen_m - measured.median_sigma) / frozen_m;
+        let flat_rise = measured.flat_percent - frozen_f;
+        let fires = median_drop > 0.25 || flat_rise > 10.0;
+        caught += usize::from(fires);
+        eprintln!(
+            "gate grip: {name:<28} M {:.3} ({:+5.1}%)  F {:.2} ({:+6.2})  {}",
+            measured.median_sigma,
+            -100.0 * median_drop,
+            measured.flat_percent,
+            flat_rise,
+            if fires { "FAILS the gate" } else { "passes" }
+        );
+    }
+    // Total erasure — the plate's own ground — is the one that fails, which is
+    // what "the freeze catches near-total erasure and nothing else" means.
+    assert_eq!(
+        caught, 0,
+        "a plausible regression now fails this plate's flatness gate, which is more grip than \
+         §11.11.5 records for it — re-measure that section rather than deleting this line"
+    );
     assert!(
         distinguished >= 1,
         "no frozen row for this plate distinguishes it from a blank sheet of its own sky: \
          the freeze is a measurement of the ground (§11.11.5)"
     );
+}
+
+/// The five regressions §11.11.5 measures this plate's frozen pair against.
+///
+/// One list, used by the gate-grip half of
+/// [`the_freeze_is_not_satisfied_by_this_plates_own_ground`] and by
+/// [`the_ink_this_plate_lays_down_is_frozen`], so the two instruments are
+/// compared on the same defects rather than on two lists that can drift.
+fn regressions() -> Vec<(&'static str, Params, Look)> {
+    vec![
+        (
+            "no motion blur",
+            Params::SHIPPED,
+            Look {
+                streak_frac: 0.0,
+                ..Look::SHIPPED
+            },
+        ),
+        (
+            "every mark at a tenth",
+            Params::SHIPPED,
+            Look {
+                streak_frac: 0.095,
+                width_frac: 0.0058,
+                ..Look::SHIPPED
+            },
+        ),
+        (
+            "ink ten times paler",
+            Params::SHIPPED,
+            Look {
+                absorb: 0.95,
+                ..Look::SHIPPED
+            },
+        ),
+        (
+            "the featureless-blob freeze",
+            Params {
+                travel_radii: 0.9,
+                ..Params::SHIPPED
+            },
+            Look::SHIPPED,
+        ),
+        (
+            "springs off",
+            Params {
+                w_edge: 0.0,
+                ..Params::SHIPPED
+            },
+            Look::SHIPPED,
+        ),
+    ]
 }
 
 /// The frozen `(M, F)` pairs this plate committed, read from the same table
@@ -435,4 +545,168 @@ fn frozen_rows() -> Vec<(String, f64, f64)> {
         .collect();
     assert_eq!(rows.len(), 4, "this plate freezes four rows");
     rows
+}
+
+/// **The instrument the flatness pair is not**: this plate's ink, frozen.
+///
+/// §11.11's frozen `(M, F)` pair catches near-total erasure on this plate and
+/// nothing else — the ground is the extremum of both statistics, three of the
+/// four rows cannot fire at all, and on the one live row every plausible
+/// regression passes (`the_freeze_is_not_satisfied_by_this_plates_own_ground`
+/// carries the numbers). That is a property of measuring *coverage and
+/// variance* on thousands of small marks over a smooth gradient: the median
+/// 4-pixel block is sky whatever the birds do.
+///
+/// So the plate freezes what it actually lays down, against **its own ground**
+/// (§11.8.1 rule 6 — the gradient, the glow and the ±0.5-code dither are
+/// identical in both images at every pixel and cancel exactly):
+///
+/// * `ink%` — content pixels at least two codes of Rec.709 luminance from the
+///   ground, as a percentage;
+/// * `depth` — the mean |ΔY| over those pixels.
+///
+/// **Grip, measured on the sparse fixture** (312 birds, the one in §7.2.3's
+/// regime), against the ±5% band this test fails outside — and beside the
+/// flatness pair's verdict on the same five regressions:
+///
+/// | regression | `ink%` | `depth` | this test | the flatness pair |
+/// |---|---|---|---|---|
+/// | shipped | 5.056 | 78.17 | — | — |
+/// | no motion blur | 0.756 (**−85.0%**) | 78.89 (+0.9%) | **fails** | passes (`F` +8.19) |
+/// | every mark at a tenth | 0.311 (**−93.9%**) | 56.13 (−28.2%) | **fails** | passes (+9.08) |
+/// | ink ten times paler | 3.999 (−20.9%) | 17.16 (**−78.1%**) | **fails** | passes (+4.52) |
+/// | the featureless-blob freeze | 8.469 (**+67.5%**) | 82.63 (+5.7%) | **fails** | passes (−5.97, the wrong way) |
+/// | springs off | 3.839 (**−24.1%**) | 68.83 (−11.9%) | **fails** | passes (+1.72) |
+///
+/// **Five of five, against the pair's zero.** Springs off is the one worth a
+/// sentence, because an ink statistic has no business seeing a *composition*
+/// change: it sees this one at second hand, through the fit — a flock the
+/// springs are not pulling together is 1.5× larger in RMS radius, so the fit
+/// zooms out, the marks are smaller on screen and a quarter of the ink goes.
+/// The thing that catches it *directly* is geometry, in the plate's own
+/// `springs_on_grow_a_core_that_springs_off_does_not`, which reads the flock's
+/// concentration in 3-D: 0.537 against 0.722.
+///
+/// **The band is 5% and not the gate's 25%**, because these two numbers do not
+/// jitter — the same render measures them to the last digit twice — and 25% is
+/// wide enough to sleep through real changes: a 26% cut in the absorption
+/// (9.5 → 7.0) moves `depth` −13.2% on `elf64-x86_64-dyn.elf`, and a 37% cut in
+/// the streak (0.95 → 0.60) moves `ink%` −22.8% on the sparse fixture. Both sit
+/// inside a 25% band and outside a 5% one; both are mutations run against this
+/// test.
+///
+/// Re-freezing is the same kind of event as the flatness pair's: run this test,
+/// read the printed table, and paste it back. Any change that moves a pixel
+/// moves these too.
+///
+/// Mutations: the five rows above are flown here on every run rather than
+/// remembered, and the freeze half was checked separately against two changes
+/// that are *not* in the table — absorption 9.5 → 7.0 fails with **"ink depth
+/// 75.170 against a frozen 86.580"**, streak 0.95 → 0.60 with **"ink coverage
+/// 3.9009% against a frozen 5.0560%"**.
+#[test]
+fn the_ink_this_plate_lays_down_is_frozen() {
+    const SIZE: u32 = 512;
+    /// `(fixture, ink%, depth)`, frozen from the shipped 512² renders.
+    const FROZEN: [(&str, f64, f64); 4] = [
+        ("elf/elf64-x86_64-dyn.elf", 1.5778, 86.580),
+        ("elf/elf64-x86_64-codegen.elf", 1.2737, 88.386),
+        ("elf/elf64-x86_64-sparse.elf", 5.0560, 78.166),
+        ("pe/pe64-x86_64.exe", 0.9754, 80.956),
+    ];
+    /// How far either number may move before this is a regression.
+    ///
+    /// **5%, not the flatness gate's 25%.** These two numbers are deterministic
+    /// functions of the render — a plate that draws the same pixels measures
+    /// them to the last digit twice — so the only reason for a band at all is
+    /// to keep the failure message about the plate rather than about a rounding
+    /// difference between two libms. At 25% the band let a 26% cut in the
+    /// absorption (9.5 → 7.0, `depth` −6.8%) and a 37% cut in the streak length
+    /// (0.95 → 0.60, `ink%` −13.1%) through; at 5% both fail, and so does every
+    /// regression in the table above.
+    const BAND: f64 = 0.05;
+
+    let opts = RenderOpts::new(SIZE, true);
+    let mut swept = 0;
+    for (fixture, frozen_ink, frozen_depth) in FROZEN {
+        let features = analyze(fixture).unwrap_or_else(|| panic!("{fixture} analyses"));
+        let ground = murmuration::render_ground(&features, &opts).expect("the ground renders");
+        let bare = luma_plane(&ground);
+        let plate = Murmuration
+            .render(&features, &opts)
+            .expect("the plate renders");
+        let (ink, depth) = ink_against_ground(&luma_plane(&plate), &bare);
+        eprintln!(
+            "ink freeze: {fixture:<40} ink {ink:>7.4}% (frozen {frozen_ink:.4}) \
+             depth {depth:>7.3} (frozen {frozen_depth:.3})"
+        );
+        assert!(
+            (ink - frozen_ink).abs() <= BAND * frozen_ink,
+            "{fixture}: ink coverage {ink:.4}% against a frozen {frozen_ink:.4}% — re-freeze \
+             only alongside the version event that moved it (§11.9)"
+        );
+        assert!(
+            (depth - frozen_depth).abs() <= BAND * frozen_depth,
+            "{fixture}: ink depth {depth:.3} against a frozen {frozen_depth:.3}"
+        );
+        swept += 1;
+    }
+    assert_eq!(swept, 4);
+
+    // …and the freeze has grip: four of the five regressions the flatness pair
+    // sleeps through move one of the two numbers out of the band. The fifth is
+    // named and is not an ink defect.
+    let fixture = "elf/elf64-x86_64-sparse.elf";
+    let features = analyze(fixture).expect("the sparse fixture analyses");
+    let ground = murmuration::render_ground(&features, &opts).expect("the ground renders");
+    let bare = luma_plane(&ground);
+    let measure = |params: &Params, look: &Look| -> (f64, f64) {
+        let rendered =
+            murmuration::render_tuned(&features, &opts, params, look).expect("it renders");
+        ink_against_ground(&luma_plane(&rendered), &bare)
+    };
+    let (base_ink, base_depth) = measure(&Params::SHIPPED, &Look::SHIPPED);
+    // The same five defects the flatness pair is measured against, so the two
+    // instruments are compared on one list.
+    let expected_catch = [true, true, true, true, true];
+    let mut caught = 0;
+    for ((name, params, look), expected) in regressions().into_iter().zip(expected_catch) {
+        let (ink, depth) = measure(&params, &look);
+        let moved = (ink - base_ink).abs() > BAND * base_ink
+            || (depth - base_depth).abs() > BAND * base_depth;
+        eprintln!(
+            "ink grip: {name:<28} ink {ink:>7.4}% ({:+6.1}%)  depth {depth:>7.3} ({:+6.1}%)  {}",
+            100.0 * (ink - base_ink) / base_ink,
+            100.0 * (depth - base_depth) / base_depth,
+            if moved { "CAUGHT" } else { "missed" }
+        );
+        assert_eq!(
+            moved, expected,
+            "{name}: the freeze's grip on this regression changed, which is the thing this \
+             table is for"
+        );
+        caught += usize::from(moved);
+    }
+    assert_eq!(caught, 5, "the freeze caught {caught} of 5 regressions");
+}
+
+/// Ink coverage and depth against a ground, over two Rec.709 luminance planes.
+fn ink_against_ground(plate: &[f64], ground: &[f64]) -> (f64, f64) {
+    let mut inked = 0_u64;
+    let mut sum = 0.0;
+    for (drawn, bare) in plate.iter().zip(ground.iter()) {
+        let delta = (drawn - bare).abs();
+        if delta >= 2.0 {
+            inked += 1;
+            sum += delta;
+        }
+    }
+    if inked == 0 {
+        return (0.0, 0.0);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let coverage = 100.0 * inked as f64 / plate.len() as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let depth = sum / inked as f64;
+    (coverage, depth)
 }

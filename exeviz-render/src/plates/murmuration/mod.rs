@@ -4,7 +4,10 @@
 //! > photographed.
 //!
 //! `Tier::Code`, `FurnitureMode::None`, `CostClass::Medium`. Ground: a
-//! three-stop dusk sky; palette provenance **computed** (§7.2.5).
+//! three-stop dusk sky; palette provenance **authored** (§7.2.5, corrected by
+//! this PR — three chosen Oklch stops read through a LUT is a fixed gradient,
+//! identical on every binary, and the only thing the fingerprint decides about
+//! the sky is where the glow sits).
 //!
 //! # The construction, in order
 //!
@@ -47,7 +50,7 @@
 //! | ink buffer | a private `ink.rs` | [`field::ink::Coverage`](crate::field::ink) | §7.2.6 moved it into the foundation, naming this plate's beading defect as the reason |
 //! | Beer–Lambert | private, `expf` (f32) | [`tone::absorb`](crate::tone::absorb), `libm::exp` (f64) | same |
 //! | shading space | sRGB **code space** | **linear light**, one sRGB encode at the end | §7.4.4 names this plate: "the reason those plates' shading is specified in linear light with one sRGB encode at the end" |
-//! | sky LUT | 512 entries, nearest, 8-bit | 512 entries, **interpolated**, linear light | the dither moved zero sky pixels against an integer LUT (§ below) |
+//! | sky LUT | 512 entries, nearest, 8-bit | 512 entries, **interpolated**, linear light | against an integer LUT the ±0.5-code dither moves 3 sky pixels of 262,144; interpolated, 14,642 |
 //! | absorption | 5.5 | **9.5** | the same tone costs more absorption in linear light (§ below) |
 //! | noise indices | collided across birds and wind modes | disjoint ranges (`seeding`) | §6.3: an index is a name |
 //! | depth sort key | `(t × 10⁹) as u32` | `t.to_bits()` | an exact total order on the value rather than a quantisation of it |
@@ -60,14 +63,58 @@
 //! here. `flock`'s `Wind` carries the reasoning and
 //! `the_air_is_seeded_and_reads_no_curve` is the guard.
 //!
-//! # One constant moved, and the space it moved in
+//! # What moved, exactly
 //!
-//! Compositing moved from sRGB code space into linear light because §7.4.4
-//! says it must for this plate. That is the same α over the same density
-//! blended in a different space, and it lands **lighter**: measured as the mean
-//! |ΔY| over inked pixels, against the plate's own ground so that the
-//! gradient, the glow and the dither cancel exactly rather than being
-//! estimated (§11.8.1 rule 6), at 2048²:
+//! **One number §7.15 quotes changed value: the absorption, 5.5 → 9.5.** The
+//! ledger in full, because "exactly one constant moved" is only worth saying if
+//! the other two columns are complete:
+//!
+//! * **§7.15 quotes it and this plate ships it unchanged** — the nine force
+//!   weights (1.10, 1.30, 0.35, 0.55, 0.25, 0.55, 0.55, 0.22, 0.50), the three
+//!   radii (1.25, 2.6, 3.4), rest length 1.2, the saturating pull's
+//!   `clamp(·, −0.6, 1.0)` over 3·rest, `1/√(1+degree)`, the 1.5× edge cap, the
+//!   2× total cap, the 6× separation cap, the shear's 1.0/−0.55/−0.45,
+//!   containment at 1.6 r₀, `travel_radii` 2.20, the 14-position trail, the
+//!   0.95 streak, the 0.30→1.0 taper, ink L 0.66 and 0.13, the 0.86 no-clip
+//!   box, the ±17° tilt span, the 512-entry LUT, the cubic glow and the
+//!   ±0.5-code dither.
+//! * **§7.15 quotes it and it changed: the absorption, and nothing else.**
+//! * **§7.15 does not quote it** — so these are named here rather than
+//!   inherited silently, and none of them is a change *from* anything: the
+//!   stroke half-width 0.058 (§7.15 quotes only its 0.45–1.60 rank multiplier),
+//!   the cruise base 0.095, the agility base 0.055 and `max_acc` 0.030 (same,
+//!   for the 0.58–1.43 and 0.28–1.78 multipliers), `fill` 0.82, the frame
+//!   centre (0.47, 0.50), the −14° tilt centre, `perspective` 0.70,
+//!   `STREAK_PAD` 1.4, `MIN_HALF_WIDTH` 0.30, the speed-ratio clamp
+//!   (0.35, 2.4), `GLOW_R2` 0.62, the three sky Oklch triples, `SPEED_RELAX`
+//!   0.35, `MIN_STEPS` 24, `MAX_STEPS` 4,000, `CONTAIN_RISE` 40, the grid's
+//!   `MAX_GRID_DIM` (128 here against the prototype's 512) and the
+//!   measurement-only `DENSITY_RADIUS` 2.0.
+//!
+//! Three further things §7.15 does not fix numerically also changed and are in
+//! the table above: the blend space (§7.4.4 fixes that one, the other way), the
+//! LUT read, and the depth sort key.
+//!
+//! # Two of this plate's eleven pixel goldens are duplicates, on purpose
+//!
+//! `elf64-x86_64-dyn` and `elf64-x86_64-pie-unstripped` hash identically, and
+//! so do `elf64-x86_64-so` and `elf64-x86_64-so-noentry` — **the only repeated
+//! hashes in the six merged plates' pixel table**, the tapestry's two `error`
+//! tokens on malformed inputs aside. It is §7.15's
+//! declared bandwidth working exactly as specified: this plate reads
+//! `code.functions`, `code.call_edges` and `identity`, and **nothing else** —
+//! not one field of `bytes`, not the section table, not the entry point — so
+//! two subjects that share a fingerprint and a function set are the same
+//! picture. A future reader should know that those two rows carry no
+//! independent information rather than discover it from a diff that moves four
+//! rows when three subjects changed.
+//!
+//! The absorption moved because compositing moved from sRGB code space into
+//! linear light, which §7.4.4 requires of this plate. That is the same α over
+//! the same density blended in a different space, and it lands **lighter**:
+//! measured as the mean |ΔY| over inked pixels, against the plate's own ground
+//! so that the gradient, the glow and the dither cancel exactly rather than
+//! being estimated (§11.8.1 rule 6), at 2048²:
 //!
 //! | | `ls` | `kernel32` | `bat` |
 //! |---|---|---|---|
@@ -76,13 +123,19 @@
 //! | **shipped: absorption 9.5, linear light** | **83.99** | **90.91** | **100.96** |
 //!
 //! The space costs 21.9%, 23.5% and 21.6% of the ink's depth on the three
-//! subjects, and **9.5** puts it back to within +0.3%, −1.0% and −0.5%. So
-//! `absorb` is 9.5 where §7.15 quotes `α = 1 − exp(−5.5·d)`, and that is the
-//! only constant of §7.15's that this plate changed: the number describes a
-//! composite in a space §7.4.4 does not permit it, and the tone that was
-//! rendered and approved is what 9.5 reproduces. Everything else on the
-//! [`Look`] — the far slab's L 0.66, the near slab's 0.13, the 0.95 streak,
-//! the 0.058 half-width, the 0.86 no-clip box, the ±17° tilt — is §7.15's.
+//! subjects, and **9.5** puts it back to within +0.3%, −1.0% and −0.5% **of the
+//! mean** — the tone that was rendered and approved, in the space §7.4.4
+//! requires. §7.15 now carries 9.5 and this measurement, so the deviation is
+//! discharged rather than outstanding (§2.4, §7.3.7's precedent).
+//!
+//! *An equality of averages is not an equality of pixels*, and the difference
+//! is worth stating because the two blends are not related by any constant.
+//! Compared pixel for pixel on `ls` at 2048², the shipped render and the
+//! prototype's differ on **3.67%** of the frame (153,959 of 4,194,304) by −13.1
+//! to +17.3 codes, median −2.0, mean −0.49 — the ink redistributed slightly,
+//! not scaled. The control says what a *mis*-matched constant looks like: 5.5
+//! in linear light differs from the prototype by a mean of **+19.65** with a
+//! 99th percentile of +60.3, every inked pixel uniformly lighter.
 //!
 //! Both alternatives are in the suite rather than in this paragraph:
 //! [`Blend::SrgbCode`] and [`Look::PROTOTYPE_INK`], re-measured on every run by
@@ -115,13 +168,18 @@
 //! texture, uniform and carrying no spatial claim.
 //!
 //! **The blank-ground control's verdict is 1 of 4** (§11.11.5), on the sparse
-//! fixture, by `F` +11.70 — the same score specimen shipped. The other three
-//! fast fixtures carry a few dozen functions each, so at 512² the flock is a
-//! few dozen marks on a quarter of a million pixels and the frozen `F` is
-//! already 98, where §11.11.4's +10 points cannot fire at all. That is a
-//! property of the corpus rather than of the plate, and
-//! `the_freeze_is_not_satisfied_by_this_plates_own_ground` prints all four rows
-//! so the three that fail are visible rather than implied.
+//! fixture, by `F` +11.70 — and that is a **weaker** position than specimen's
+//! 1 of 4, not the same one. Specimen's live row has +34.51 points of headroom
+//! and first reacts somewhere between two thirds and three quarters of the
+//! organism undrawn; this plate's has +11.70, of which §11.11.4's threshold
+//! consumes 10, leaving **1.70 points of grip on one row of four** — enough for
+//! the flock disappearing and nothing else. Measured, on that row: no motion
+//! blur passes, every mark at a tenth of its size passes, ink ten times paler
+//! passes, springs off passes, and the featureless-blob freeze moves `F` the
+//! wrong way. The other three rows cannot fire under *any* render, because a
+//! dithered gradient is the extremum of both statistics. §11.11.5 carries the
+//! ladder, and the plate carries a second instrument that does have grip —
+//! `the_ink_this_plate_lays_down_is_frozen`, which catches all five.
 //!
 //! # Cost
 //!
@@ -149,8 +207,7 @@ use crate::plate::{
 use crate::seed::{LayerNoise, PlateSeeds, SketchParams};
 
 pub use flock::{
-    Gauge, Params, Separation, Shape, CAP_BIRDS, CAP_SPRINGS, CAP_TRAIL, MAX_BIRDS, MAX_SPRINGS,
-    TRAIL,
+    Gauge, Params, Separation, Shape, CAP_BIRDS, CAP_SPRINGS, MAX_BIRDS, MAX_SPRINGS, TRAIL,
 };
 pub use sky::SkyLook;
 
@@ -410,10 +467,28 @@ pub fn render_tuned(
 ///
 /// The flatness freeze is a per-plate regression value, and on its own it
 /// cannot say whether the value describes the *drawing* or the ground it sits
-/// on. Here the answer is the drawing — this plate's ground measures `M` 0.000
-/// on all four fast fixtures, so every frozen row is distinguished — but the
-/// answer is a measurement rather than an argument, and this is the render it
-/// is measured on.
+/// on. This is the render that answers it, and the answer is **1 of 4**:
+/// measured at 512² on the fast set, this plate's ground reads `M` **0.070**
+/// and `F` **100.00** against frozen rows of 0.070/97.82, 0.070/97.90,
+/// 0.083/88.30 and 0.070/98.65, so only the sparse fixture's row is
+/// distinguished (`F` +11.70) and the other three are satisfied by a sheet with
+/// no birds on it.
+///
+/// **And the row that is distinguished has almost no grip**, which is a worse
+/// finding than the score. The ground is the *extremum* of both statistics —
+/// nothing can be smoother than a dithered gradient — so on the three
+/// undistinguished rows the gate cannot fire under any render at all. On the
+/// one live row, measured on every run by the corpus test's `gate grip` table:
+/// no motion blur passes (`F` +8.19), every mark at a tenth of its size passes
+/// (+9.08), ink ten times paler passes (+4.52), springs off passes (+1.72), and
+/// the featureless-blob freeze moves `F` the *wrong* way (−5.97). Only total
+/// erasure — this render — fails, at +11.70.
+///
+/// So the frozen pair on this plate catches near-total erasure and nothing
+/// else, §11.11.5 now says so with these numbers, and the plate carries its own
+/// instrument instead: `the_ink_this_plate_lays_down_is_frozen` in
+/// `murmuration_corpus.rs` freezes **ink coverage and ink depth against this
+/// ground**, to ±5%, and catches all five.
 ///
 /// Not a plate a user can ask for: it takes the same `Features` and produces
 /// the sheet the plate would have printed if the binary had decided nothing.
@@ -473,11 +548,17 @@ fn tilt_deg(features: &Features, look: &Look) -> f64 {
     look.tilt_deg + TILT_SPAN_DEG * (SketchParams::from_features(features).rotation_turns() - 0.5)
 }
 
-/// §7.4.4's `exeviz:caps`, in §12.3's **row order**: birds, springs, trail.
+/// §7.4.4's `exeviz:caps`, in §12.3's **row order**: birds, then springs.
+///
+/// Two names and not three. §12.3's third row entry — 14 trail positions — is a
+/// **fixed count** rather than a data cap, annotated as such by this PR beside
+/// interference's 3,000 emitters and marbling's 2,000 drops, and §7.15's Caps
+/// line names exactly these two. A trail report would fire on every render a
+/// user can produce ([`TRAIL`] carries the arithmetic), which is the channel
+/// §11.8.1 rule 3 calls vacuous from the other direction.
 fn record_caps(caps: &mut CapReport, bound: flock::Bound) {
     caps.record_if(bound.birds, CAP_BIRDS);
     caps.record_if(bound.springs, CAP_SPRINGS);
-    caps.record_if(bound.trail, CAP_TRAIL);
 }
 
 // ---------------------------------------------------------------------------
@@ -510,8 +591,10 @@ pub struct Census {
     pub birds_capped: bool,
     /// The spring cap bound.
     pub springs_capped: bool,
-    /// The trail cap bound — the flight was longer than the trail is deep.
-    pub trail_capped: bool,
+    /// Did the flight discard trail positions? **Not a cap report** — the
+    /// trail is a fixed count ([`TRAIL`]) — but a fact about the picture: the
+    /// streak is drawn from a truncated history on every subject.
+    pub trail_truncated: bool,
 }
 
 impl Census {
@@ -524,7 +607,6 @@ impl Census {
             flock::Bound {
                 birds: self.birds_capped,
                 springs: self.springs_capped,
-                trail: self.trail_capped,
             },
         );
         caps
@@ -577,6 +659,6 @@ pub fn describe(features: &Features, opts: &RenderOpts, params: &Params) -> Cens
         trail: params.trail.max(2),
         birds_capped: plan.bound.birds,
         springs_capped: plan.bound.springs,
-        trail_capped: plan.bound.trail,
+        trail_truncated: plan.trail_truncated,
     }
 }

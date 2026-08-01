@@ -55,6 +55,17 @@ pub const MAX_SPRINGS: usize = 65_536;
 
 /// §12.3: **14 trail positions** retained per bird — the motion blur's whole
 /// memory (§7.15's "each bird's last 14 positions are projected").
+///
+/// **A fixed count, and therefore not a reported cap.** §12.3's row is
+/// annotated for it by this PR, the way interference's 3,000 emitters and
+/// marbling's 2,000 drops already are, and §7.15's Caps line — which names
+/// exactly two report strings — is right. The trail is 14 positions on every
+/// render of every input: the freeze clock's floor is `MIN_STEPS` = 24, so a
+/// flight always discards earlier positions, an empty code tier exits 3 before
+/// a render happens, and a channel that fires on every PNG a user can produce
+/// reports nothing. The *fact* is still measured — `Plan::trail_truncated` —
+/// and asserted, because "the picture always shows a truncated trail" is a
+/// property of the plate rather than of the subject.
 pub const TRAIL: usize = 14;
 
 /// `exeviz:caps` name for the bird cap (§7.4.4, §7.15).
@@ -62,22 +73,6 @@ pub const CAP_BIRDS: &str = "murmuration_birds";
 
 /// `exeviz:caps` name for the spring cap (§7.4.4, §7.15).
 pub const CAP_SPRINGS: &str = "murmuration_springs";
-
-/// `exeviz:caps` name for the trail cap (§7.4.4, §12.3).
-///
-/// **A declared deviation from §7.15, reported rather than resolved.** §12.3's
-/// row gives this plate three caps — "20,000 birds, 65,536 springs, 14 trail
-/// positions" — while §7.15's Caps line names two report strings ("Reported as
-/// `murmuration_birds`, `murmuration_springs`"). §12.3's own sentence is that
-/// each cap in the table "is reported in the PNG's `exeviz:caps` key when it
-/// binds", so the third one is reported here and this comment is the notice.
-///
-/// It binds whenever the flight is longer than the trail is deep — when
-/// positions really were discarded — which is every flock the freeze clock
-/// produces, because [`Params::steps_for`] floors the flight at
-/// `MIN_STEPS` = 24 and the trail is 14. The other half of the pair is a
-/// sidecar with no functions in it: no birds, no discarded positions, no key.
-pub const CAP_TRAIL: &str = "murmuration_trail";
 
 // ---------------------------------------------------------------------------
 // Parameters
@@ -105,9 +100,17 @@ pub(super) const R0: f64 = 100.0;
 /// **§7.15's separation law**, as a switch, so that the rejected form can be
 /// *flown* rather than described (§11.8.1 rule 1: the control is in the suite).
 ///
-/// > `w_sep · unit(sep)` does not grow as birds get closer, so cohesion always
-/// > wins eventually and the flock collapses to a point; the repulsion must be
-/// > unbounded as the gap closes, capped only for numerical safety.
+/// > `w_sep · unit(sep)` does not grow as birds get closer, so nothing stops
+/// > cohesion once it is the stronger force; the repulsion must be unbounded as
+/// > the gap closes, capped only for numerical safety.
+///
+/// That sentence used to end "cohesion always wins **eventually** and the flock
+/// collapses to a point", and PR 18 measured it false at v1's constants: flown
+/// to 18× the freeze the two laws differ by 1.2% and the *rejected* one is
+/// looser. It came from `PROTO-11`'s failure list, where the springs were
+/// uncapped and the agility five times what shipped
+/// (`a_separation_that_is_a_direction_closes_the_gaps_cohesion_opens` carries
+/// the whole measurement, and §11.8.1 rule 4 now carries the general hazard).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Separation {
     /// What ships: a **pressure**, `Σ −d̂/‖d‖²` scaled by the mean spacing into
@@ -355,15 +358,15 @@ pub(super) struct Spring {
 }
 
 /// Which §12.3 caps bound (§7.4.4's `exeviz:caps`, in that table's row order).
+///
+/// Two members and not three: the trail is a fixed count and reports nothing
+/// ([`TRAIL`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Bound {
     /// More functions than [`MAX_BIRDS`].
     pub birds: bool,
     /// More eligible call edges than [`MAX_SPRINGS`].
     pub springs: bool,
-    /// The flight was longer than the trail is deep, so positions were
-    /// discarded.
-    pub trail: bool,
 }
 
 /// Everything decided before a single step is flown — **and therefore
@@ -389,6 +392,10 @@ pub(super) struct Plan {
     pub bound: Bound,
     /// How many function→function edges were eligible before the cap.
     pub eligible_springs: usize,
+    /// Did the flight discard trail positions — `steps > trail`, with birds to
+    /// discard them for? Not a cap report ([`TRAIL`]); a fact the tests hold,
+    /// because the streak's whole construction assumes it.
+    pub trail_truncated: bool,
 }
 
 impl Plan {
@@ -439,10 +446,10 @@ pub(super) fn select_birds(functions: &[Function]) -> (Vec<u32>, bool) {
 /// the ones that survive — the difference between a cap and a reshuffle of
 /// every floating-point addition in the run.
 pub(super) fn select_springs(features: &Features, bird_of: &[u32]) -> (Vec<Spring>, usize, bool) {
-    // (count, from function, to function, from bird, to bird) in canonical
+    // (count, from VA, to VA, edge position, from bird, to bird) in canonical
     // order, which the sidecar already carries (§3.9).
-    let mut eligible: Vec<(u32, u64, u64, u32, u32)> = Vec::new();
-    for edge in &features.code.call_edges {
+    let mut eligible: Vec<(u32, u64, u64, usize, u32, u32)> = Vec::new();
+    for (position, edge) in features.code.call_edges.iter().enumerate() {
         let CallTarget::Function(to) = edge.to else {
             continue;
         };
@@ -456,22 +463,43 @@ pub(super) fn select_springs(features: &Features, bird_of: &[u32]) -> (Vec<Sprin
         }
         let from_va = features.code.functions[from_index].entry_va;
         let to_va = features.code.functions[to_index].entry_va;
-        eligible.push((edge.count, from_va, to_va, from_bird, to_bird));
+        eligible.push((edge.count, from_va, to_va, position, from_bird, to_bird));
     }
     let total = eligible.len();
     let capped = total > MAX_SPRINGS;
     if capped {
-        // §12.3's order. `from`/`to` are addresses rather than indices so the
-        // tie-break is a property of the *edge* and not of where the schema
-        // happened to put its endpoints (§3.9 makes the two agree on a
-        // canonical sidecar and not on a hand-edited one).
-        eligible.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        // §12.3's order, **made total**. `from`/`to` are addresses rather than
+        // indices so the tie-break is a property of the *edge* and not of where
+        // the schema happened to put its endpoints (§3.9 makes the two agree on
+        // a canonical sidecar and not on a hand-edited one), and the edge's
+        // position in the sidecar is the final key.
+        //
+        // On a canonical sidecar that final key never decides anything: §3.9
+        // rejects a repeated `(from, to)` and a repeated `entry_va`, so
+        // `(count, from VA, to VA)` is already unique — but that is a property
+        // of `Features::verify`, and **the CLI's sidecar path does not call
+        // it**: `--features x.json` parses with `from_json_str` and hands the
+        // value straight to the plate, so a hand-edited sidecar with duplicate
+        // edges or two functions at one address reaches here with the first
+        // three keys tied. `sort_unstable_by` is documented as not preserving
+        // the order of equal elements, so without this key §12.3's "every cap
+        // above has a total order" would hold as a property of the *input*
+        // rather than of the plate, and `select_birds` — which has its
+        // tie-break — and this function would disagree about whether that is
+        // good enough.
+        eligible.sort_unstable_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+                .then(a.3.cmp(&b.3))
+        });
         eligible.truncate(MAX_SPRINGS);
-        eligible.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
+        // …and back into the sidecar's own order, which the edge position *is*.
+        eligible.sort_unstable_by_key(|edge| edge.3);
     }
     let springs = eligible
         .into_iter()
-        .map(|(count, _, _, from, to)| Spring {
+        .map(|(count, _, _, _, from, to)| Spring {
             from,
             to,
             weight: 1.0 + libm::log(f64::from(count.max(1))),
@@ -507,11 +535,9 @@ pub(super) fn plan(features: &Features, params: &Params) -> Plan {
         bound: Bound {
             birds: birds_capped,
             springs: springs_capped,
-            // No birds, no discarded positions: the other half of the pair
-            // §11.8.1 rule 3 asks for.
-            trail: n > 0 && steps as usize > trail,
         },
         eligible_springs,
+        trail_truncated: n > 0 && steps as usize > trail,
     }
 }
 
@@ -847,8 +873,8 @@ fn fly(start: Start, noise: LayerNoise, params: &Params) -> Flock {
             // 1/length, so × the spacing makes it a dimensionless crowding
             // number: one neighbour at exactly the mean spacing contributes 1.
             // The cap at 6× is numerical safety and nothing else — the force
-            // must be unbounded as the gap closes, or cohesion wins and the
-            // flock collapses to a point.
+            // must be unbounded as the gap closes, or nothing holds the gaps
+            // open once cohesion is the stronger term.
             let crowd = len(separation) * unit_length;
             if crowd > 0.0 {
                 a = add(
@@ -1231,10 +1257,14 @@ pub(super) fn measure_shape(flock: &Flock, params: &Params) -> Shape {
     // The principal-axis span, 1%-trimmed at each end — the same robust span
     // the camera scales by, so the two cannot disagree about how long the
     // flock is.
+    // The axis is computed **once**: it was inside the map, which made this
+    // whole function O(n²) — 18 M covariance terms on a 4,265-bird flock, for
+    // one 3×3 matrix that does not depend on the bird.
+    let axis = principal_axis(&flock.pos, centroid);
     let mut along: Vec<f64> = flock
         .pos
         .iter()
-        .map(|p| dot(sub(*p, centroid), principal_axis(&flock.pos, centroid)))
+        .map(|p| dot(sub(*p, centroid), axis))
         .collect();
     along.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     let cut = n / 100;
@@ -1430,6 +1460,29 @@ pub(super) mod grid_probe {
         let mut seen = Vec::new();
         grid.for_neighbours(p, |j| seen.push(j));
         seen
+    }
+
+    /// Every non-empty bucket of the grid, in cell order, each holding the bird
+    /// indices the counting sort put in it.
+    ///
+    /// The counting sort's promise is *per bucket* — "buckets are in ascending
+    /// bird index" (§7.15) — and a test over the flattened 27-cell walk can
+    /// only check it by proxy (counting descending runs and bounding them by
+    /// 27). This is the direct form.
+    pub(in crate::plates::murmuration) fn buckets(cell: f64, pos: &[V3]) -> Vec<Vec<usize>> {
+        let mut grid = Grid::new(cell);
+        grid.rebuild(pos);
+        let cells = (grid.dim[0] * grid.dim[1] * grid.dim[2]) as usize;
+        (0..cells)
+            .map(|k| {
+                let (start, end) = (grid.starts[k] as usize, grid.starts[k + 1] as usize);
+                grid.items[start..end]
+                    .iter()
+                    .map(|&item| item as usize)
+                    .collect()
+            })
+            .filter(|bucket: &Vec<usize>| !bucket.is_empty())
+            .collect()
     }
 
     /// The grid's dimensions over a set of positions.

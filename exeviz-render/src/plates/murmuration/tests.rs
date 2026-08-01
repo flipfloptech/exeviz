@@ -625,21 +625,31 @@ fn separation_grows_without_bound_as_the_gap_closes() {
     assert!((pressure(1.0) - direction(1.0)).abs() < 1e-12);
 }
 
-/// **§7.15's separation control, flown** — and the regime it takes to see it,
-/// which is not the shipped one.
+/// **§7.15's separation control, flown** — and the sentence it refutes.
 ///
-/// > cohesion always wins eventually and the flock collapses to a point
+/// §7.15 said, before this PR amended it:
 ///
-/// **Measured, and it contradicts that sentence at v1's own weights.** At the
-/// shipped `w_coh` 0.35 the two laws are indistinguishable after 130 steps —
-/// median nearest-neighbour distance **0.912 spacings** under the pressure law
-/// against **0.901** under the direction law, a 1.2% difference — because the
-/// flock's equilibrium gap is right about one spacing, and *at one spacing the
-/// two laws are equal by construction* (the table above). Separation at 1.10
-/// `max_acc` against cohesion's 0.35 means cohesion cannot win here, so nothing
-/// collapses.
+/// > cohesion always wins **eventually** and the flock collapses to a point
 ///
-/// The law matters where cohesion **can** win, and that is what is asserted.
+/// **Measured, that is false at v1's constants, and "eventually" is the word
+/// this test spends its time on.** The flock is flown to the shipped freeze and
+/// then to **9× and 18× further** — 20 and 40 flock radii, 1,261 and 2,522
+/// steps against the freeze's 139 — and the median nearest-neighbour distance,
+/// in mean spacings:
+///
+/// | travel radii | 2.2 (freeze) | 20 | 40 |
+/// |---|---|---|---|
+/// | pressure | 0.9115 | 1.0584 | 1.1212 |
+/// | direction | 0.9007 | 1.1204 | 1.1348 |
+///
+/// No trend and no runaway: at 18× the freeze the direction law's flock is
+/// **looser** than the pressure law's, by 1.2%. The two laws are equal at a gap
+/// of one spacing by construction (the table in
+/// [`separation_grows_without_bound_as_the_gap_closes`]), the flock's
+/// equilibrium gap is about one spacing, and separation at 1.10 `max_acc`
+/// against cohesion's 0.35 means cohesion never gets to win.
+///
+/// **Where cohesion *can* win the law matters, and that is what is asserted.**
 /// With `w_coh` at 4.0 and everything else shipped:
 ///
 /// | | nearest | density | RMS radius |
@@ -647,14 +657,17 @@ fn separation_grows_without_bound_as_the_gap_closes() {
 /// | pressure | 0.697 spacings | 32.97 | 0.832 r₀ |
 /// | direction | **0.327** | **159.04** | 0.680 r₀ |
 ///
-/// — a flock packed **4.8× denser** at the two-spacing scale with its overall
-/// extent down only 18%: not a smaller flock, the same flock with its gaps
-/// closed. That is the failure, and the pressure law is what makes it
-/// unreachable.
+/// — gaps closed by 53% and 4.8× the local density while the extent falls only
+/// 18%: not a smaller flock, the same flock with its gaps shut. That is the
+/// failure the pressure law makes unreachable.
 ///
-/// Mutation: this *is* the mutation. The honest report of it is that §7.15's
-/// "collapses to a point" describes the law's behaviour and not v1's operating
-/// point; the shipped weights are 3.1× on the safe side of it.
+/// **The subject matters too**, which is the other half of why the shipped-point
+/// figure should never have been quoted as *the* number: on `/usr/bin/ls` the
+/// two laws are **10.2%** apart in nearest spacing (0.923 against 0.829) and
+/// **36%** in density (14.84 against 20.16) at the shipped freeze — the same
+/// two laws, the same weights, a different call graph.
+///
+/// Mutation: this *is* the mutation, and [`Separation::Direction`] is it.
 #[test]
 fn a_separation_that_is_a_direction_closes_the_gaps_cohesion_opens() {
     let features = features_for(Subject {
@@ -706,26 +719,41 @@ fn a_separation_that_is_a_direction_closes_the_gaps_cohesion_opens() {
         pressure.rms_radii
     );
 
-    // The shipped operating point, reported: the two laws agree there, and
-    // that is why the assertions above are made in the driven regime.
-    let shipped = |law: Separation| {
-        shape_of(
-            &features,
-            &Params {
-                separation: law,
-                ..Params::SHIPPED
-            },
-        )
+    // **The "eventually" row.** The shipped freeze, then 9× and 18× further,
+    // which is the axis the old sentence was making a claim about.
+    let at = |travel: f64, law: Separation| {
+        let params = Params {
+            travel_radii: travel,
+            separation: law,
+            ..Params::SHIPPED
+        };
+        (params.steps_for(900), shape_of(&features, &params))
     };
-    let (a, b) = (
-        shipped(Separation::Pressure),
-        shipped(Separation::Direction),
+    let mut spreads = Vec::new();
+    for travel in [2.2_f64, 20.0, 40.0] {
+        let (steps, a) = at(travel, Separation::Pressure);
+        let (_, b) = at(travel, Separation::Direction);
+        eprintln!(
+            "travel {travel:>5.1} radii ({steps:>5} steps): pressure nearest {:.4}, direction \
+             {:.4} — {:+.1}%",
+            a.nearest_spacings,
+            b.nearest_spacings,
+            100.0 * (b.nearest_spacings - a.nearest_spacings) / a.nearest_spacings
+        );
+        spreads.push((a.nearest_spacings, b.nearest_spacings));
+    }
+    let (long_pressure, long_direction) = spreads[2];
+    assert!(
+        long_direction > long_pressure * 0.9,
+        "at 40 flock radii — 18× the freeze — the direction law has packed to {long_direction:.4} \
+         spacings against the pressure law's {long_pressure:.4}: §7.15's withdrawn \
+         \"eventually\" would be true after all and this test should be re-read, not deleted"
     );
-    eprintln!(
-        "shipped  (w_coh 0.35): pressure nearest {:.3} | direction nearest {:.3} — {:.1}% apart",
-        a.nearest_spacings,
-        b.nearest_spacings,
-        100.0 * (a.nearest_spacings - b.nearest_spacings).abs() / a.nearest_spacings
+    // …and neither law is running away: both flocks are *looser* at 40 radii
+    // than at the freeze, which is the roost and cohesion reaching balance.
+    assert!(
+        spreads[2].0 > spreads[0].0 && spreads[2].1 > spreads[0].1,
+        "a flock tightened over 18× the freeze: {spreads:?}"
     );
 }
 
@@ -1061,92 +1089,102 @@ fn dense_graph(edges: usize) -> Features {
     features
 }
 
-/// §12.3's **14 trail positions**, and the pair §11.8.1 rule 3 asks for: a
-/// render that binds the cap reports it, and one that does not is missing the
-/// key entirely.
+/// §12.3's **14 trail positions** are a *fixed count*, not a reported cap —
+/// and the picture always draws a truncated history.
 ///
-/// The trail cap binds when the flight discards positions — `steps > 14` — and
-/// the freeze clock's floor is 24 steps, so **every flock with a bird in it
-/// binds it**. The other half of the pair is a sidecar with no functions: no
-/// birds, no discarded positions, no key. That is a narrow control and it is
-/// the honest one; the alternative reading, in which the trail is a fixed
-/// parameter rather than a cap and is never reported, is the vacuous channel
-/// §11.8.1 rule 3 names ("a channel that always reports and a channel that
-/// never does are both vacuous, and only the pair distinguishes them").
+/// The trail is 14 on every render of every input, and the freeze clock's floor
+/// is [`flock::MIN_STEPS`] = 24, so a flight always discards earlier positions.
+/// That makes a `murmuration_trail` report a channel that fires on every PNG a
+/// user can produce — §11.8.1 rule 3's own "a channel that always reports … is
+/// vacuous" — so the plate reports two names and this test holds the *fact*
+/// instead, which is what the streak's construction depends on: the walk back
+/// from the head is a walk through a window, and if the window ever held the
+/// whole flight the streak length would stop being a shutter.
 ///
-/// Mutation: making the trail cap unconditional (`trail: true`) fails the
-/// empty-sidecar assertion with `left: ["murmuration_trail"], right: []`;
-/// making it never bind fails the first with `left: [], right:
-/// ["murmuration_trail"]`.
+/// Mutation: `MIN_STEPS` at 12 — below the trail — fails the floor assertion
+/// with `left: 12, right: 24`, and the 12-step flock then reports
+/// `trail_truncated == false`, which is the condition under which the trail
+/// would stop being a fixed count.
 #[test]
-fn the_trail_cap_is_reported_when_the_flight_discards_positions() {
+fn the_trail_is_a_fixed_count_and_the_flight_always_outruns_it() {
     let features = features_for(Subject::default());
     let census = describe(&features, &opts_at(512), &Params::SHIPPED);
     assert_eq!(census.trail, 14, "§12.3's trail depth");
+    assert_eq!(TRAIL, 14);
+    assert_eq!(
+        flock::MIN_STEPS,
+        24,
+        "the freeze clock's floor is what keeps the trail truncated"
+    );
+    assert!(flock::MIN_STEPS as usize > TRAIL);
     assert!(census.steps > 14, "the flight is {} steps", census.steps);
-    assert!(census.trail_capped);
-    assert_eq!(census.caps().names(), [CAP_TRAIL]);
+    assert!(census.trail_truncated);
 
-    // No functions: no birds, nothing discarded, no key — and it still renders.
-    let mut empty = raw_features(Subject::default());
-    empty.code.functions.clear();
-    empty.code.call_edges.clear();
-    empty.finalize();
-    let census = describe(&empty, &opts_at(512), &Params::SHIPPED);
-    assert_eq!(census.birds, 0);
-    assert!(!census.trail_capped);
-    assert!(census.caps().is_empty(), "an empty flock reports nothing");
-    let rendered = Murmuration
-        .render(&empty, &opts_at(512))
-        .expect("a degenerate sidecar renders");
-    assert!(rendered.caps.is_empty());
+    // …on every bird count the clock can produce, from one function to the cap.
+    for n in [1_usize, 2, 40, 327, 4_265, 20_000] {
+        let steps = Params::SHIPPED.steps_for(n);
+        assert!(
+            steps as usize > TRAIL,
+            "{n} birds fly {steps} steps, which the 14-position trail would hold whole"
+        );
+    }
 
-    // A flight *shorter* than the trail would not bind it either, which is
-    // what makes the condition a condition — the freeze clock's floor is what
-    // keeps that unreachable.
-    let short = Params {
-        steps: 14,
-        ..Params::SHIPPED
-    };
-    assert!(!describe(&features, &opts_at(512), &short).trail_capped);
-    let one_longer = Params {
-        steps: 15,
-        ..Params::SHIPPED
-    };
-    assert!(describe(&features, &opts_at(512), &one_longer).trail_capped);
-    assert_eq!(flock::MIN_STEPS, 24, "…and the floor is above the trail");
+    // The flock really does retain exactly 14 positions per bird, and they are
+    // the *last* 14 — the head is the freeze position.
+    let swarm = fly(Subject::default(), &Params::SHIPPED);
+    assert_eq!(swarm.trail, 14);
+    assert_eq!(swarm.trail_pos.len(), swarm.n * 14);
+    for bird in 0..swarm.n {
+        let (head, frozen) = (swarm.trail_pos[bird * 14 + 13], swarm.pos[bird]);
+        assert!(
+            head.iter()
+                .zip(frozen.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the head of bird {bird}'s trail is {head:?}, not its frozen position {frozen:?}"
+        );
+    }
+
+    // And no cap is reported for it, on a subject that reports nothing else.
+    assert!(
+        census.caps().is_empty(),
+        "an ordinary subject binds no cap: {:?}",
+        census.caps().names()
+    );
 }
 
 /// §7.4.4's `exeviz:caps`: the caps that bound, in §12.3's **row order**
-/// (birds, springs, trail), and nothing that did not bind.
+/// (birds, then springs), and nothing that did not bind.
 ///
-/// Mutation: replacing `record_if(bound, ..)` with `record(..)` makes the empty
-/// sidecar report all three and fails the `is_empty` assertion; swapping the
-/// birds and springs lines fails the order assertion with
-/// `["murmuration_springs", "murmuration_birds", "murmuration_trail"]`, which
-/// is a legal §12.3 row for some other plate and not for this one.
+/// Mutation: replacing `record_if(bound, ..)` with `record(..)` makes the
+/// ordinary subject report both and fails the `is_empty` assertion; swapping
+/// the two lines fails the order assertion with `["murmuration_springs",
+/// "murmuration_birds"]`, which is a legal §12.3 row for some other plate and
+/// not for this one. Adding the trail back as a third name fails the first
+/// assertion too, which is the guard against re-growing the vacuous channel.
 #[test]
 fn the_caps_are_reported_in_the_designs_row_order_and_only_when_bound() {
     let quiet = features_for(Subject::default());
-    assert_eq!(
+    assert!(
         describe(&quiet, &opts_at(2048), &Params::SHIPPED)
             .caps()
-            .names(),
-        [CAP_TRAIL],
-        "only the trail binds on an ordinary subject"
+            .is_empty(),
+        "an ordinary subject binds neither data cap, and the trail is a fixed count: {:?}",
+        describe(&quiet, &opts_at(2048), &Params::SHIPPED)
+            .caps()
+            .names()
     );
 
-    let mut all_three = dense_graph(65_537);
-    all_three.code.functions = functions(20_001);
-    let census = describe(&all_three, &opts_at(2048), &Params::SHIPPED);
-    assert!(census.birds_capped && census.springs_capped && census.trail_capped);
+    let mut both = dense_graph(65_537);
+    both.code.functions = functions(20_001);
+    let census = describe(&both, &opts_at(2048), &Params::SHIPPED);
+    assert!(census.birds_capped && census.springs_capped);
     assert_eq!(
         census.caps().names(),
-        [CAP_BIRDS, CAP_SPRINGS, CAP_TRAIL],
-        "§12.3's row order is birds, springs, trail"
+        [CAP_BIRDS, CAP_SPRINGS],
+        "§12.3's row order is birds then springs"
     );
 
-    // …and each alone, so the report is not three names that always travel
+    // …and each alone, so the report is not two names that always travel
     // together.
     let mut birds_only = raw_features(Subject {
         functions: 20_001,
@@ -1159,14 +1197,14 @@ fn the_caps_are_reported_in_the_designs_row_order_and_only_when_bound() {
         describe(&birds_only, &opts_at(2048), &Params::SHIPPED)
             .caps()
             .names(),
-        [CAP_BIRDS, CAP_TRAIL]
+        [CAP_BIRDS]
     );
     let springs_only = dense_graph(65_537);
     assert_eq!(
         describe(&springs_only, &opts_at(2048), &Params::SHIPPED)
             .caps()
             .names(),
-        [CAP_SPRINGS, CAP_TRAIL]
+        [CAP_SPRINGS]
     );
 }
 
@@ -1177,9 +1215,9 @@ fn the_caps_are_reported_in_the_designs_row_order_and_only_when_bound() {
 /// > a plate whose report can differ between two canvas sizes must have
 /// > provenance goldens at every size where the answer differs.
 ///
-/// Mutation: making any cap depend on `opts.size` — `trail_capped &&
+/// Mutation: making a cap depend on `opts.size` — `springs_capped &&
 /// opts.size > 512`, say — fails here with `left: CapReport { bound: [] }`
-/// against `right: CapReport { bound: ["murmuration_trail"] }`, which is
+/// against `right: CapReport { bound: ["murmuration_springs"] }`, which is
 /// exactly the condition that would oblige a witness row.
 #[test]
 fn the_cap_report_does_not_depend_on_the_canvas_size() {
@@ -1249,9 +1287,13 @@ fn the_caps_stay_clear_at_a_density_past_any_committed_fixture() {
 /// shows until two machines disagree.
 ///
 /// Mutations: inserting into the counting-sort buckets in descending index —
-/// one `.rev()` on the key loop — leaves the *set* identical and fails the
-/// order assertion, `"the walk has 207 descending runs, so a bucket is not
-/// sorted"`. Walking only the bird's own cell instead of the 27 around it
+/// one `.rev()` on the key loop — leaves the *set* identical and fails **both**
+/// order assertions: the direct per-bucket check with `"a bucket is not in
+/// ascending bird index: [295, 225, 208]"`, and the flattened walk's with
+/// `"the walk has 207 descending runs"`. Both are here because the second is a
+/// **proxy** — it bounds descending runs by the 27 cells the walk crosses,
+/// which bites on this subject only because the buckets are large — and the
+/// first is the property itself. Walking only the bird's own cell instead of the 27 around it
 /// fails the set assertion, `"bird 4 is within the radius of 0 and the grid
 /// did not return it"`.
 ///
@@ -1280,6 +1322,16 @@ fn the_neighbour_grid_is_a_counting_sort_in_ascending_bird_index() {
         // the 27 buckets, which is what the counting sort buys.
         let again = flock::grid_probe::neighbours(radius, &swarm.pos, swarm.pos[probe]);
         assert_eq!(walk, again, "the walk is not reproducible");
+        // What the counting sort actually promises, checked directly: every
+        // bucket is in ascending bird index.
+        for bucket in flock::grid_probe::buckets(radius, &swarm.pos) {
+            assert!(
+                bucket.windows(2).all(|pair| pair[0] < pair[1]),
+                "a bucket is not in ascending bird index: {bucket:?}"
+            );
+        }
+        // …and the flattened walk, as a second reading of the same property:
+        // the 27-cell sweep can only descend where it crosses a cell boundary.
         let mut runs = 1;
         for pair in walk.windows(2) {
             if pair[1] < pair[0] {
@@ -1709,8 +1761,10 @@ fn every_mark_is_quoted_against_the_flocks_own_spacing() {
 ///
 /// The prototype indexed a 512-entry LUT of **8-bit** sRGB with a truncated
 /// index and wrote the byte, so every sky pixel was an integer code — and
-/// `round(code + d)` for `d ∈ [−0.5, 0.5)` is `code`. The dither moved zero
-/// pixels of the thing it exists for.
+/// `round(code + d)` for `d ∈ [−0.5, 0.5)` is `code`. The dither moved **3** of
+/// 262,144 pixels of the thing it exists for — the three whose fractional code
+/// lands exactly on a rounding boundary — which is zero to two significant
+/// figures and is not zero.
 ///
 /// Two measurements, on a sky with no birds in it at 512²: how many pixels the
 /// dither moves with the LUT read as this plate reads it (interpolated, in
@@ -1718,10 +1772,7 @@ fn every_mark_is_quoted_against_the_flocks_own_spacing() {
 /// which is in the suite as [`SkyLook::quantised_lut`] rather than described.
 ///
 /// Measured: **14,642 of 262,144 pixels** through the interpolated LUT, and
-/// **3** through the quantised one. Three, out of a quarter of a million — the
-/// prototype's dither was inert on the whole of the surface it was written
-/// for, and the three are pixels whose fractional code lands exactly on a
-/// rounding boundary.
+/// **3** through the quantised one — 5.6% against 0.001%.
 ///
 /// Mutation: this *is* the mutation, and the quantised column is what it does.
 #[test]
@@ -1970,59 +2021,59 @@ fn the_camera_is_the_flocks_own_covariance_signed_by_skew() {
 }
 
 /// Every colour this plate can draw is inside sRGB **without** the gamut
-/// mapper having to pull it there (§7.4.2, §7.2.5's print-proof discipline).
+/// mapper having to pull it there (§7.4.2, §7.2.5's print-proof discipline) —
+/// and the sky's hue arc does not pass through green.
 ///
 /// An anchor that needs mapping is drawn desaturated, so the value signed off
-/// in print is not the value drawn. This plate's palette is *computed* — a
-/// three-stop sky read through a 512-entry LUT and three slab inks — so the
-/// whole reachable set is enumerable and is enumerated.
+/// in print is not the value drawn. This plate's palette is a fixed dusk
+/// gradient and three slab inks, so the whole reachable set is enumerable and
+/// is enumerated — **through `sky::ramp`, the function the LUT itself is built
+/// from**. The first version of this test built its own copy of the three
+/// stops, which made it a guard on a palette nothing drew: review put the
+/// zenith's chroma at 0.26 (an order of magnitude out of gamut), turned the
+/// middle stop green, and deleted the middle stop outright, and all 31 tests
+/// passed each time.
 ///
-/// The second half is the LUT's **length**, which is the one number in the sky
-/// that §7.15 fixes without saying why: 512 entries put at most **1** 8-bit
-/// code between adjacent entries over the whole ramp, and that is what makes
-/// the interpolated read a continuous gradient rather than a staircase with
-/// rounded corners — which in turn is what gives the ±0.5-code dither
-/// something to do.
+/// # The green arc, which is §7.15's own named failure
 ///
-/// Mutation: `LUT_LEN` at 64 fails with **"the sky LUT steps by 2 codes
-/// between adjacent entries, so the ramp is a staircase and the dither has
-/// bands to hide rather than rounding to break"**.
+/// > A straight Oklch blue→gold sky runs its short hue arc through green and
+/// > reads as a fault; the middle stop is near-neutral.
+///
+/// Every other named failure in this plate ships a live control, and this is
+/// that one: [`SkyLook::straight_mix`] drops the middle stop and mixes zenith
+/// to horizon directly, which is renderable rather than described. Measured
+/// over the 512-sample ramp: **no** sample of the shipped sky is in the green
+/// band (hue 100°–200°) above a chroma of 0.010, and the straight mix is green
+/// over **58.6%** of its ramp, passing **hue 167.0° at chroma 0.0280** halfway
+/// and peaking at chroma 0.0296. That is a green with five times the chroma of
+/// the near-neutral middle stop it replaces.
+///
+/// Mutations, all three of which the *previous* version of this test passed:
+/// zenith chroma 0.26 fails with **"sky ramp at t=0.000 is outside sRGB"**; the
+/// middle stop at hue 150° / chroma 0.020 fails with **"the shipped sky passes
+/// through green at … 100.098°"**; deleting the middle stop fails with the same
+/// assertion at 100.297° — and that last one is the control, run on every pass.
 #[test]
-fn every_colour_this_plate_can_draw_is_inside_srgb() {
-    let look = Look::SHIPPED;
-    let top = crate::palette::Oklch::new(look.sky.top_l, 0.026, 252.0);
-    let middle = crate::palette::Oklch::new(
-        (look.sky.top_l + look.sky.bottom_l) * 0.5 + 0.010,
-        0.006,
-        292.0,
-    );
-    let bottom = crate::palette::Oklch::new(look.sky.bottom_l, 0.030, 82.0);
-    for step in 0..=512 {
-        let t = f64::from(step) / 512.0;
-        let colour = if t < 0.5 {
-            top.mix(middle, t * 2.0)
-        } else {
-            middle.mix(bottom, (t - 0.5) * 2.0)
-        };
-        assert!(
-            crate::palette::is_in_gamut(colour),
-            "sky stop at t={t:.3} is outside sRGB: {colour:?}"
-        );
-    }
-    // …and the LUT is long enough that its own quantisation is invisible:
-    // adjacent entries differ by at most one 8-bit code per channel, which is
-    // what makes the interpolated read a continuous ramp rather than a
-    // staircase with rounded corners.
+fn every_colour_this_plate_can_draw_is_inside_srgb_and_never_green() {
+    let look = Look::SHIPPED.sky;
+    // The whole ramp, at the LUT's own resolution, through the LUT's own
+    // recipe — not a copy of it.
     let mut worst_step = 0_i32;
     let mut previous: Option<[u8; 3]> = None;
+    let mut greenest: Option<(f64, f64, f64)> = None;
     for index in 0..sky::LUT_LEN {
         #[allow(clippy::cast_precision_loss)]
         let t = index as f64 / (sky::LUT_LEN - 1) as f64;
-        let colour = if t < 0.5 {
-            top.mix(middle, t * 2.0)
-        } else {
-            middle.mix(bottom, (t - 0.5) * 2.0)
-        };
+        let colour = sky::ramp(look, t);
+        assert!(
+            crate::palette::is_in_gamut(colour),
+            "sky ramp at t={t:.3} is outside sRGB: {colour:?}"
+        );
+        if let Some(green) = greenness(colour) {
+            if greenest.is_none_or(|(worst, _, _)| green > worst) {
+                greenest = Some((green, t, colour.hue_deg));
+            }
+        }
         let codes = colour.to_srgb8();
         if let Some(last) = previous {
             for channel in 0..3 {
@@ -2033,24 +2084,86 @@ fn every_colour_this_plate_can_draw_is_inside_srgb() {
         previous = Some(codes);
     }
     eprintln!(
-        "sky LUT: {} entries, worst adjacent step {worst_step} code(s)",
-        sky::LUT_LEN
+        "sky LUT: {} entries, worst adjacent step {worst_step} code(s); greenest sample {:?}",
+        sky::LUT_LEN,
+        greenest
     );
     assert!(
         worst_step <= 1,
         "the sky LUT steps by {worst_step} codes between adjacent entries, so the ramp is a \
          staircase and the dither has bands to hide rather than rounding to break"
     );
+    assert!(
+        greenest.is_none(),
+        "the shipped sky passes through green at {greenest:?} — §7.15's named fault"
+    );
 
+    // The control: §7.15's straight blue→gold mix, which does.
+    let straight = SkyLook {
+        straight_mix: true,
+        ..look
+    };
+    let mut control: Option<(f64, f64, f64)> = None;
+    let mut in_band = 0_usize;
+    for index in 0..sky::LUT_LEN {
+        #[allow(clippy::cast_precision_loss)]
+        let t = index as f64 / (sky::LUT_LEN - 1) as f64;
+        let colour = sky::ramp(straight, t);
+        if let Some(green) = greenness(colour) {
+            in_band += 1;
+            if control.is_none_or(|(worst, _, _)| green > worst) {
+                control = Some((green, colour.hue_deg, colour.chroma));
+            }
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let band_share = 100.0 * in_band as f64 / sky::LUT_LEN as f64;
+    let midpoint = sky::ramp(straight, 0.5);
+    eprintln!(
+        "sky control: the straight blue→gold mix is green over {band_share:.1}% of its ramp, \
+         peaking at {control:?}, and passes hue {:.1}° at chroma {:.4} halfway",
+        midpoint.hue_deg, midpoint.chroma
+    );
+    let (_, hue, chroma) = control.expect(
+        "the straight mix does not pass through green on this palette, so it is not a control          for the failure §7.15 names",
+    );
+    assert!(
+        (100.0..=200.0).contains(&hue) && chroma > 0.010,
+        "the control's greenest sample is hue {hue:.1}° at chroma {chroma:.4}"
+    );
+    assert!(
+        band_share > 25.0,
+        "the control spends only {band_share:.1}% of its ramp in the green band"
+    );
+
+    // The three slab inks, over the whole depth range.
     for step in 0..=64 {
         let t = f64::from(step) / 64.0;
-        let ink = photo::slab_ink(&look, t);
+        let ink = photo::slab_ink(&Look::SHIPPED, t);
         assert!(ink.l >= 0.0 && ink.l <= 1.0);
         assert!(
             crate::palette::is_in_gamut(ink),
             "slab ink at t={t:.3} is outside sRGB: {ink:?}"
         );
+        assert!(
+            greenness(ink).is_none(),
+            "slab ink at t={t:.3} is green: {ink:?}"
+        );
     }
+}
+
+/// How green a colour is, or `None` if it is not in the green band at all.
+///
+/// The band is hue 100°–200° in Oklch, and a colour below `GREEN_FLOOR` chroma
+/// is a grey whose hue is not a colour anyone sees — which is exactly what the
+/// near-neutral middle stop is, and why the test would be meaningless without
+/// the floor.
+fn greenness(colour: crate::palette::Oklch) -> Option<f64> {
+    const GREEN_FLOOR: f64 = 0.010;
+    if colour.chroma <= GREEN_FLOOR || !(100.0..=200.0).contains(&colour.hue_deg) {
+        return None;
+    }
+    Some(colour.chroma)
 }
 
 /// **§11.11.5's ground**: the plate's own sky, sharing one implementation with

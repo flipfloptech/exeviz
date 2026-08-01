@@ -78,6 +78,11 @@ pub struct SkyLook {
     pub quantised_lut: bool,
     /// Apply the ±0.5-code dither. Off is the other control.
     pub dither: bool,
+    /// Mix zenith straight to horizon, **dropping the near-neutral middle
+    /// stop** — §7.15's own named failure, kept renderable rather than
+    /// described: "a straight Oklch blue→gold sky runs its short hue arc
+    /// through green and reads as a fault".
+    pub straight_mix: bool,
 }
 
 impl SkyLook {
@@ -88,7 +93,44 @@ impl SkyLook {
         glow: 0.16,
         quantised_lut: false,
         dither: true,
+        straight_mix: false,
     };
+}
+
+/// The sky's three Oklch stops: zenith, middle, horizon.
+///
+/// **One definition**, called by [`Sky::new`] and by
+/// `every_colour_this_plate_can_draw_is_inside_srgb`. The first version of that
+/// test built its own copy of these three colours, which meant it was
+/// enumerating a palette nothing drew: review put the zenith 10× out of gamut,
+/// turned the middle stop green and deleted the middle stop outright, and the
+/// suite stayed green through all three.
+#[must_use]
+pub(super) fn stops(look: SkyLook) -> [Oklch; 3] {
+    [
+        Oklch::new(look.top_l, 0.026, 252.0),
+        Oklch::new((look.top_l + look.bottom_l) * 0.5 + 0.010, 0.006, 292.0),
+        Oklch::new(look.bottom_l, 0.030, 82.0),
+    ]
+}
+
+/// The ramp colour at `t ∈ [0, 1]`, zenith to horizon — the LUT's own recipe,
+/// before the 8-bit conversion.
+///
+/// With [`SkyLook::straight_mix`] the middle stop is skipped, which is the
+/// control: §7.15's "a straight Oklch blue→gold sky runs its short hue arc
+/// through green and reads as a fault."
+#[must_use]
+pub(super) fn ramp(look: SkyLook, t: f64) -> Oklch {
+    let [top, middle, bottom] = stops(look);
+    if look.straight_mix {
+        return top.mix(bottom, t.clamp(0.0, 1.0));
+    }
+    if t < 0.5 {
+        top.mix(middle, t * 2.0)
+    } else {
+        middle.mix(bottom, (t - 0.5) * 2.0)
+    }
 }
 
 impl Default for SkyLook {
@@ -116,21 +158,13 @@ impl Sky {
     /// are all drawn from `"sky"`; they are one seeded air, not three" — and
     /// the glow is part of that air).
     pub(super) fn new(look: SkyLook, noise: LayerNoise) -> Self {
-        let top = Oklch::new(look.top_l, 0.026, 252.0);
-        let middle = Oklch::new((look.top_l + look.bottom_l) * 0.5 + 0.010, 0.006, 292.0);
-        let bottom = Oklch::new(look.bottom_l, 0.030, 82.0);
         #[allow(clippy::cast_precision_loss)]
         let last = (LUT_LEN - 1) as f64;
         let lut = (0..LUT_LEN)
             .map(|index| {
                 #[allow(clippy::cast_precision_loss)]
                 let t = index as f64 / last;
-                let colour = if t < 0.5 {
-                    top.mix(middle, t * 2.0)
-                } else {
-                    middle.mix(bottom, (t - 0.5) * 2.0)
-                };
-                let [r, g, b] = colour.to_srgb8();
+                let [r, g, b] = ramp(look, t).to_srgb8();
                 let linear = Rgb::new(
                     f64::from(r) / 255.0,
                     f64::from(g) / 255.0,

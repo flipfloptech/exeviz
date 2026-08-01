@@ -90,6 +90,42 @@ fn main() {
             Look::SHIPPED,
         ));
     }
+    // The "eventually" axis: §7.15's separation sentence was a claim about
+    // *time*, and these are the rows that measure it — the shipped freeze
+    // against 9× and 18× further, both laws.
+    for travel in [20.0, 40.0] {
+        for (suffix, separation) in [
+            ("", Separation::Pressure),
+            ("-direction", Separation::Direction),
+        ] {
+            points.push((
+                format!("long-{travel:.0}{suffix}"),
+                Params {
+                    travel_radii: travel,
+                    separation,
+                    ..Params::SHIPPED
+                },
+                Look::SHIPPED,
+            ));
+        }
+    }
+    // …and the axis §7.15's separation paragraph is really about: a regime
+    // where the compressive forces exceed `w_sep · max_acc`, which is where the
+    // direction law's missing reserve shows.
+    for (suffix, separation) in [
+        ("", Separation::Pressure),
+        ("-direction", Separation::Direction),
+    ] {
+        points.push((
+            format!("driven{suffix}"),
+            Params {
+                w_coh: 4.0,
+                separation,
+                ..Params::SHIPPED
+            },
+            Look::SHIPPED,
+        ));
+    }
     // §7.15's two named failures, which are this plate's live controls.
     points.push((
         "springs-off".to_owned(),

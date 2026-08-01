@@ -1186,13 +1186,13 @@ So every plate's subsection ends with a **Bandwidth** line stating, in the plate
 
 #### 7.2.5 Palette is per plate
 
-The original design specified eight hand-tuned Oklch families shared by every plate, selected by sketch lane 0. **Every one of the twelve prototypes abandoned or partly abandoned them**, and not by carelessness: sediment's colour is *computed* from the Michel-Lévy chart and cannot be authored at all; marbling needs four boxes of six deeply saturated traditional dyes because thirteen equal pastels is precisely the failure the first tapestry was rejected for; manuscript needs lapis, vermilion, gold, iron gall and vellum and nothing else; murmuration needs a dusk sky through a 512-entry LUT; orrery needs one ink on one paper; girih needs four historical schemes; score needs black on cream; interference needs three per-channel transfer curves; even the tapestry rescue, the one plate that kept the families, replaced their thirteen scattered anchors with designed offsets from the family's own `Code` hue after finding v1 had put code at 47°, strings at 316° and import stubs at 166° — three unrelated hues, none of them chosen.
+The original design specified eight hand-tuned Oklch families shared by every plate, selected by sketch lane 0. **Every one of the twelve prototypes abandoned or partly abandoned them**, and not by carelessness: sediment's colour is *computed* from the Michel-Lévy chart and cannot be authored at all; marbling needs four boxes of six deeply saturated traditional dyes because thirteen equal pastels is precisely the failure the first tapestry was rejected for; manuscript needs lapis, vermilion, gold, iron gall and vellum and nothing else; murmuration needs an authored dusk sky through a 512-entry LUT; orrery needs one ink on one paper; girih needs four historical schemes; score needs black on cream; interference needs three per-channel transfer curves; even the tapestry rescue, the one plate that kept the families, replaced their thirteen scattered anchors with designed offsets from the family's own `Code` hue after finding v1 had put code at 47°, strings at 316° and import stubs at 166° — three unrelated hues, none of them chosen.
 
 **Decision: palette is per plate.** The eight families remain in the foundation as the tapestry's palette and as the default offer to any future plate that wants a family choice; they are no longer a cross-plate identity mechanism. What stays shared is the *machinery*, which is where the determinism lives (§7.4.2): Oklch↔sRGB conversion through `palette` built `default-features = false, features = ["libm"]`, the normative gamut mapper (reduce chroma by fixed 12-step bisection, never clip channels), the ±6° hue nudge, and the bounded chroma perturbation. Every plate's palette, however authored, goes through that machinery and is held to the same gamut test.
 
 What is lost is a real thing and worth naming: two plates of the same binary no longer share a colour family, so the "related binaries look related" resemblance is now within a plate rather than across the set. That resemblance was never the promise — §5's promise is per plate anyway, since each plate seeds independently — and the alternative was twelve compromised palettes.
 
-Each plate declares its **palette provenance**: *computed* (sediment, interference, murmuration's sky), *authored* (marbling, girih, manuscript, orrery, score, loom, specimen, cartography), or *shared families* (tapestry). Authored palettes are held to the same print-proof discipline the families were: proofed at 2048² and signed off before that plate's goldens are cut (Resolved Question 2, restated per plate).
+Each plate declares its **palette provenance**: *computed* (sediment, interference), *authored* (marbling, girih, manuscript, orrery, score, loom, specimen, cartography, murmuration), or *shared families* (tapestry). Murmuration's dusk sky was listed as computed until PR 18 and is **authored**: three chosen Oklch stops read through a 512-entry LUT is a fixed gradient, identical on every binary, and the only thing the fingerprint decides about it is where the glow sits — §7.15's own Authored list said so ("the dusk palette") while this line said otherwise. What the LUT computes is the *conversion*, which every plate's palette does through the same machinery; that is not what this declaration is about. Authored palettes are held to the same print-proof discipline the families were: proofed at 2048² and signed off before that plate's goldens are cut (Resolved Question 2, restated per plate).
 
 #### 7.2.6 What is foundation and what is plate
 
@@ -1900,7 +1900,9 @@ The program as a frozen swarm: one bird per function, simulated in 3-D, photogra
 
 Radii are quoted in units of the flock's **mean spacing** `(4/3·π·r₀³/n)^(1/3)` — separation 1.25, alignment 2.6, cohesion 3.4 — so a 327-bird flock and a 4,265-bird flock obey the same rules at their own scale (§7.2.3's gauge, in its purest form). Integration: sum, cap total acceleration at 2×`max_acc`, limit the **heading change** to the bird's agility, relax speed toward its cruise, step. Neighbour search is a uniform 3-D grid built by counting sort, so buckets are in ascending bird index and iteration order is fixed.
 
-**Separation must be a pressure, not a direction.** `w_sep · unit(sep)` does not grow as birds get closer, so cohesion always wins eventually and the flock collapses to a point; the repulsion must be unbounded as the gap closes, capped only for numerical safety.
+**Separation must be a pressure, not a direction.** `w_sep · unit(sep)` has the same magnitude at every gap, so it holds no reserve: the equilibrium spacing is set by whatever compression happens to be applied rather than by the law, and in any regime where the compressive forces exceed `w_sep · max_acc` the gaps close with nothing to stop them. At v1's own weights that regime is not reached — separation 1.10 against cohesion 0.35 — and the two laws measure within 10% of each other's nearest-neighbour spacing at the freeze and within 6% after eighteen times the flight; the difference is **not** a matter of time. Drive cohesion to 4.0 and the failure is the one the law predicts: nearest-neighbour spacing 0.671 → 0.338, local density ×3.9, with the flock's extent down only 39% — a packed flock, not a point. The pressure law's repulsion grows as the inverse square of the gap, capped at 6× for numerical safety alone, so its equilibrium spacing is a property of the rule at any weighting rather than of the weights it is used with.
+
+*Every figure in that paragraph is measured on `/usr/bin/ls` at 2048², and `examples/murmuration_sweep`'s `driven`, `long-20` and `long-40` rows reproduce them.* It replaces a sentence that read "`w_sep · unit(sep)` does not grow as birds get closer, so cohesion always wins **eventually** and the flock collapses to a point", which was lifted verbatim from `PROTO-11`'s "what failed" list and is false at v1's constants in both halves: flown eighteen times longer than the freeze the direction law sits at 1.089 nearest spacings against the pressure law's 1.163 — no trend, no runaway — and where cohesion *does* win the result is a packed flock rather than a point. §11.8.1 rule 4 carries the general hazard.
 
 **How the call graph enters.** Each function→function `CallEdge` is a spring between its two birds with weight `1 + ln(count)` and rest length 1.2 spacings. The pull **saturates** — `clamp((‖d‖−rest)/(3·rest), −0.6, 1.0)` — each bird's spring sum is normalised by `1/√(1+degree)`, and the total is capped at 1.5×`max_acc` before the generic rules are added. Without all three, the graph is not a sculpting force but a collapse (the first render was two black balls and a few birds flung across the frame on 800-pixel arcs). With them, tightly-coupled clusters condense into knots while unrelated subsystems only feel generic flocking and stream apart; the control render with springs off is a smooth sausage of almost uniform density, and springs on grow a dense vortex core with a shoal peeling off it.
 
@@ -1934,6 +1936,8 @@ directions remain seeded from "sky"                 // a direction has no measur
 
 Everything in that block is output-defining, which is why v1 does not carry it on the strength of a sentence.
 
+**Palette provenance: authored** (§7.2.5). The three Oklch stops, the near-neutral middle, the cubic glow's falloff and the two slab lightnesses are chosen values, identical on every binary; the LUT is a fixed gradient and the only thing the fingerprint decides about the sky is where the glow sits. An earlier revision listed this plate's sky under *computed*, which its own Authored list — "the dusk palette" — already contradicted.
+
 **The freeze moment.** A fixed tick count is the wrong clock: boids are only stable if a bird moves a small fraction of its own spacing per step, and spacing shrinks as `n^(−1/3)`, so 350 ticks flies a 327-bird flock two and a half times further, in flock-diameter terms, than a 4,265-bird one — measured, `ls` at 350 was an over-condensed knot while `bat` at 350 was still opening. The freeze is quoted in **flock radii flown**, and the tick count derived:
 
 ```
@@ -1942,7 +1946,7 @@ steps = round(travel_radii · r₀ / (speed · spacing)),    travel_radii = 2.20
 
 which resolves to 99 steps for `ls`, 202 for `kernel32` and 233 for `bat` — still a pure function of the bird count. **2.20 is the single most consequential artistic constant in the plate**, and the window is narrow: at 0.9 radii the flock has barely reorganised and is a soft round oval (the "featureless blob" failure); at 2.2 the shear has stretched the cloud, the springs have pulled a vortex core out of it and a shoal is peeling off downstream; at 5.0 the form has relaxed toward a fat diagonal lozenge; past about 8 everything is one blob again because roost and cohesion win. The usable range is roughly 1.5–3 radii.
 
-**Rendering.** Each bird's last 14 positions are projected, then walked back from the head by a **screen-space** length (`0.95 × on-screen mean spacing × speed ratio`) — quoting the streak against the flock's own spacing is what lets one rule photograph both flocks. The streak is rasterised as **one distance field over the whole polyline** with a compact quartic falloff, half-width tapering 0.30→1.0 head-ward and intensity as `f²`; chained capsules double-count their joints in an additive buffer and turn every stroke into a string of pearls. Birds are sorted into three equal-count depth slabs and painted back to front into a 2× supersampled additive buffer, each slab tone-mapped `α = 1 − exp(−5.5·density)` and composited with its own ink (L 0.66 for the far slab, veiled by haze; L 0.13 for the near one) — Beer–Lambert giving the hard core and the wispy edge from one buffer. The ground is a three-stop dusk sky through a 512-entry LUT plus a broad **cubic** glow (quadratic falloff leaves a visible ring; cubic is C¹ at the rim), with a ±0.5-code indexed dither against banding. A straight Oklch blue→gold sky runs its short hue arc through green and reads as a fault; the middle stop is near-neutral.
+**Rendering.** Each bird's last 14 positions are projected, then walked back from the head by a **screen-space** length (`0.95 × on-screen mean spacing × speed ratio`) — quoting the streak against the flock's own spacing is what lets one rule photograph both flocks. The streak is rasterised as **one distance field over the whole polyline** with a compact quartic falloff, half-width tapering 0.30→1.0 head-ward and intensity as `f²`; chained capsules double-count their joints in an additive buffer and turn every stroke into a string of pearls. Birds are sorted into three equal-count depth slabs and painted back to front into a 2× supersampled additive buffer, each slab tone-mapped `α = 1 − exp(−9.5·density)` and composited with its own ink (L 0.66 for the far slab, veiled by haze; L 0.13 for the near one) — Beer–Lambert giving the hard core and the wispy edge from one buffer. **The absorption is 9.5 and the prototype's was 5.5, and the difference is the space rather than the tone.** §7.4.4 names this plate among those whose shading is "specified in linear light with one sRGB encode at the end", and the prototype mixed its slabs on 0–255 sRGB codes; the same α over the same density is lighter in linear light against this plate's pale sky. Measured at 2048² as the mean |ΔY| over inked pixels against the plate's own ground, on `ls` / `kernel32` / `bat`: the prototype reads 83.71 / 91.85 / 101.51, its own constants in linear light read 65.35 / 70.28 / 79.62 (−21.9% / −23.5% / −21.6%), and 9.5 reads 83.99 / 90.91 / 100.96 — the rendered and approved tone, restored to within +0.3% / −1.0% / −0.5% **of the mean**. The two blends are not related by any constant, so that is an equality of averages and not of pixels: compared pixel for pixel on `ls`, the shipped render and the prototype's differ on 3.67% of the frame (153,959 of 4,194,304) by −13.1 to +17.3 codes, median −2.0, mean −0.49 — a small redistribution — against the 5.5-in-linear control, which differs from the prototype by a mean of **+19.65** with a 99th percentile of +60.3, i.e. a uniform lightening of every inked pixel. This section adopts the shipped value, so the deviation is discharged rather than outstanding (§2.4, and §7.3.7's precedent for adopting the code's number). The ground is a three-stop dusk sky through a 512-entry LUT plus a broad **cubic** glow (quadratic falloff leaves a visible ring; cubic is C¹ at the rim), with a ±0.5-code indexed dither against banding. A straight Oklch blue→gold sky runs its short hue arc through green and reads as a fault; the middle stop is near-neutral.
 
 **Framing is measured, not chosen — and then one rule is authored.** The flock's covariance is eigendecomposed (fixed-sweep Jacobi) and the two principal axes of largest variance become the screen plane, so the swarm is always seen broadside and never end-on; scale comes from a 1%-trimmed span, and a hard no-clip guard — padded by the longest a streak can be, not just by head positions — slides the frame so the full extent stays inside a 0.86 box, centring the *mass* rather than the union of the robust and full boxes. Eigenvector **signs** are fixed from the skew of the position distribution, which both stops the camera flipping between subjects for no visible reason and puts the massive end low-left with the thin end streaming up-right.
 
@@ -1950,7 +1954,7 @@ which resolves to 99 steps for `ls`, 202 for `kernel32` and 233 for `bat` — st
 **Sparse subjects:** 327 birds cannot make smoke. The gauge handles it — an early freeze (99 steps), a fit that zooms in so each bird is a large legible mark, and an enormous sky — and the result is a minimal photograph rather than a thin one. It is honestly a *different kind* of picture from the dense subjects, which is the limit of what the gauge can do.
 **Known limit:** the core is never opaque. With 4,265 birds the densest column is perhaps 20 birds deep, and even with strokes sized to the spacing that tops out near 60% coverage; raising absorption darkens the core barely and muddies the fringe. Real murmuration photographs have 50,000 birds. This is a property of the data, and the plate does not reach the tonal drama of its references.
 **Bandwidth:** a *map*. One bird per function up to the cap, one spring per call edge, and seven per-bird traits each from a distinct `Features` field. It is the highest-bandwidth of the process plates — and the air is not part of that: the wind, shear and swirl fields are seeded in v1 (above), so they carry the fingerprint and nothing else. `kernel32` is nonetheless its weakest subject for an honest reason: 83% of its 2,796 functions have no call edge at all, so the graph shapes almost nothing and what remains is generic flocking — a handsome picture of a DLL that is a bag of unrelated exports, which is true.
-**Caps:** birds ≤ 20,000 by (`instr_count` desc, `entry_va` asc); springs ≤ 65,536 by (`count` desc, `from` asc, `to` asc); trail 14 positions. Reported as `murmuration_birds`, `murmuration_springs`.
+**Caps:** birds ≤ 20,000 by (`instr_count` desc, `entry_va` asc); springs ≤ 65,536 by (`count` desc, `from` asc, `to` asc); trail 14 positions, a **fixed count** rather than a cap on data — annotated as such in §12.3's row, beside interference's 3,000 emitters and marbling's 2,000 drops. Reported as `murmuration_birds`, `murmuration_springs`, and the trail is not reported: the freeze clock's floor is 24 steps, so a flight always discards earlier positions, an empty code tier exits 3 before a render happens, and a third name would therefore appear in `exeviz:caps` on every PNG a user can produce — the always-reporting channel §11.8.1 rule 3 calls vacuous.
 **Seeds:** `"flock"`, `"grain"`, `"sky"` — the prototype's own three (§6.1). The wind, shear and swirl fields are all drawn from `"sky"`; they are one seeded air, not three.
 
 ### 7.16 The twelve at a glance
@@ -1968,7 +1972,7 @@ which resolves to 99 steps for `ls`, 202 for `kernel32` and 233 for `bat` — st
 | `marbling` | Bytes | None | Slow (~85 s) | authored (4 dye boxes) | summary: thinnest of the twelve | 19-gesture working order |
 | `score` | Code | Integral | Medium | authored (ink on cream) | summary + literal durations | page format, closing chord |
 | `girih` | Bytes | Integral | Medium | authored (4 schemes) | thin: ~8 scalars + offsets | centring on the largest polygon |
-| `murmuration` | Code | None | Medium | computed sky | map: functions and edges | skew rule, dusk palette |
+| `murmuration` | Code | None | Medium | authored (dusk sky) | map: functions and edges | skew rule, dusk palette |
 
 A parenthesised time is measured on the prototype at 2048²; a bare class is a *budget* the plate must meet, confirmed by the benchmark PR and by nothing else until then — the six unmeasured plates are all vector or particle work of a kind that finishes in seconds, but "of a kind that" is not a measurement and is not written as one.
 
@@ -2334,6 +2338,22 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    tally against the prototype's: those tallies are set by parameters the port did not change, and
    their ensemble spread over offset draws is ±3% on totals and 6–71 on great polygons, so agreement
    there is evidence of nothing.
+
+   **And the hazard that runs the other way, which cost PR 18 a round: a prototype-era failure note
+   describes the regime it was observed in, and does not survive being promoted into a spec sentence
+   unless it is re-measured at the shipped constants.** §7.15 carried "cohesion always wins
+   eventually and the flock collapses to a point" as normative text; it was lifted verbatim out of
+   `PROTO-11`'s "what failed" list — a list of defects found *while* the parameters were being
+   changed, whose neighbouring entries have the springs uncapped at 10× `max_acc` and the agility at
+   5.5× what shipped — and at v1's constants it is false: flown to 18× the freeze the two laws differ
+   by 1.2% and the *rejected* one is looser (§7.15 now carries the measurement). The port was
+   faithful, the formula was the design's own, and the port's control test could only reproduce the
+   sentence's failure by driving cohesion **11× past its shipped weight**. That is the tell: **a
+   control that needs a parameter the plate does not ship is measuring the note's regime rather than
+   the plate's.** All twelve plates are ports of prototypes and six are still to come, each with a
+   report full of notes like this one. A note that reaches this document as a claim about the
+   *shipped* plate is re-measured at the shipped constants, or it is rewritten to name the regime it
+   came from.
 5. **Sweep the parameter rectangle, not the point today's subjects land on — and check the sweep
    covers the shipping range.** A branch no fixture reaches is a branch that ships untested: girih's
    medallion narrows its strap at 32 of the 75 points of its synthetic band/radius grid, at 2 of the 6
@@ -2652,11 +2672,46 @@ these, and the verdicts are unchanged.)
 | orrery | 1.740–1.758 / 91.04–91.25 | 2.271–8.245 | 4 of 4 (`M` −23.4% to −78.9%, `F` +37.2 to +51.1) |
 | cartography | 1.726–1.736 / 85.43–85.78 | 1.343–1.652 | 4 of 4 (`F` +21.1 to +25.2) |
 | **specimen** | 1.307–1.308 / 98.67–98.99 | 1.318–1.449 | **1 of 4** (the sparse fixture, `F` +34.51) |
+| **murmuration** | 0.070 / 100.00 | 0.070–0.083 | **1 of 4** (the sparse fixture, `F` +11.70) |
 
 Cartography is worth one line of its own: its ground's `M` is *higher* than its
 drawn freeze on all four rows (+5.0% to +28.5%), because the paper grain is
 noisier than the finished map. The `M` half of its gate therefore cannot be
 tripped by a blank sheet at all, and the whole of its distinction is `F`.
+
+**Murmuration is worth a paragraph, because its score and its grip are
+different numbers and only the second one matters.** It scores 1 of 4 like
+specimen, and it is in a materially worse position: this plate's ground is the
+*extremum* of both statistics — nothing is smoother than a dithered gradient,
+so `M` cannot fall and `F` cannot rise — and on three of its four rows the
+ground moves `M` by **+0.4%** and `F` by **+1.35 to +2.18**, which means no
+render of the plate can fail those rows at all. On the one live row (the sparse
+fixture), five plausible regressions were measured against the frozen pair
+under §11.11.4's rule, and **every one of them passes**: no motion blur
+(`F` +8.19), every mark at a tenth of its size (+9.08), ink ten times paler
+(+4.52), springs off (+1.72), and the featureless-blob freeze, which moves `F`
+−5.97, i.e. the wrong way. Only total erasure fails, at +11.70. **So this
+plate's frozen pair catches near-total erasure and nothing else**, and that is
+a property of the metric rather than of the plate: `(M, F)` measures block
+variance and block coverage, and this plate is thousands of small marks on a
+smooth gradient, so the median 4-pixel block is sky whatever the birds do.
+
+The plate therefore ships a **second frozen instrument** beside the pair, and
+this is the shape the next flat plate should copy rather than the score:
+`ink%` — content pixels two or more codes from the plate's own ground — and
+`depth`, the mean |ΔY| over those pixels, both frozen per fixture and failing
+outside **±5%**. Measured against the same five regressions on the same
+fixture, it catches **all five**: no motion blur (`ink%` −85.0%), every mark at
+a tenth (−93.9%), ink ten times paler (`depth` −78.1%), the blob freeze
+(`ink%` +67.5%) and springs off (−24.1%, which it sees at second hand, through
+the fit zooming out on a flock 1.5× larger). The band is 5% rather than the
+gate's 25% because these numbers do not jitter — a render measures them to the
+last digit twice — and 25% sleeps through a 26% cut in the absorption
+(`depth` −13.2%) and a 37% cut in the streak (`ink%` −22.8%). Both numbers are
+differences **against the plate's own ground**, so the gradient, the glow and
+the ±0.5-code dither cancel exactly rather than being estimated (§11.8.1
+rule 6), which is what makes a coverage statistic usable on a plate whose
+ground is a gradient at all.
 
 So the *defect* is one plate's and the *mechanism* is general: a plate whose
 frozen `F` is already in the nineties has less than ten points of room for the
@@ -2668,6 +2723,10 @@ obligation rather than a patch:
 1. **Every plate ships a blank-ground control** with its frozen pairs, and a
    plate whose every row is satisfied by its own ground does not merge on that
    freeze. Specimen's passes on one row of four and reports the other three.
+   **A plate that passes on one row and can show that row has no grip either
+   owes a second instrument or owes this section the measurement**, which is
+   what murmuration added above: the score is not the finding, the five
+   regressions are.
 2. **The plates that shipped before it are not exempt and are not blocked**:
    all four implement `Plate::ground` and pass on all four rows today (table
    above), which is what made it possible to require the method rather than
@@ -2749,7 +2808,7 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 | marbling | 2,000 drops, 19 gestures, 64 walk nodes | fixed counts |
 | score | 4–6 staves; bars bounded by the page and the 84 s ceiling (§13.5) | equal instruction mass |
 | girih | 8,192 tiles, 32,768 compartments, 32,768 crossings | tiling order |
-| murmuration | 20,000 birds, 65,536 springs, 14 trail positions | (`instr_count` desc, `entry_va` asc); (`count` desc, from asc, to asc) |
+| murmuration | 20,000 birds, 65,536 springs, 14 trail positions (fixed count, not a cap on data) | (`instr_count` desc, `entry_va` asc); (`count` desc, from asc, to asc) |
 
 No render dimension scales unboundedly with input size, and every cap above has a total order, so a cap binding is a deterministic event rather than a scheduler-dependent one (§10.10).
 

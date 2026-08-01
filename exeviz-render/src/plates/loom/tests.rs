@@ -5,12 +5,15 @@
 //! §7.9's four named failures are *rendered controls* ([`Rules`]) rather than
 //! remembered numbers, re-measured on every run.
 //!
-//! **Rule 4's tell, applied to this plate, changed one of §7.9's sentences.**
-//! See `an_unbalanced_rise_thins_the_figure_it_does_not_erase_it`: the note's
-//! stated mechanism ("splits every threading pair") is arithmetically false at
-//! every rise, and the failure it predicts does not occur at the shipped
-//! constants. The *rule* survives — `rise = shafts/2` is normative and is what
-//! ships — for the reason the same test measures.
+//! **Rule 4's tell, applied to this plate, changed one of §7.9's sentences —
+//! and §7.9 now carries the change.** See
+//! `an_unbalanced_rise_thins_the_figure_it_does_not_erase_it`: the old
+//! sentence's stated mechanism ("splits every threading pair") is
+//! arithmetically false at every rise, and the failure it predicts does not
+//! occur at the shipped constants. The *rule* survives — `rise = shafts/2` is
+//! normative and is what ships — for the reason
+//! `the_rise_is_what_balances_the_block_and_half_the_shafts_is_the_balance`
+//! measures and §7.9's bullet now gives (PR 19).
 
 use exeviz_core::features::{
     Arch, BinaryFormat, ByteClass, ByteFeatures, CallEdge, CallTarget, ClassMapBuilder,
@@ -530,6 +533,15 @@ fn two_cycle(values: &[u8]) -> f64 {
 /// pattern pick — *"end 27 pick 22: binding says true, §7.9 says false"* —
 /// and flipping the sign of the advance term fails at *"end 15 pick 22"*.
 /// Swapping `i` and `j` in `over` fails at end 0.
+///
+/// **And the A/B that shows the repair is a repair**, which is the only way to
+/// demonstrate that a *fixed* vacuous test is fixed: with the sign of the
+/// advance flipped, the shipped form above fails at "end 15 pick 22" and the
+/// tautology form — `expected = draft.tieup.lift(end.shaft, treadle)`, one
+/// line, the obvious way to write it — **passes**, because both sides of the
+/// comparison are the mutated function. Same mutation, same subject, opposite
+/// verdicts. That is what "the test does not read the mechanism it names"
+/// looks like when it is caught.
 #[test]
 fn the_binding_is_the_tieup_of_the_threading_and_the_treadling() {
     let draft = draft_for(Subject::default(), Rules::SHIPPED);
@@ -739,18 +751,24 @@ fn pair_states(tieup: Tieup) -> (usize, usize, usize) {
 ///
 /// | rise on 8 shafts | minority area, synthetic | minority area, `/usr/bin/ls` |
 /// |---|---|---|
-/// | **4 (shipped)** | **0.433** | **0.464** |
-/// | 3 (§7.9's example) | 0.402 | 0.347 |
-/// | 1 | 0.104 | 0.120 |
+/// | **4 (shipped)** | **0.4689** | **0.451** |
+/// | 3 (§7.9's example) | 0.3675 (−21.6%) | 0.332 (−26.4%) |
+/// | 1 | 0.0963 (−79.5%) | 0.115 (−74.5%) |
 ///
-/// The figure is *thinner*, not absent, and how much thinner depends on the
-/// subject: 7% of the minority area on the synthetic, 25% on `ls`. At rise 1
-/// it is gone on both — a tenth of the cloth, which is the border and the two
-/// split pair positions — and *that* is the even tweed. So the control this
-/// plate ships for the rise is `RiseRule::Fixed(1)`, and `Fixed(3)` is kept
-/// beside it as the measurement that says §7.9's own example is not one.
-/// (The `ls` row is re-measurable with `examples/loom_sweep`, whose `mnrty`
-/// column is this statistic.)
+/// The figure is *thinner*, not absent: a fifth to a quarter of the minority
+/// area goes, and the cloth still reads as a coverlet. At rise 1 it is gone on
+/// both — a tenth of the cloth, which is the border and the two split pair
+/// positions — and *that* is the even tweed. So the control this plate ships
+/// for the rise is `RiseRule::Fixed(1)`, and `Fixed(3)` is kept beside it as
+/// the measurement that says §7.9's own example is not one.
+///
+/// **Both columns are re-measured rather than remembered**, because this table
+/// is the evidence for a design sentence being wrong and a stale citation is
+/// the failure one grade below a stale claim: the synthetic row is printed by
+/// this test on every run (`cargo test -p exeviz-render --lib
+/// an_unbalanced -- --nocapture`) and the `ls` row is the `mnrty` column of
+/// `examples/loom_sweep`. §7.9 now carries the corrected mechanism, so this is
+/// the test behind a design edit rather than a note against one.
 ///
 /// Mutation: `RiseRule::Balanced` returning `shafts / 4` makes the "shipped"
 /// tie-up the rise-2 one and fails this test's own precondition, *"assertion
@@ -775,6 +793,16 @@ fn an_unbalanced_rise_thins_the_figure_it_does_not_erase_it() {
         minority_fraction(&shipped),
         minority_fraction(&three),
         minority_fraction(&one),
+    );
+    // Printed, not remembered: this table is the evidence for a design
+    // sentence being wrong, so it is re-measured on every run and the doc
+    // comment above is re-cut from this line rather than from memory
+    // (§11.8.1 rule 1 — "record the failing numbers where the next reader
+    // will see them").
+    eprintln!(
+        "rise: minority {balanced:.4} at 4, {thin:.4} at 3 ({:+.1}%), {gone:.4} at 1 ({:+.1}%)",
+        100.0 * (thin - balanced) / balanced,
+        100.0 * (gone - balanced) / balanced,
     );
     assert!(
         balanced > 0.40,
@@ -1095,11 +1123,88 @@ fn the_sett_is_log_scaled_in_the_grist_and_its_ceiling_is_a_cap() {
     assert_eq!(coarse, MIN_ENDS);
     assert_eq!(fine, MAX_ENDS);
     assert!(fine_capped, "the 330-end ceiling bound and must say so");
-    // …and the cap is reported through the plate, not just returned here.
+    // …and the *flag* travels with it. What the flag is worth on the reporting
+    // channel is a different question and a different test, below: this one
+    // stops at `sett_for`, which is the mechanism it is named for.
     let draft =
         draft_of(&features, &opts_at(512), Rules::SHIPPED, Cloth::Figured).expect("a draft");
     assert!(!draft.bound.ends);
     assert!(draft.warp.len() >= MIN_ENDS && draft.warp.len() <= MAX_ENDS);
+}
+
+/// §12.3's **330 ends**, in both directions (§11.8.1 rule 3's pair): a subject
+/// whose grist would set more ends reports `loom_ends` **under that name**,
+/// and one that would not is missing the key entirely.
+///
+/// **This test exists because review found the pair half-built.** Every
+/// assertion in the tree was the *silent* half — no fixture binds this cap, so
+/// no golden can carry it either — and the two mutations that matter both
+/// passed the whole workspace: `bound.ends = false` (1,061 passed) and
+/// `record_if(bound.ends, CAP_PICKS)` (1,061 passed). A cap that could be
+/// reported under the wrong name, or never reported, with nothing noticing, is
+/// the vacuous channel rule 3 is about — from the other side of it.
+///
+/// The binding subject is a class map of three-byte runs, which is a grist of
+/// 3 bytes against the ~73 a real binary gives: `sett_for` asks for 343 ends
+/// and 330 is what it gets.
+///
+/// Mutations, all three re-run after this test landed and all three now red
+/// (they are the three the whole workspace passed before it):
+///
+/// * `bound.ends = false` — *"a 3-byte grist must bind the sett: 330 ends,
+///   caps []"*;
+/// * `record_if(bound.ends, CAP_PICKS)`, the right condition under the wrong
+///   name — *"a 3-byte grist must bind the sett: 330 ends, caps
+///   [\"loom_picks\"]"*;
+/// * `record_if(true, CAP_ENDS)`, the always-reporting channel — fails the
+///   silent half here and in the pick cap's own pair test, whose message
+///   comes first: *"a 400-function subject reported [\"loom_ends\"]"*.
+#[test]
+fn the_sett_ceiling_is_a_cap_that_reports_when_it_binds_and_not_when_it_does_not() {
+    // The loud half: a grist fine enough that 330 is a refusal and not a
+    // reading.
+    let fine = features_for(Subject {
+        runs: 20_000,
+        ..Subject::default()
+    });
+    let census = describe(&fine, &opts_at(512), Rules::SHIPPED).expect("a census");
+    assert!(
+        census.ends_capped && census.caps().names() == [CAP_ENDS],
+        "a 3-byte grist must bind the sett: {} ends, caps {:?}",
+        census.ends,
+        census.caps().names()
+    );
+    assert_eq!(census.caps().names(), [CAP_ENDS]);
+    assert_eq!(
+        census.ends, MAX_ENDS,
+        "the capped cloth is exactly the ceiling"
+    );
+    // …and it arrives on the channel §7.4.4 writes the PNG key from, not only
+    // on the census: `Plate::render`'s own `CapReport`.
+    let rendered = Loom.render(&fine, &opts_at(512)).expect("a render");
+    assert_eq!(
+        rendered.caps.names(),
+        [CAP_ENDS],
+        "the render's own report is what `exeviz:caps` is written from"
+    );
+
+    // The silent half: an ordinary grist reports nothing at all.
+    let ordinary = features_for(Subject::default());
+    let census = describe(&ordinary, &opts_at(512), Rules::SHIPPED).expect("a census");
+    assert!(
+        !census.ends_capped && census.caps().is_empty(),
+        "a 73-byte grist reported {:?} at {} ends",
+        census.caps().names(),
+        census.ends
+    );
+    let rendered = Loom.render(&ordinary, &opts_at(512)).expect("a render");
+    assert!(rendered.caps.is_empty(), "{:?}", rendered.caps.names());
+
+    // The two caps are distinct names on distinct conditions: a subject that
+    // binds the sett does not thereby bind the weft.
+    assert!(!census.picks_capped);
+    assert_eq!(CAP_ENDS, "loom_ends");
+    assert_ne!(CAP_ENDS, CAP_PICKS);
 }
 
 /// **§7.9's sparse rule**: "sett and pick counts are set by the cloth, not by

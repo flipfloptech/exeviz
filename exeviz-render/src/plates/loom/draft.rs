@@ -1062,7 +1062,8 @@ pub const DYE_CUTS: [f64; 2] = [0.60, 0.88];
 /// that must be *proved* unable to bind rather than reported (§11.8.1 rule 3),
 /// and `the_walk_is_bounded_by_the_function_count` is that proof; a channel
 /// that reports on every render is the vacuous half of the same rule, which is
-/// how murmuration's trail row was settled.
+/// how murmuration's trail row was settled. §7.9's Caps line and §12.3's row
+/// carry the annotation since PR 19.
 #[must_use]
 pub fn call_order(features: &Features) -> Vec<(u32, u32)> {
     let functions = &features.code.functions;

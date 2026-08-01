@@ -66,9 +66,9 @@
 //! |---|---|---|---|
 //! | `ls` | **40.737** / 0.00 | 40.56 / 0.0 | 31.994 / 0.00 |
 //! | `kernel32` | **51.309** / 0.00 | 50.67 / 0.0 | 33.897 / 0.00 |
-//! | `bat` | **48.556** / 0.00 | 49.06 / 0.0 | 33.314 / 0.00 |
+//! | `bat` | **48.605** / 0.00 | 49.06 / 0.0 | 33.314 / 0.00 |
 //!
-//! Within **+0.4%, +1.3% and −1.0%** of the prototype on `M`, and `F` is
+//! Within **+0.4%, +1.3% and −0.9%** of the prototype on `M`, and `F` is
 //! exactly 0.0 on all three as it is in the published row. §11.11.2's clause
 //! is "expect a merged plate to sit near its prototype row and to say why when
 //! it does not"; this one sits on it, and the agreement is the strongest
@@ -309,8 +309,10 @@ fn render_with(
 /// that cannot bind is proved rather than reported (a channel that reports on
 /// every render is as vacuous as one that never does), and
 /// `the_walk_is_bounded_by_the_function_count` is the proof. This is the same
-/// reading PR 18b settled murmuration's 14-position trail with, and §7.9's own
-/// Caps line names one report string where §12.3's row has three entries.
+/// reading PR 18b settled murmuration's 14-position trail with, and **§7.9's
+/// Caps line and §12.3's row now say so**: PR 19 found §7.9 naming one report
+/// string for a three-entry row and corrected it to name these two, in this
+/// order, with the third annotated as structural.
 fn caps_of(bound: draft::Bound) -> CapReport {
     let mut caps = CapReport::none();
     caps.record_if(bound.ends, CAP_ENDS);

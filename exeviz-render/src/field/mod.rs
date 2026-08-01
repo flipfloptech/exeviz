@@ -46,12 +46,17 @@
 //! is how a point on the sheet says which address is under it. So those three
 //! are covered by that plate's goldens as well as by their vectors.
 //!
-//! **Loom (§7.9) is the fourth, since PR 19, and it is [`light`]'s first
-//! consumer** — the module was extracted *from* that plate's prototype and had
-//! no caller until it landed. Every pixel of that plate goes through
-//! [`light::Rgb`] and one [`light::SrgbEncoder`] table, three times per output
-//! pixel per axis, so the transfer and the LUT length are now covered by 11
-//! pixel goldens and 4 flatness rows as well as by the unit vectors below.
+//! **Loom (§7.9) is the fourth, since PR 19, and it is the first consumer of
+//! [`light::SrgbEncoder`]** — the encode LUT, and only that. [`light`] itself
+//! has been consumed since PR 18: murmuration's `photo` and `sky` import
+//! [`light::Rgb`], [`linear_to_srgb`] and [`srgb_to_linear`], so the transfer
+//! is already covered by that plate's goldens, and it is the **table** that
+//! had no caller outside its own tests until loom landed. Every pixel of that
+//! plate is shaded in [`light::Rgb`] at nine samples and encoded through one
+//! table, three channels at a time, so the LUT's length — an output-defining
+//! constant, since a different length is a different quantisation — is now
+//! covered by 11 pixel goldens and 4 flatness rows as well as by the unit
+//! vectors below.
 //!
 //! The `FOUNDATION_VERSION` price is therefore no longer zero: a change to
 //! [`noise`] today regenerates the tapestry's pixel goldens and may move its

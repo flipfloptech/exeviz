@@ -1609,7 +1609,8 @@ A weaving draft is four things, and given all four the cloth is determined: **th
 
 The structure is **overshot**, the weave of American coverlets: every pattern pick is bound by a plain-weave *tabby* pick in undyed ground yarn, which is why the cloth has both a bold figure and a fine ground. The tie-up is a **block** tie-up — each treadle lifts a contiguous run of half the shafts — and the threading is heddled in pairs `b, b+1, b, b+1`, so a whole block of warp lifts together and the pattern weft floats across it as one mark. Three numbers are normative because each of them, wrong, destroys the figure entirely:
 
-- **`rise = shafts / 2`.** Balance is not a tuning knob: a rise of 3 on 8 shafts splits every threading pair across the lifted/dropped boundary and the cloth becomes an even tweed with no figure at all.
+- **`rise = shafts / 2`.** Balance is not a tuning knob, and what it balances is the *block*: with pair threading `(b, b+1)` and a contiguous lifted window of length `rise`, exactly `rise − 1` of the `shafts` pair positions lift as a unit and `shafts − rise − 1` drop as one, so `rise = shafts/2` is the unique choice that maximises the smaller of the two. At rise 1 or `shafts − 1` the smaller is **zero** — no pair ever lifts together, no pattern float exists, and the cloth is an even tweed with no figure at all.
+  *(Corrected at PR 19, and the correction is a measurement. This bullet used to read "a rise of 3 on 8 shafts splits every threading pair across the lifted/dropped boundary". It does not: a pair is split exactly when `b` maps to `rise − 1` or to `shafts − 1`, which is **2 of `shafts` positions at every rise** from 1 to `shafts − 1` — enumerated over every shaft count, rise, advance and treadle with no counterexample, and asserted at 4, 6 and 8 shafts by the plate's own `the_rise_is_what_balances_the_block_and_half_the_shafts_is_the_balance`. So the split count cannot distinguish rise 3 from rise 4, and rise 3 on 8 shafts is not a tweed but a **thinner figure**: the minority area of the binding measures 0.4689 → 0.3675 on the plate's synthetic subject and 0.451 → 0.332 on `/usr/bin/ls`, against 0.0963 and 0.115 at rise 1. The rule is unchanged and still normative; only its reason is.)*
 - **advance = ±1**, and coprime with the shaft count. An advance of 3 on 6 shafts makes treadles `t` and `t+2` lift identically, so two thirds of the loom does nothing; and even when coprime, only ±1 moves the binding by the same amount for a warp step as for a weft step, which is the condition for a diagonal.
 - **Block sequences step toward their data targets one shaft at a time.** Quantile levels jump — 0, then 5, then 2 — and blocks that jump cross as a grid of rectangles, which is tartan. Staircases, and staircases that turn, are diamonds.
 
@@ -1642,8 +1643,8 @@ Per-thread irregularity is deterministic and indexed by the thread's own identit
 
 **Authored:** the point draft turned at the centre on both axes (the file read across the left half and mirrored back, the shuttle thrown through the call graph and reversed), the border, the heading. No data is lost — every byte and every function is still surveyed, at twice the density — but the four-fold symmetry is the weaver's, not the binary's, and the same frame appears on every subject.
 **Sparse subjects:** unaffected; sett and pick counts are set by the cloth, not by the function count. `ls` is the best of the three subjects.
-**Bandwidth:** a *summary*. 210 pattern picks over 4,265 functions is ~20 functions per pick. The cloth is an honest summary of the program, not a readable map of it, and the interesting range is narrow — at 25 blocks across it reads as tweed, at 6 as a flag.
-**Caps:** ends ≤ 330, picks ≤ 510, DFS bounded by the function count. Reported as `loom_picks`.
+**Bandwidth:** a *summary*. 232 pattern picks over 4,265 functions is ~18 functions per pick — the pattern-pick count is log-scaled in the binary's own instruction count between a cloth floor and whatever the 510-pick ceiling permits, and `bat` is the subject that reaches the ceiling (the prototype's figure here was 210, on an unbounded weft). The cloth is an honest summary of the program, not a readable map of it, and the interesting range is narrow — at 25 blocks across it reads as tweed, at 6 as a flag.
+**Caps:** ends ≤ 330; picks ≤ 510, counted over every weft entry — heading, tabby and pattern; DFS bounded by the function count (**structural, not a cap on data**: the walk emits every function exactly once, so it cannot bind on any input, and §11.8.1 rule 3 therefore has it *proved* rather than reported — the same reading PR 18b settled murmuration's fixed-count trail with). Reported as `loom_ends`, `loom_picks`, in that order.
 **Seeds:** `"yarn"`.
 
 ### 7.10 Plate — cartography (`PLATE_VERSION` 1)
@@ -2990,7 +2991,7 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 | interference | 3,000 emitters | uniform VA sampling (fixed count, not a cap on data) |
 | sediment | 11 zones; nuclei bounded by canvas area | (section bytes desc, index asc) |
 | orrery | stars ≤ 65,536; labels ≤ 10; 1.1 M stipple candidates per 2048² | function order; (community weight desc, index asc) |
-| loom | 330 ends, 510 picks, DFS bounded by function count | draft geometry |
+| loom | 330 ends, 510 picks, DFS bounded by function count (structural, not a cap on data) | draft geometry |
 | cartography | 4,096 towns, 8,192 roads, 12 trade routes, 64 ports | rank desc; (`count` desc, from asc, to asc) |
 | manuscript | 512 verses (the schema's string sample), 46 vine stalks, 24 medallions | schema order; (`count` desc); (summed `call_count` desc) |
 | marbling | 2,000 drops, 19 gestures, 64 walk nodes | fixed counts |

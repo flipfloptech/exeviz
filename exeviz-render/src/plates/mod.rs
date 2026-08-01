@@ -54,6 +54,7 @@ pub mod loom;
 pub mod marbling;
 pub mod murmuration;
 pub mod orrery;
+pub mod sediment;
 pub mod specimen;
 pub mod tapestry;
 
@@ -63,6 +64,7 @@ pub use loom::Loom;
 pub use marbling::Marbling;
 pub use murmuration::Murmuration;
 pub use orrery::Orrery;
+pub use sediment::Sediment;
 pub use specimen::Specimen;
 pub use tapestry::Tapestry;
 
@@ -105,6 +107,7 @@ pub const DECLARED_ORDER: [&str; 12] = [
 
 static TAPESTRY: Tapestry = Tapestry;
 static SPECIMEN: Specimen = Specimen;
+static SEDIMENT: Sediment = Sediment;
 static ORRERY: Orrery = Orrery;
 static LOOM: Loom = Loom;
 static CARTOGRAPHY: Cartography = Cartography;
@@ -119,6 +122,7 @@ static MURMURATION: Murmuration = Murmuration;
 static REGISTERED: &[PlateRef] = &[
     &TAPESTRY,
     &SPECIMEN,
+    &SEDIMENT,
     &ORRERY,
     &LOOM,
     &CARTOGRAPHY,

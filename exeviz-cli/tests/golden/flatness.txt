@@ -93,7 +93,7 @@
 # not a re-freeze — which is the false positive that rule met when `live` was
 # added.
 #
-# regenerated at rows 32 digest e5fa9a5aedcfdd33e8f6dd3ed84face63103c979f536f1156edbe91f3393b26d
+# regenerated at rows 36 digest 21c1d5b8f42d68e7a2149a6196456c327ba305b852bdae2561cec746f198bee7
 #
 # plate        fixture                                             M       F%      ink%    depth  blocks  live
 tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64   98.3015   69.128  13225  MF
@@ -104,6 +104,10 @@ specimen     elf/elf64-x86_64-dyn.elf                        1.320   93.70    2.
 specimen     elf/elf64-x86_64-codegen.elf                    1.331   89.35    4.1595   98.016  15376  MF
 specimen     elf/elf64-x86_64-sparse.elf                     1.449   64.16   17.3249   69.438  15376  MF
 specimen     pe/pe64-x86_64.exe                              1.318   94.49    2.1348  113.303  15376  M
+sediment     elf/elf64-x86_64-dyn.elf                        4.096   49.47   97.6867   57.121  15376  MF
+sediment     elf/elf64-x86_64-codegen.elf                    5.902   44.11   97.8835   58.213  15376  MF
+sediment     elf/elf64-x86_64-sparse.elf                     3.129   53.67   97.5896   62.471  15376  MF
+sediment     pe/pe64-x86_64.exe                              4.820   46.87   97.5550   54.906  15376  MF
 orrery       elf/elf64-x86_64-dyn.elf                        5.919   47.09   18.6907   28.859  15376  MF
 orrery       elf/elf64-x86_64-codegen.elf                    6.773   45.36   18.5646   27.759  15376  MF
 orrery       elf/elf64-x86_64-sparse.elf                     8.245   39.92   21.7400   27.880  15376  MF

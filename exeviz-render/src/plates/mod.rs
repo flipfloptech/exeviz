@@ -50,12 +50,14 @@
 
 pub mod cartography;
 pub mod girih;
+pub mod murmuration;
 pub mod orrery;
 pub mod specimen;
 pub mod tapestry;
 
 pub use cartography::Cartography;
 pub use girih::Girih;
+pub use murmuration::Murmuration;
 pub use orrery::Orrery;
 pub use specimen::Specimen;
 pub use tapestry::Tapestry;
@@ -102,12 +104,20 @@ static SPECIMEN: Specimen = Specimen;
 static ORRERY: Orrery = Orrery;
 static CARTOGRAPHY: Cartography = Cartography;
 static GIRIH: Girih = Girih;
+static MURMURATION: Murmuration = Murmuration;
 
 /// Every registered plate, in §7.1's declared order.
 ///
 /// A slice rather than an array: `&[…]` carries no length token for two plate
 /// branches to conflict over (module docs).
-static REGISTERED: &[PlateRef] = &[&TAPESTRY, &SPECIMEN, &ORRERY, &CARTOGRAPHY, &GIRIH];
+static REGISTERED: &[PlateRef] = &[
+    &TAPESTRY,
+    &SPECIMEN,
+    &ORRERY,
+    &CARTOGRAPHY,
+    &GIRIH,
+    &MURMURATION,
+];
 
 /// The static, ordered plate list (§7.1) — what `exeviz plates` prints.
 #[must_use]

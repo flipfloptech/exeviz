@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 75 digest 9f2fc112f8b26c3ff23e617ccd7bf270f0989c9c9735c60b120d49b88d167098
+# regenerated at analysis_version 6 normalization_version 1 rows 86 digest 4ce1b77e93886f3a276fddb897c0cefcd1aae43ee334f42770c7fc2b6efcd5a2
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -95,6 +95,17 @@ girih        full   512   elf/elf64-x86_64-pie-unstripped.elf          e3e28abb2
 girih        full   512   elf/elf32-i386-dyn.elf                       e93aef682cbb3ff336d3626fffded84820d2d52e21c801dcd87355b9ad25d84a
 girih        full   512   pe/pe32-i386.dll                             ed435c2c218e8d98e79371a56139ea8285369c5e8f08dceaccb964bca488130e
 girih        full   2048  elf/elf64-x86_64-pie-unstripped.elf          ca6b601b6438d5eccc2c2538493db8a8ed733e5df189dc4650835c3f071400df
+murmuration  fast   512   elf/elf64-x86_64-dyn.elf                     9486a027badf53f1f97d8504f5c776a14352db33e2f3a675ea7da6010639b014
+murmuration  fast   512   elf/elf64-x86_64-codegen.elf                 265b428d33c3672eb0487c750211b859727b1b67df2824c86a7faa3a220fcf9c
+murmuration  fast   512   elf/elf64-x86_64-sparse.elf                  3e02c3faf1a2a54daf351a8294840d6ca88746763a554c3be6618ee928ec3f0b
+murmuration  fast   512   pe/pe64-x86_64.exe                           f01d06a9f9c29bf333d13e1da3880bde4385ce0fb1695d98a2f77d4f9b405553
+murmuration  full   512   elf/elf64-x86_64-so.elf                      b982cf7094179bccc293e02a7be748c52209c8fe3be9f9d5f28c14b8139792dd
+murmuration  full   512   elf/elf64-x86_64-so-noentry.elf              b982cf7094179bccc293e02a7be748c52209c8fe3be9f9d5f28c14b8139792dd
+murmuration  full   512   elf/elf64-x86_64-static-stripped.elf         5ad0e7850cbb4ea52aee0e694f431dd091077cd4d8348b69d8e2ebcfad25ed5f
+murmuration  full   512   elf/elf64-x86_64-pie-unstripped.elf          9486a027badf53f1f97d8504f5c776a14352db33e2f3a675ea7da6010639b014
+murmuration  full   512   elf/elf32-i386-dyn.elf                       dae38629081c6cb74785716a7cdb548d58e259774bbdce9bb48179179c433a50
+murmuration  full   512   pe/pe32-i386.dll                             ef5d42c4c86e2dac3e153b6603d1e149ffed4bbcf780e62c6f3e3e0bba054b0f
+murmuration  full   2048  elf/elf64-x86_64-pie-unstripped.elf          679e7443b39ded67702ddbf42c1a2f8b22f114135761da99c5300d50934889e8
 tapestry     sweep  512   elf/elf64-aarch64-dyn.elf                    2ef218b696c0ea35821d5a4063296dcaa5a187d1cf89273727a24ef99b266c0e
 tapestry     sweep  512   elf/elf64be-ppc64-exec.elf                   6bc166d59ceac4445fcb366d3008b531acab5694bac30a3159ce723d2baddc3b
 tapestry     sweep  512   elf/elf64-x86_64-codegen-rebased.elf         9aebb0e4d1203435520ca98aaa2ee9d249839539992de6d99564c2889736b42d

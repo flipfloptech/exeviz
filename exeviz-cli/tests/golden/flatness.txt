@@ -67,3 +67,7 @@ girih        elf/elf64-x86_64-dyn.elf                       41.988   31.86  1537
 girih        elf/elf64-x86_64-codegen.elf                   35.784   36.45  15376  MF
 girih        elf/elf64-x86_64-sparse.elf                    53.615   30.08  15376  MF
 girih        pe/pe64-x86_64.exe                             49.272   35.69  15376  MF
+murmuration  elf/elf64-x86_64-dyn.elf                        0.070   97.82  15376  M
+murmuration  elf/elf64-x86_64-codegen.elf                    0.070   97.90  15376  M
+murmuration  elf/elf64-x86_64-sparse.elf                     0.083   88.30  15376  MF
+murmuration  pe/pe64-x86_64.exe                              0.070   98.65  15376  M

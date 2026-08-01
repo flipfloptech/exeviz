@@ -268,8 +268,11 @@ const FLAT_RISE_TOLERANCE: f64 = 10.0;
 /// unreachable by any picture the plate can draw. PR 17 is the worked example
 /// — three of specimen's four rows are satisfied by a blank sheet of its own
 /// paper — and §11.11.5's per-plate blank-ground control is the check for the
-/// second question. Nothing here can perform it: only a plate can render its
-/// own ground.
+/// second question. Only a plate can render its own ground, which is why the
+/// ground is a required method on the plate
+/// ([`Plate::ground`](exeviz_render::Plate)) rather than something this module
+/// could compute; what this module does with it is walk the registry and ask
+/// every plate ([`every_plate_is_distinguished_from_its_own_ground`]).
 ///
 /// A row where neither half can fire is exempt from the regression check in
 /// fact, which §11.11.4 item 4 says no plate may be. The gate cannot fix that
@@ -329,16 +332,13 @@ struct Render {
 /// renderable — or ceasing to be — moves a golden instead of silently changing
 /// what the sweep covers.
 fn render(plate: PlateRef, fixture: &str, size: u32) -> Render {
-    let path = fixtures_dir().join(fixture);
-    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    let Ok(mut features) = analysis::analyze(&data, fixture) else {
+    let Some(features) = features_of(fixture) else {
         return Render {
             pixels: None,
             chunks: Vec::new(),
             flatness: None,
         };
     };
-    features.tool_version = GOLDEN_TOOL_VERSION.to_owned();
 
     let opts = RenderOpts::new(size, true);
     let rendered = plate
@@ -360,6 +360,21 @@ fn render(plate: PlateRef, fixture: &str, size: u32) -> Render {
         chunks,
         flatness: Some(measured),
     }
+}
+
+/// One fixture's `Features`, with `tool_version` normalised the way every
+/// golden row's render normalises it — `None` when the analysis refuses the
+/// input (§9.1).
+///
+/// One function rather than two copies, because the blank-ground control
+/// (§11.11.5) must measure the plate under *exactly* the conditions the frozen
+/// pair was measured under: same fixture, same normalisation, same size.
+fn features_of(fixture: &str) -> Option<Features> {
+    let path = fixtures_dir().join(fixture);
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let mut features = analysis::analyze(&data, fixture).ok()?;
+    features.tool_version = GOLDEN_TOOL_VERSION.to_owned();
+    Some(features)
 }
 
 /// The **decoded** RGBA8 buffer §11.3 hashes.
@@ -881,7 +896,8 @@ fn no_plate_got_flatter() {
         // at PR 17 — specimen's four rows are all arithmetically live and only
         // one of them survives a blank sheet of the plate's own paper — and
         // §11.11.5's per-plate blank-ground control is what answers the second
-        // question, because only the plate can render its own ground.
+        // question, and `every_plate_is_distinguished_from_its_own_ground`
+        // puts it to every plate in the registry.
         eprintln!(
             "flatness: {} — {live} of {} frozen rows are arithmetically live ({}); \
              whether a render can reach them is §11.11.5's blank-ground control, per plate",
@@ -922,6 +938,175 @@ fn no_plate_got_flatter() {
         "a plate got flatter (§11.11.4). Re-freezing is a version event — a PLATE_VERSION bump \
          re-freezes that plate's pairs and a FOUNDATION_VERSION bump may re-freeze all of them, \
          and the re-freeze diff is part of the review; {REGENERATE}\n{failures}"
+    );
+}
+
+/// **§11.11.5's per-plate obligation, enumerated** — every registered plate
+/// renders its own ground, and at least one of its frozen rows can tell the
+/// ground from the drawing.
+///
+/// > at least one frozen row must be distinguished from the plate's own
+/// > ground, and the control reports the verdict for every row so the ones
+/// > that are not are visible.
+///
+/// # Why a test and not a sentence
+///
+/// The obligation was filed as prose, and PR 16's own rule — written after
+/// §11.4's fourth leg shipped with no runner — says that **an obligation
+/// recorded only in prose is an obligation that will be missed**. The sixth
+/// plate is written after the sentence, by someone who has not read it. So the
+/// obligation is enumerated twice over here:
+///
+/// * [`Plate::ground`](exeviz_render::Plate) is a **required** trait method
+///   with no default, so a new plate does not compile until it answers. That
+///   is the compiler doing the enumeration, and it is why there is no
+///   `GROUNDS: &[(&str, fn(..))]` table beside this test — a second list is a
+///   second place to forget a plate.
+/// * this test walks [`plates::all`] and asks whether the answer is any good:
+///   that the ground is **not** the plate's own render, and that the frozen
+///   pairs distinguish the two under the gate's own rule (§11.11.4).
+///
+/// It also *is* §11.11.5's measurement: the five-plate table in the design
+/// document is this test's own stderr, so the numbers there are reproducible
+/// from the tree rather than from a mutation somebody threw away.
+///
+/// # What it does not claim
+///
+/// Distinguishing the ground is **liveness on the freeze, not regression
+/// grip** — see §11.11.5. A row the ground trips is a row that notices the
+/// drawing *disappearing*; it says nothing about noticing the drawing get
+/// worse. Measured on the specimen by undrawing segments and reading the
+/// `drawn` column below against the freeze: half the body lost is `F` +5.23
+/// and passes, two thirds lost is +8.71 and passes, three quarters lost is
+/// +11.07 and fails — on one row of four.
+///
+/// # Mutations
+///
+/// Both assertions were checked by mutation:
+///
+/// * pointing one plate's `ground` at its own `render` (`Specimen::ground` →
+///   `render_tuned(features, opts, Tuning::SHIPPED)`) fails the identity
+///   assertion: *"specimen on elf/elf64-x86_64-dyn.elf: `Plate::ground`
+///   returned the plate's own render"*.
+/// * hand-editing specimen's four frozen rows to the ground's own numbers —
+///   the shape of a freeze taken from a plate that draws nothing — fails the
+///   distinction assertion: *"specimen: none of 4 frozen rows is distinguished
+///   from this plate's own ground"*.
+///
+/// The enumeration itself was checked the same way: deleting `fn ground` from
+/// `impl Plate for Cartography` — a plate forgetting the obligation — does not
+/// reach this test, because it does not build: *"error[E0046]: not all trait
+/// items implemented, missing: `ground`"*.
+#[test]
+fn every_plate_is_distinguished_from_its_own_ground() {
+    let frozen = read_golden("flatness.txt");
+    let mut failures = String::new();
+    let mut table = String::new();
+
+    for plate in plates::all() {
+        let mut distinguished = 0_usize;
+        let mut swept = 0_usize;
+        for fixture in FAST_FIXTURES {
+            let Some(features) = features_of(fixture) else {
+                continue;
+            };
+            // The frozen pair's own conditions: fast size, furniture on, the
+            // plate's own content rectangle.
+            let opts = RenderOpts::new(FAST_SIZE, true);
+            let drawn = plate
+                .render(&features, &opts)
+                .unwrap_or_else(|error| panic!("{}: {error}", plate.id()));
+            let bare = plate
+                .ground(&features, &opts)
+                .unwrap_or_else(|error| panic!("{} ground: {error}", plate.id()));
+            // A control that is the thing it controls answers every question
+            // with "no change", so this is checked before anything is measured.
+            assert!(
+                drawn.pixmap.data() != bare.pixmap.data(),
+                "{} on {fixture}: `Plate::ground` returned the plate's own render — a control \
+                 that is the thing it controls proves nothing (§11.11.5)",
+                plate.id()
+            );
+
+            let prefix = format!("{:<12} {:<44} ", plate.id(), fixture);
+            let line = frozen
+                .iter()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no frozen pair for {} on {fixture}; {REGENERATE}",
+                        plate.id()
+                    )
+                });
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (Some(frozen_m), Some(frozen_f)) = (
+                fields.get(2).and_then(|f| f.parse::<f64>().ok()),
+                fields.get(3).and_then(|f| f.parse::<f64>().ok()),
+            ) else {
+                panic!("unparseable frozen row: {line}");
+            };
+
+            // The drawn render is measured too, and printed. It is not what
+            // the assertion turns on — the frozen pair is — but it is what
+            // makes this test the instrument §11.11.5's regression-grip
+            // figures are taken with: mutate the plate, run this, read the
+            // `drawn` column against the frozen one.
+            let inked = flatness::measure_plate(&drawn.pixmap, opts, plate.furniture_mode());
+            let measured = flatness::measure_plate(&bare.pixmap, opts, plate.furniture_mode());
+            // §11.11.4's rule, applied to the ground instead of to a later
+            // render: would a sheet with nothing on it fail this plate's gate?
+            let median_drop = if frozen_m > 0.0 {
+                (frozen_m - measured.median_sigma) / frozen_m
+            } else {
+                0.0
+            };
+            let flat_rise = measured.flat_percent - frozen_f;
+            let fires = median_drop > MEDIAN_DROP_TOLERANCE || flat_rise > FLAT_RISE_TOLERANCE;
+            distinguished += usize::from(fires);
+            swept += 1;
+            let _ = writeln!(
+                table,
+                "  {:<12} {:<40} frozen {frozen_m:>7.3}/{frozen_f:>6.2}  drawn \
+                 {:>7.3}/{:>6.2}  ground {:>7.3}/{:>6.2}  M {:+7.1}%  F {:+6.2}  {}",
+                plate.id(),
+                fixture,
+                inked.median_sigma,
+                inked.flat_percent,
+                measured.median_sigma,
+                measured.flat_percent,
+                -100.0 * median_drop,
+                flat_rise,
+                if fires {
+                    "DISTINGUISHED"
+                } else {
+                    "not distinguished"
+                }
+            );
+        }
+        assert_eq!(
+            swept,
+            FAST_FIXTURES.len(),
+            "{} was measured on {swept} of {} fast fixtures",
+            plate.id(),
+            FAST_FIXTURES.len()
+        );
+        if distinguished == 0 {
+            let _ = writeln!(
+                failures,
+                "  {}: none of {swept} frozen rows is distinguished from this plate's own \
+                 ground",
+                plate.id()
+            );
+        }
+    }
+
+    eprintln!("blank-ground control (§11.11.5), ground against frozen:\n{table}");
+    assert!(
+        failures.is_empty(),
+        "a plate's freeze is a measurement of its own ground (§11.11.5): every frozen row is \
+         satisfied by a sheet the plate draws nothing on, so no render of that plate — blank \
+         paper included — can fail its flatness gate. Fix it by freezing at least one pair on \
+         a subject with room to move, not by drawing a busier picture.\n{failures}"
     );
 }
 
@@ -1462,9 +1647,12 @@ fn flatness_header() -> String {
      #\n\
      # The `live` column is ARITHMETIC liveness — whether the check can fire, not\n\
      # whether a render can make it. §11.11.5's per-plate blank-ground control asks\n\
-     # the second question, because only a plate can render its own ground: specimen\n\
-     # freezes four arithmetically live rows of which one is distinguished from a\n\
-     # blank sheet of its own paper.\n\
+     # the second question: every plate renders its own ground through the required\n\
+     # `Plate::ground`, and every_plate_is_distinguished_from_its_own_ground walks the\n\
+     # registry and checks that at least one frozen row can tell the two apart.\n\
+     # Specimen freezes four arithmetically live rows of which ONE is distinguished\n\
+     # from a blank sheet of its own paper; the other three are not, and the control\n\
+     # prints them so the gate's real grip on this plate is visible.\n\
      #\n\
      # A plate that does NOT sit near its §11.11.2 row owes an explanation, and the\n\
      # explanation lives with the plate. `orrery` measures roughly twice its prototype\n\

@@ -492,6 +492,19 @@ impl Plate for Specimen {
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render_tuned(features, opts, Tuning::SHIPPED)
     }
+
+    /// §11.11.5's ground: the warm paper, its mottle and grain, the caption
+    /// and the vignette — [`render_ground`], which shares `lay_ground` with
+    /// the plate so the control cannot drift from the thing it controls.
+    ///
+    /// **Furniture kept**: all of it. The caption and its rule sit at fixed
+    /// fractions of the sheet and their text is the input's identity, not the
+    /// organism. What is suppressed is the organism, its filaments, its blooms
+    /// and its symbionts — this is the plate the control was written for, and
+    /// the one whose freeze it caught measuring the paper.
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+        render_ground(features, opts)
+    }
 }
 
 /// Render the plate at an arbitrary [`Tuning`] — **the sweep surface**, and
@@ -575,7 +588,12 @@ pub struct Census {
     /// after that: the loop stops when a head has filled its allotment, which
     /// is a count fixed before the first dart rather than a convergence test
     /// (§10 mechanism 4). Review G3: this field used to report the product,
-    /// which overstates by 38% on an 8,000-function subject.
+    /// which overstates the count — but by far less than the 38% this line
+    /// used to claim, which was the allotment ratio rather than a measurement
+    /// (review F5). Measured: **19,712 against 19,635 — 0.4%** — on the tests'
+    /// 8,000-function subject, and 1,472 against 1,059 on the sweep's
+    /// `dart-64-sep-0.09` row, where the rejection distance is small enough
+    /// that heads reach their allotment.
     pub thrown: usize,
     /// Per-head filament allotment from the global ink budget.
     pub per_head: usize,

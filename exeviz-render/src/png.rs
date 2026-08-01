@@ -868,6 +868,18 @@ mod tests {
         ) -> Result<crate::plate::RenderOutput, crate::plate::RenderError> {
             Ok(pixmap().into())
         }
+
+        /// A stub's ground is a blank canvas: this plate is not registered,
+        /// freezes nothing and is never measured by §11.11's gate. The method
+        /// exists because [`Plate::ground`] has no default — which is the
+        /// point of it (§11.11.5).
+        fn ground(
+            &self,
+            _features: &Features,
+            opts: &crate::plate::RenderOpts,
+        ) -> Result<crate::plate::RenderOutput, crate::plate::RenderError> {
+            Ok(crate::canvas::Canvas::for_opts(*opts)?.into_pixmap().into())
+        }
     }
 
     #[test]

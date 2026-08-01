@@ -341,6 +341,29 @@ impl Plate for Tapestry {
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render(features, opts)
     }
+
+    /// §11.11.5's ground: the background wash the palette chooses, and the
+    /// hairline that separates the content square from the furniture band.
+    ///
+    /// **Furniture kept**: all of it. The band rule is this plate's whole
+    /// furniture (`FurnitureMode::Band`, §7.4.5) and it is drawn at a fixed
+    /// inset from a fixed palette slot, so nothing about it is decided by the
+    /// input. What is suppressed is the cell field, its seams and the entry
+    /// marker — every mark that carries a spatial claim.
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+        ground(features, opts)
+    }
+}
+
+/// §11.11.5's blank-ground control for this plate — see [`Tapestry::ground`].
+fn ground(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+    let seeds = PlateSeeds::from_features(ID, features)?;
+    let palette = Palette::for_plate(features, &seeds);
+    let layout = Layout::new(*opts);
+    let mut canvas = Canvas::for_opts(*opts)?;
+    canvas.fill(palette.background().to_color());
+    draw_band_rule(&mut canvas, layout, &palette, *opts);
+    Ok(RenderOutput::new(canvas.into_pixmap()))
 }
 
 /// The whole plate, in §7.3.9's order.

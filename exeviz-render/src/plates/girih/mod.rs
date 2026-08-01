@@ -366,6 +366,19 @@ impl Plate for Girih {
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render(features, opts)
     }
+
+    /// §11.11.5's ground: paper, the mortar behind the field, the border
+    /// ground the frame cuts, the three rules and the inscription.
+    ///
+    /// **Furniture kept**: the inscription (§7.4.5's bottom run) and the
+    /// rules, both laid out from the canvas size alone. What is suppressed is
+    /// the panel — the tiling, the compartment fills, the rosettes and the
+    /// interlace — and the border ornament with them, because the border's
+    /// period count is derived from the panel it frames (`params.across`,
+    /// `params.border_stretch`) and so is a mark the input decides.
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+        ground(features, opts)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,6 +1107,45 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, Render
     // §12.3's three girih caps, from the panel that was actually drawn
     // (§7.4.4). `Panel::caps` is the one place the three predicates live.
     Ok(RenderOutput::new(canvas.into_pixmap()).with_caps(caps))
+}
+
+/// §11.11.5's blank-ground control for this plate — see [`Girih::ground`].
+///
+/// Steps 1, 5 and 7 of [`render`], in the same order and through the same
+/// helpers, with 2, 3, 4 and 6 — everything the input decides — left out.
+fn ground(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+    let seeds = PlateSeeds::from_features(ID, features)?;
+    let params = Params::derive(features, &seeds)?;
+    let ink = Ink::resolve(&params.scheme);
+    let mut canvas = Canvas::for_opts(*opts)?;
+    let size = f64::from(opts.size);
+
+    let geometry = PanelGeometry::new(size, params.across, params.band_frac);
+    let PanelGeometry {
+        margin,
+        border_w,
+        field_lo,
+        field_side,
+        ..
+    } = geometry;
+
+    canvas.fill(ink.paper);
+    if let Some(rect) = rect_of(field_lo, field_lo, field_side, field_side) {
+        canvas.fill_rect(rect, ink.mortar);
+    }
+    frame_out(&mut canvas, size, field_lo, field_side, ink.border_ground);
+    frame_out(&mut canvas, size, margin, size - 2.0 * margin, ink.paper);
+
+    let rule = (size / 2048.0 * RULE_PX).max(1.0);
+    for inset in [margin, margin + border_w] {
+        outline_square(&mut canvas, size, inset, ink.rule, rule);
+    }
+    outline_square(&mut canvas, size, margin * 0.40, ink.rule, rule * 0.55);
+    if opts.furniture {
+        inscribe(&mut canvas, features, size, margin, border_w, &ink);
+    }
+
+    Ok(RenderOutput::new(canvas.into_pixmap()))
 }
 
 /// Every length the panel is laid out from, at one canvas size.

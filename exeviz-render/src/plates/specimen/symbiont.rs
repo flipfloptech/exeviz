@@ -39,8 +39,11 @@ pub(super) const CAP_SYMBIONTS: &str = "specimen_symbionts";
 /// `2.5 ×` its bulb radius past the tip (`0.65 × height`), a crozier's spiral
 /// hub sits `0.30 × height` off the tip and the curl reaches as far again, and
 /// a ray's spines leave the **root** at up to `1.1 × height`. Clamping the
-/// stalk alone left 782 pixels of colony past the bound on the test subject,
-/// which is what `a_colony_is_clipped_to_the_sheets_own_bound` measured.
+/// stalk alone left 376 pixels of colony past the bound on the test subject —
+/// re-measured by setting this constant to 1.0 and running
+/// `a_colony_is_clipped_to_the_sheets_own_bound`, which prints
+/// *"tight 22 seated / 23895 px inked / 376 beyond"* before it fails. (Review
+/// F6: this line said 782, a figure from an earlier draft of that test.)
 const FORM_OVERSHOOT: f64 = 1.7;
 
 /// The shapes a colony can take (§7.5: plume, polyp, ray, crozier).

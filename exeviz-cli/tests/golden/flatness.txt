@@ -33,9 +33,12 @@
 #
 # The `live` column is ARITHMETIC liveness — whether the check can fire, not
 # whether a render can make it. §11.11.5's per-plate blank-ground control asks
-# the second question, because only a plate can render its own ground: specimen
-# freezes four arithmetically live rows of which one is distinguished from a
-# blank sheet of its own paper.
+# the second question: every plate renders its own ground through the required
+# `Plate::ground`, and every_plate_is_distinguished_from_its_own_ground walks the
+# registry and checks that at least one frozen row can tell the two apart.
+# Specimen freezes four arithmetically live rows of which ONE is distinguished
+# from a blank sheet of its own paper; the other three are not, and the control
+# prints them so the gate's real grip on this plate is visible.
 #
 # A plate that does NOT sit near its §11.11.2 row owes an explanation, and the
 # explanation lives with the plate. `orrery` measures roughly twice its prototype

@@ -665,6 +665,19 @@ impl Plate for Orrery {
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render(features, opts)
     }
+
+    /// §11.11.5's ground: the paper — two octaves of value noise and the
+    /// cubic vignette — the cartouche, and the sheet's own border rules.
+    ///
+    /// **Furniture kept**: all of it. The cartouche is laid out at fixed
+    /// fractions of the canvas and its lettering comes from the input's
+    /// *identity* (name, size, hash), not from the sky; the border rules are
+    /// fixed insets. What is suppressed is everything the analysis places —
+    /// the stipple, the figures, the thunks, the stars, the entry mark, the
+    /// comb, the limb's ticks and the labels.
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+        ground(features, opts)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,6 +1188,30 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, Render
     draw_border(&mut canvas, &ink, frame);
 
     Ok(RenderOutput::new(canvas.into_pixmap()).with_caps(caps))
+}
+
+/// §11.11.5's blank-ground control for this plate — see [`Orrery::ground`].
+///
+/// Steps 1 and 7 of [`render`], through the same three helpers, with the sky
+/// — steps 2 to 6, everything [`Sky::build`] decides — left undrawn.
+fn ground(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+    let seeds = PlateSeeds::from_features(ID, features)?;
+    let params = SketchParams::from_features(features);
+    let ink = Ink::resolve(params, seeds.noise(LAYER_GRAIN));
+    let frame = Frame::new(opts.size);
+    let mut canvas = Canvas::for_opts(*opts)?;
+
+    lay_paper(
+        &mut canvas,
+        &ink,
+        Noise::from_seed(&seeds.layer_seed(LAYER_GRAIN)),
+    );
+    if opts.furniture {
+        draw_cartouche(&mut canvas, features, &ink, frame);
+    }
+    draw_border(&mut canvas, &ink, frame);
+
+    Ok(RenderOutput::new(canvas.into_pixmap()))
 }
 
 /// The paper (§7.8): two octaves of smoothstep-interpolated value noise plus a

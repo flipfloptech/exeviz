@@ -2297,8 +2297,11 @@ fn a_colony_is_suppressed_where_the_body_has_no_outline() {
 ///
 /// Mutation: removing the `.min((bound - seat) / FORM_OVERSHOOT)` clamp leaves
 /// the tight-bound render identical to the loose one and fails the first
-/// assertion; dropping `FORM_OVERSHOOT` alone puts 376 px past the bound and
-/// fails the second.
+/// assertion; dropping `FORM_OVERSHOOT` to 1.0 — clamping the stalk and not
+/// the form — puts **376 px past the bound**, printed as *"tight 22 seated /
+/// 23895 px inked / 376 beyond"*. That mutation trips the ink assertion first
+/// (23,895 px is not a tenth down on 26,360), so the escape is read off the
+/// printed line rather than off the failure message.
 #[test]
 fn a_colony_is_clipped_to_the_sheets_own_bound() {
     let features = features_for(Subject {

@@ -624,6 +624,32 @@ impl Plate for ProbePlate {
         // plates will take.
         Ok(canvas.into_pixmap().into())
     }
+
+    /// The probe's ground (§11.11.5): the background and the furniture band,
+    /// with all seven drawn steps left out.
+    ///
+    /// The probe is not registered and freezes no flatness pair, so nothing
+    /// measures this; it exists because [`Plate::ground`] is a required method
+    /// with no default, which is exactly the property that makes the twelfth
+    /// plate unable to forget its own control.
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+        let seeds = PlateSeeds::from_features(self.id(), features)?;
+        let palette = Palette::for_plate(features, &seeds);
+        let layout = Layout::new(*opts);
+        let mut canvas = Canvas::for_opts(*opts)?;
+
+        canvas.fill(palette.background().to_color());
+        if let Some(band) = layout.band_rect() {
+            canvas.fill_rect(band, palette.background().shift_lightness(0.04).to_color());
+            let rule_y = layout.band_top().unwrap_or_default();
+            if let Some(path) =
+                polyline_path(&[Point::new(0.0, rule_y), Point::new(layout.size(), rule_y)])
+            {
+                canvas.stroke_path(&path, palette.accent().to_color_alpha(0.8), canvas.px(2.0));
+            }
+        }
+        Ok(canvas.into_pixmap().into())
+    }
 }
 
 /// Render the probe surface.

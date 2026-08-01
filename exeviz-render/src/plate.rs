@@ -542,6 +542,44 @@ pub trait Plate {
     /// unusable. Degenerate-but-valid inputs — zero functions, one section, an
     /// empty class map — are not errors: they render.
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError>;
+
+    /// This plate's **ground** (§11.11.5): the sheet it would have printed if
+    /// the binary had decided nothing.
+    ///
+    /// Everything the input decides is suppressed and the plate's own paper —
+    /// its colour, its texture, its vignette — and whatever furniture is
+    /// *fixed-population* is kept. Each implementation's doc comment says
+    /// which furniture that is on that plate, because the answer is not the
+    /// same on all of them: a rule drawn at a fixed inset is ground, a
+    /// cartouche whose contents are read off the analysis is not.
+    ///
+    /// # Why this is a trait method and not a table beside the harness
+    ///
+    /// §11.11's flatness freeze is two numbers per plate per fixture, and on
+    /// its own it cannot say **which layer of the picture those numbers
+    /// describe**. On a plate whose ground carries a texture the honest answer
+    /// can be "the ground", and then the freeze cannot notice the drawing at
+    /// all. The control for that is this render, compared against the frozen
+    /// pair under the gate's own rule; the obligation is *per plate*, and
+    /// §11.8.1 rule 6 is the reason it must exist at all.
+    ///
+    /// The obligation was written into §11.11.5 as prose first, and prose is
+    /// exactly what the sixth plate — written after the sentence was filed —
+    /// does not read. A `GROUNDS: &[(&str, fn(..))]` table beside the harness
+    /// would be a second list to forget a plate in. A **required** method with
+    /// no default is the only shape where the enumeration is the compiler's:
+    /// a new plate does not compile until it answers, and
+    /// `every_plate_is_distinguished_from_its_own_ground` (§11.11.5, in the
+    /// golden harness) walks [`crate::plates::all`] and asks whether the
+    /// answer is any good — that the ground is not the render itself, and that
+    /// at least one of the plate's frozen rows can tell the two apart.
+    ///
+    /// A plate cannot satisfy it by delegating to [`Plate::render`]: that is
+    /// the first thing the walker checks.
+    ///
+    /// # Errors
+    /// As [`Plate::render`].
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError>;
 }
 
 #[cfg(test)]

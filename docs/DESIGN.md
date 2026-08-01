@@ -2583,22 +2583,80 @@ plate's own paper does not trip is a row that cannot notice the drawing. This
 is §11.8.1 rule 6 applied to the gate rather than to a plate: *a statistic that
 is satisfied by the ground is not measuring the ink.*
 
-The obligation, per plate: **at least one frozen row must be distinguished from
-the plate's own ground**, and the control reports the verdict for every row so
-the ones that are not are visible. Only a plate can render its own ground, so
-the control lives in the plate's own suite and the shared harness reports its
-liveness column as what it is — *arithmetic* liveness (`M > 0`, `F + 10 < 100`),
-which is whether the check can fire and not whether a render can make it.
+**The obligation, and why it is a method and not a sentence.** Per plate:
+**at least one frozen row must be distinguished from the plate's own ground**,
+and the control reports the verdict for every row so the ones that are not are
+visible. An obligation recorded only in prose is an obligation that will be
+missed — the sixth plate is written after the sentence is filed, by someone who
+has not read it, which is precisely how §11.4's fourth leg shipped without a
+runner. So it is enumerated twice, and neither place is a list anybody has to
+remember to append to:
 
-Measured over the five plates that exist, ground against frozen:
+1. **`Plate::ground` is a required trait method with no default.** A plate does
+   not compile until it answers. Deleting it from one plate's impl gives
+   `error[E0046]: not all trait items implemented, missing: ground`, naming the
+   plate and the trait line — the enumeration is the compiler's. There is
+   deliberately no `GROUNDS: &[(&str, fn(..))]` table beside the harness,
+   because a second list is a second place to forget a plate.
+2. **`every_plate_is_distinguished_from_its_own_ground`** (the golden harness)
+   walks the registry and asks whether the answer is any *good*: that the
+   ground is not the plate's own render — a control that is the thing it
+   controls proves nothing — and that at least one frozen row tells the two
+   apart under §11.11.4's rule. Both assertions were mutation-checked: pointing
+   a plate's `ground` at its `render` fails the first, and re-freezing a plate
+   on its own ground's numbers fails the second.
 
-| plate | ground `M` / `F` (all four fixtures) | frozen `M` range | rows the ground trips |
+The shared harness still reports its own liveness column as what it is —
+*arithmetic* liveness (`M > 0`, `F + 10 < 100`), whether the check can fire and
+not whether a render can make it. The two questions came apart on this plate,
+and this control is what answers the second.
+
+**What the control does not buy, stated so nobody mistakes it for a safety
+net: it is a liveness assertion on the freeze, not a regression detector.**
+Distinguishing the ground says the frozen row can notice the drawing
+*disappearing*; it adds no grip on the drawing getting *worse*. Of the four
+regressions measured above, three — a limb dropped, every filament thinned
+below the prototype's pen, every terminal head deleted — still pass every
+frozen row, and the fourth, the whole organism deleted, fails on one row of
+four. The control's verdict is unchanged under all four **by construction**,
+because it compares ground against freeze and neither of those moves when the
+drawing changes. What grip is left, measured on
+the specimen by undrawing segments and reading the drawn column against the
+freeze: half the body lost is `F` +5.23 and passes, two thirds lost is +8.71
+and passes, three quarters lost is +11.07 and fails by 1.07 points — and only
+on the sparse fixture. **The gate first reacts somewhere between two thirds and
+three quarters of the body, on one row of four.** Anything smaller than that is
+a review's job, not the gate's.
+
+**Method**, so the table below can be re-cut rather than believed: each row is
+that plate's own `Plate::ground` rendered at 512² on the four fast fixtures,
+**furniture on**, measured over the plate's own content rectangle for its
+`FurnitureMode` — the frozen pairs' exact conditions, `tool_version`
+normalisation included. The numbers are the stderr of
+`every_plate_is_distinguished_from_its_own_ground`, so a reader reproduces them
+with `cargo test -p exeviz-cli --test golden_images -- --nocapture` and not by
+trusting this table. What each plate's ground keeps is in that plate's own
+`ground` doc comment, because it is not the same everywhere: tapestry keeps its
+band rule, girih its rules and inscription, orrery its cartouche and border,
+specimen its caption; **cartography keeps only its frame**, because its
+cartouche reads the survey and so is not a fixed population. Leaving furniture
+*out* makes a ground easier to distinguish, so cartography's verdict is the
+weaker claim of the five. (An earlier round measured this table with furniture
+**off**, through a mutation that was not kept; those numbers are superseded by
+these, and the verdicts are unchanged.)
+
+| plate | ground `M` / `F` (four fixtures) | frozen `M` range | rows the ground trips |
 |---|---|---|---|
-| tapestry | 0.000 / 100.00 | 1.126–4.594 | 4 of 4 (`M` −100%) |
-| girih | 0.000 / 100.00 | 35.8–53.6 | 4 of 4 (`M` −100%) |
-| orrery | 1.703–1.722 / 100.00 | 2.271–8.245 | 4 of 4 (`M` −25% to −79%, `F` +46 to +60) |
-| cartography | 1.679–1.691 / 94.44–94.76 | 1.343–1.652 | 4 of 4 (`F` +30 to +34) |
-| **specimen** | 1.306–1.308 / 98.70–99.02 | 1.318–1.449 | **1 of 4** (the sparse fixture, `F` +34.5) |
+| tapestry | 0.000 / 100.00 | 1.126–4.594 | 4 of 4 (`M` −100%, `F` +13.2 to +54.2) |
+| girih | 0.000 / 92.50–92.55 | 35.8–53.6 | 4 of 4 (`M` −100%, `F` +56.1 to +62.4) |
+| orrery | 1.740–1.758 / 91.04–91.25 | 2.271–8.245 | 4 of 4 (`M` −23.4% to −78.9%, `F` +37.2 to +51.1) |
+| cartography | 1.726–1.736 / 85.43–85.78 | 1.343–1.652 | 4 of 4 (`F` +21.1 to +25.2) |
+| **specimen** | 1.307–1.308 / 98.67–98.99 | 1.318–1.449 | **1 of 4** (the sparse fixture, `F` +34.51) |
+
+Cartography is worth one line of its own: its ground's `M` is *higher* than its
+drawn freeze on all four rows (+5.0% to +28.5%), because the paper grain is
+noisier than the finished map. The `M` half of its gate therefore cannot be
+tripped by a blank sheet at all, and the whole of its distinction is `F`.
 
 So the *defect* is one plate's and the *mechanism* is general: a plate whose
 frozen `F` is already in the nineties has less than ten points of room for the
@@ -2610,9 +2668,10 @@ obligation rather than a patch:
 1. **Every plate ships a blank-ground control** with its frozen pairs, and a
    plate whose every row is satisfied by its own ground does not merge on that
    freeze. Specimen's passes on one row of four and reports the other three.
-2. **The remaining plates adopt it as they land**; the four that shipped before
-   it pass on all four rows today (table above), measured by rendering each
-   plate's ground through the same helper, so none of them is blocked on it.
+2. **The plates that shipped before it are not exempt and are not blocked**:
+   all four implement `Plate::ground` and pass on all four rows today (table
+   above), which is what made it possible to require the method rather than
+   default it.
 3. What this does **not** do is re-open §11.11.3. An inked-region statistic is
    still not a cross-plate bar; this is a per-plate control on a per-plate
    frozen value, which is a different question and the only one it answers.

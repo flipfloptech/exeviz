@@ -30,9 +30,19 @@
 //! dart is thrown, so the sequence is still a prefix of the same 32 draws and
 //! nothing about it depends on what the darts did; but it does mean the loop
 //! runs `min(darts, budget-limited)` times, so [`Placement::thrown`] reports
-//! what was actually thrown rather than `flowering × darts`. On a
-//! 8,000-function subject the budget allots 20 filaments a head, and the two
-//! numbers differ by 38%.
+//! what was actually thrown rather than `flowering × darts`.
+//!
+//! **How far apart those two numbers actually are, measured** — because this
+//! comment said 38% and that was not a measurement (review F5). On the tests'
+//! 8,000-function subject the budget allots **21** filaments over 616
+//! flowering tips, and the count is **19,635 thrown against a product of
+//! 19,712: 0.4%**. On `ls` at shipped settings the difference is *nothing* —
+//! 736 thrown against a product of 736. The 38% was `1 − 20/32`, the allotment
+//! ratio on an allotment that measures 21, and it assumes every head fills its
+//! allotment; at the shipped 0.60 gauges of separation almost no head does.
+//! The gap opens where the rejection distance stops rejecting: the sweep's
+//! `dart-64-sep-0.09` row on `ls` throws **1,059 against a product of 1,472**,
+//! which is the honest example of this early exit doing anything at all.
 //!
 //! Without it, "hundreds of overlapping ivory filaments saturate into a
 //! felt-like band and the plate reads soft where it should read engraved" —

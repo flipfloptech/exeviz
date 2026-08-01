@@ -342,6 +342,21 @@ impl Plate for Cartography {
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
         render(features, opts)
     }
+
+    /// §11.11.5's ground: the paper and its grain, and the sheet's own frame.
+    ///
+    /// **Furniture partly kept, and this is the plate where the two come
+    /// apart**: the frame is drawn at fixed insets and is kept, but the
+    /// cartouche, the scale bar and the compass are not — `draw_furniture`
+    /// reads the `Survey` (its projection, its extent, its place names), so
+    /// on this plate the furniture is not a fixed population and drawing it
+    /// would put the analysis back on a sheet that is meant to be without it.
+    /// The control is the stricter for leaving it out only where it must:
+    /// less ink on the ground makes the ground *easier* to distinguish, so
+    /// this plate's verdict is the weaker claim, and it passes anyway.
+    fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+        ground(features, opts)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -892,6 +907,27 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, Render
     furniture::frame(&mut canvas, size, &inks, scale);
 
     Ok(RenderOutput::new(canvas.into_pixmap()).with_caps(caps))
+}
+
+/// §11.11.5's blank-ground control for this plate — see
+/// [`Cartography::ground`].
+///
+/// Steps 1 and 11 of [`render`], through the same two helpers; steps 2 to 10
+/// — every wash, line and place the [`Survey`] decides — are left out.
+fn ground(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
+    let seeds = PlateSeeds::from_features(ID, features)?;
+    let params = SketchParams::from_features(features);
+    let inks = Inks::resolve(params, seeds.noise(LAYER_PAPER));
+
+    let mut canvas = Canvas::for_opts(*opts)?;
+    let size = f64::from(opts.size);
+    let scale = opts.scale();
+    let grain = Noise::from_seed(&seeds.layer_seed(LAYER_PAPER));
+
+    paint::paper(&mut canvas, grain, &inks);
+    furniture::frame(&mut canvas, size, &inks, scale);
+
+    Ok(RenderOutput::new(canvas.into_pixmap()))
 }
 
 // ---------------------------------------------------------------------------

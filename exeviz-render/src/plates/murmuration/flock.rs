@@ -100,17 +100,25 @@ pub(super) const R0: f64 = 100.0;
 /// **§7.15's separation law**, as a switch, so that the rejected form can be
 /// *flown* rather than described (§11.8.1 rule 1: the control is in the suite).
 ///
-/// > `w_sep · unit(sep)` does not grow as birds get closer, so nothing stops
-/// > cohesion once it is the stronger force; the repulsion must be unbounded as
-/// > the gap closes, capped only for numerical safety.
+/// > `w_sep · unit(sep)` has the same magnitude at every gap, so it holds no
+/// > reserve: the equilibrium spacing is set by whatever compression happens to
+/// > be applied rather than by the law, and in any regime where the compressive
+/// > forces exceed `w_sep · max_acc` the gaps close with nothing to stop them.
 ///
-/// That sentence used to end "cohesion always wins **eventually** and the flock
-/// collapses to a point", and PR 18 measured it false at v1's constants: flown
-/// to 18× the freeze the two laws differ by 1.2% and the *rejected* one is
-/// looser. It came from `PROTO-11`'s failure list, where the springs were
-/// uncapped and the agility five times what shipped
+/// That paragraph used to end "cohesion always wins **eventually** and the
+/// flock collapses to a point", and PR 18's review round measured it false at
+/// v1's constants. Flown to 18× the freeze (40 flock radii), the two laws'
+/// median nearest-neighbour spacing differs by **1.2%** on this file's
+/// 900-bird synthetic subject, with the *rejected* law looser (1.1348 against
+/// 1.1212), and by **6.4%** on `/usr/bin/ls`, with the rejected law *tighter*
+/// (1.089 against 1.163) — no trend in either, and the sign is not even stable
+/// between two subjects, which is what "no runaway" looks like when it is
+/// measured instead of asserted. The claim came from `PROTO-11`'s failure list,
+/// whose neighbouring entries have the springs uncapped at 10× `max_acc` and
+/// the agility at 5.5× what shipped
 /// (`a_separation_that_is_a_direction_closes_the_gaps_cohesion_opens` carries
-/// the whole measurement, and §11.8.1 rule 4 now carries the general hazard).
+/// the synthetic measurement, §7.15 the `ls` one, and §11.8.1 rule 4 the
+/// general hazard).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Separation {
     /// What ships: a **pressure**, `Σ −d̂/‖d‖²` scaled by the mean spacing into

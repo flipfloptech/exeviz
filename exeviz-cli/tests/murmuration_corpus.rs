@@ -621,9 +621,10 @@ fn the_ink_this_plate_lays_down_is_frozen() {
     /// them to the last digit twice — so the only reason for a band at all is
     /// to keep the failure message about the plate rather than about a rounding
     /// difference between two libms. At 25% the band let a 26% cut in the
-    /// absorption (9.5 → 7.0, `depth` −6.8%) and a 37% cut in the streak length
-    /// (0.95 → 0.60, `ink%` −13.1%) through; at 5% both fail, and so does every
-    /// regression in the table above.
+    /// absorption (9.5 → 7.0, `depth` 86.580 → 75.170, **−13.2%**) and a 37%
+    /// cut in the streak length (0.95 → 0.60, `ink%` 5.0560 → 3.9009,
+    /// **−22.8%**) through; at 5% both fail, and so does every regression in
+    /// the table above.
     const BAND: f64 = 0.05;
 
     let opts = RenderOpts::new(SIZE, true);

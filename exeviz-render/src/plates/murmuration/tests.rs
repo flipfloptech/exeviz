@@ -567,9 +567,10 @@ fn springs_on_grow_a_core_that_springs_off_does_not() {
 /// **§7.15's separation law, measured directly** (§11.8.1 rule 1: a direct
 /// measurement of the mechanism).
 ///
-/// > Separation must be a pressure, not a direction. `w_sep · unit(sep)` does
-/// > not grow as birds get closer … the repulsion must be unbounded as the gap
-/// > closes, capped only for numerical safety.
+/// > The pressure law's repulsion grows as the inverse square of the gap,
+/// > capped at 6× for numerical safety alone, so its equilibrium spacing is a
+/// > property of the rule at any weighting rather than of the weights it is
+/// > used with.
 ///
 /// The crowding number is `‖Σ −d̂/‖d‖²‖ × spacing`, so a single neighbour at
 /// gap `g` spacings contributes `1/g²`. In units of `max_acc`, with the shipped
@@ -643,14 +644,21 @@ fn separation_grows_without_bound_as_the_gap_closes() {
 /// | direction | 0.9007 | 1.1204 | 1.1348 |
 ///
 /// No trend and no runaway: at 18× the freeze the direction law's flock is
-/// **looser** than the pressure law's, by 1.2%. The two laws are equal at a gap
-/// of one spacing by construction (the table in
+/// **looser** than the pressure law's, by 1.2%, **on this subject** — on
+/// `/usr/bin/ls` the same comparison is 1.163 against 1.089, 6.4% the other
+/// way (§7.15 carries that one, measured through
+/// `examples/murmuration_sweep`'s `long-40` rows). Two subjects that disagree
+/// about the *sign* is the strongest available statement that there is no
+/// trend to find. The two laws are equal at a gap of one spacing by
+/// construction (the table in
 /// [`separation_grows_without_bound_as_the_gap_closes`]), the flock's
 /// equilibrium gap is about one spacing, and separation at 1.10 `max_acc`
 /// against cohesion's 0.35 means cohesion never gets to win.
 ///
 /// **Where cohesion *can* win the law matters, and that is what is asserted.**
-/// With `w_coh` at 4.0 and everything else shipped:
+/// With `w_coh` at 4.0 and everything else shipped, still on the 900-bird
+/// synthetic subject (§7.15's own figures for this row are `ls`'s, and they
+/// differ: 0.671 → 0.338 with density ×3.9):
 ///
 /// | | nearest | density | RMS radius |
 /// |---|---|---|---|

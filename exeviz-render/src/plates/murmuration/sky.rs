@@ -8,16 +8,23 @@
 //! implementation, so a control that drifts from the thing it controls is not
 //! available as a mistake.
 //!
-//! # Palette provenance: **computed** (§7.2.5)
+//! # Palette provenance: **authored** (§7.2.5)
 //!
-//! > murmuration needs a dusk sky through a 512-entry LUT
+//! > *authored* (marbling, girih, manuscript, orrery, score, loom, specimen,
+//! > cartography, murmuration)
 //!
-//! Three Oklch stops are interpolated in Oklch, converted once each into sRGB
-//! through the shared machinery (§7.4.2's gamut mapper included), and read back
-//! per pixel. The middle stop is near-neutral and that is not a taste: a
-//! straight Oklch mix from a blue zenith to a warm horizon runs its short hue
-//! arc **through green**, and a green sky reads as a fault. Passing through low
-//! chroma is what a real dusk does.
+//! Three **chosen** Oklch stops, identical on every binary, interpolated in
+//! Oklch, converted once each into sRGB through the shared machinery (§7.4.2's
+//! gamut mapper included), and read back per pixel. What the LUT computes is
+//! the *conversion*, which every plate's palette does through that same
+//! machinery; the gradient itself is authored, and the only thing the
+//! fingerprint decides about this sky is where the glow sits. §7.2.5 listed
+//! this sky under *computed* until PR 18's review round corrected it.
+//!
+//! The middle stop is near-neutral and that is not a taste: a straight Oklch
+//! mix from a blue zenith to a warm horizon runs its short hue arc **through
+//! green**, and a green sky reads as a fault. Passing through low chroma is
+//! what a real dusk does.
 //!
 //! # Linear light, and one sRGB encode at the end (§7.4.4)
 //!
@@ -38,9 +45,13 @@
 //! prototype indexed it with a truncated index and wrote the byte. That makes
 //! every sky pixel an **integer** code, and `round(code + d)` for
 //! `d ∈ [−0.5, 0.5)` is `code`: the ±0.5 dither the plate carries against
-//! banding moved **zero** sky pixels, which is every pixel it exists for.
+//! banding moved **3** sky pixels of 262,144 — the three whose fractional code
+//! lands exactly on a rounding boundary — when the whole gradient is what it
+//! exists for.
+//!
 //! Reading the LUT with linear interpolation between entries restores a
-//! continuous gradient, and the dither then does what it is for.
+//! continuous gradient, and the dither then does what it is for: **14,642** of
+//! the same 262,144.
 //! `the_dither_moves_the_sky_a_quantised_lut_would_not` measures both, with the
 //! prototype's quantised form kept in the suite as the control.
 

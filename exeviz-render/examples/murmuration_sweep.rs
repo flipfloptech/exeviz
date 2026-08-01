@@ -243,10 +243,7 @@ fn ink_against_ground(
     let rect = exeviz_render::canvas::Layout::new(opts).content_rect(FurnitureMode::None);
     let (x0, y0, width, height) = rect.pixels(opts.size);
     let luma = |pixmap: &tiny_skia::Pixmap, x: u32, y: u32| -> f64 {
-        let pixel = pixmap.pixels()[(y * opts.size + x) as usize].demultiply();
-        0.2126 * f64::from(pixel.red())
-            + 0.7152 * f64::from(pixel.green())
-            + 0.0722 * f64::from(pixel.blue())
+        flatness::luma(pixmap.pixels()[(y * opts.size + x) as usize])
     };
     let mut sum = 0.0;
     let mut inked = 0_u64;

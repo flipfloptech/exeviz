@@ -240,6 +240,39 @@ else
     echo "lint-wall: ok: the foundation does not reach into any plate"
 fi
 
+# --- 7. one luminance convention, in one place (§11.11.1) -------------------
+# "The measurement ships as a shared test helper, not as prose, and the helper
+# is what every plate's harness row calls." That sentence was unenforced, and
+# it was already false: PR 18 shipped a fourth copy of the Rec.709 sRGB-code
+# luminance inside one plate's corpus test, twelve lines from the copy it was
+# meant to replace, and by PR 18b the literal appeared at seven sites outside
+# the metric module — three in murmuration's tests, two in the sweeps, two in
+# the CLI's corpus tests. Every one of them now calls `flatness::luma` or
+# `flatness::luma_plane`.
+#
+# Two files may name the coefficients, and the second is not an oversight:
+#
+#   * `flatness.rs` — §11.11.1's convention, on 0–255 sRGB codes;
+#   * `field/light.rs` — the same three numbers on **linear light**, which is a
+#     different measurement (§11.11.1 measures 10.06 against 5.59 on one
+#     render) and is *foundation* code every plate calls. It may not depend on
+#     the metric module, because the metric module's own claim is that nothing
+#     on a rendering path calls it — so this is a deliberate second spelling,
+#     documented at both ends, rather than a duplicate to fold away.
+#
+# Comment lines are skipped: a doc comment quoting the convention is what
+# §11.11.1 asks for, and the check is about code.
+luma_hits=$(grep -rn '0\.2126' --include='*.rs' \
+    exeviz-core exeviz-render exeviz-cli fixtures 2>/dev/null \
+    | grep -vE '^exeviz-render/src/flatness\.rs:' \
+    | grep -vE '^exeviz-render/src/field/light\.rs:' \
+    | grep -vE ':[0-9]+:[[:space:]]*(//|/?\*)' || true)
+if [ -n "$luma_hits" ]; then
+    fail "a luminance convention was spelled out instead of calling flatness::luma (§11.11.1 — the metric ships as a shared helper, and only flatness.rs and field/light.rs may name the coefficients):"$'\n'"$luma_hits"
+else
+    echo "lint-wall: ok: one luminance convention, spelled in one place"
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "lint-wall: $failures check(s) failed" >&2
     exit 1

@@ -335,13 +335,67 @@ impl Source {
     }
 }
 
-/// Read a sidecar, reporting a schema mismatch as the input error §8.2 makes
-/// it.
+/// Read a sidecar, reporting a schema mismatch **or a broken invariant** as
+/// the input error §8.2 makes it.
 ///
-/// `format_version` is read *first*, on purpose: a sidecar from another schema
-/// shape fails `Features::from_json_str` with a serde field error, and "unknown
-/// field `foo` at line 1 column 20719" is not what a user needs to be told. The
-/// version they have and the version this build speaks is.
+/// Three gates, in this order, because each one's error message is only useful
+/// when the ones before it have passed:
+///
+/// 1. `format_version` is read *first*: a sidecar from another schema shape
+///    fails `Features::from_json_str` with a serde field error, and "unknown
+///    field `foo` at line 1 column 20719" is not what a user needs to be told.
+///    The version they have and the version this build speaks is.
+/// 2. `from_json_str` — is it a `Features` document at all?
+/// 3. [`Features::verify`] — **is it one this build can trust?** A sidecar is
+///    user-supplied data on a path with no binary present (B1, §2.2), so
+///    nothing upstream has checked it: `finalize()` runs `verify()` at the end
+///    of an *analysis*, and an analysis is exactly what this path does not do.
+///
+/// Gate 3 is the one PR 18's review found missing. Two hand-edited sidecars —
+/// one with a duplicated call edge, one with a `call_edges[].to` index past the
+/// end of `code.functions` — rendered through murmuration, specimen and orrery
+/// and **all six invocations exited 0**. Nothing panicked, which is why no test
+/// noticed: every plate that reads the call graph either bounds-checks it
+/// itself or happens to iterate in a way that skips the bad record, so the
+/// documents were accepted, drawn, and the pictures were quietly wrong. Six
+/// more plates are still to be written against this path.
+///
+/// **Exit 3, not 4.** §9.6 sends `finalize()` verification failures to exit 4
+/// — "always a bug" — and that is the right code *there*, where the producer
+/// is exeviz's own analysis. Here the producer is the user's file, and §8.3
+/// row 3 already names the class: "input error … incompatible sidecar". The
+/// same `FinalizeError` therefore means "we have a bug" on one path and "your
+/// file is wrong" on the other, and the difference is which side of the B1
+/// boundary the document came from.
+///
+/// # What this does not tighten
+///
+/// `verify()` checks the invariants `finalize()` establishes, so every sidecar
+/// exeviz has ever written passes it by construction — `--emit-features` and
+/// `features` both write a finalized document, and `Features::finalize` ends
+/// with the same call. The B1 sweep in `render_cli.rs` renders every committed
+/// fixture's own emitted sidecar through this path, so "no sidecar exeviz
+/// writes is newly refused" is a measurement and not a claim.
+///
+/// The line, for a **hand-edited** one, measured by editing a real sidecar one
+/// field at a time and rendering it (`murmuration`, 512²):
+///
+/// | edit | verdict |
+/// |---|---|
+/// | `tool_version` rewritten | exit 0 |
+/// | `input.filename` rewritten | exit 0 |
+/// | a warning's `detail` redacted | exit 0 |
+/// | `container.strings.sample` truncated from the tail | exit 0 |
+/// | every `code.functions[].name` set to null | exit 0 |
+/// | one function deleted from the middle of the list | **exit 3** — `code.functions[5].index is 6, expected 5` |
+/// | `input.file_size` + 1 | **exit 3** — `bytes.class_map: runs cover 26184 bytes, file_size is 26185` |
+///
+/// Redaction and relabelling — the edits a user has a reason to make — pass.
+/// What is newly refused is a document whose *structure* no longer holds
+/// together: indices that no longer address what they name, a geometry that no
+/// longer follows from `file_size`. Those are the two rejected rows above, and
+/// both of them were rendering a picture that meant something other than what
+/// the file said.
 fn read_sidecar(path: &Path) -> Result<Features, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| CliError::Input(format!("{}: {error}", path.display())))?;
@@ -361,8 +415,19 @@ fn read_sidecar(path: &Path) -> Result<Features, CliError> {
             )))
         }
     }
-    Features::from_json_str(&text)
-        .map_err(|error| CliError::Input(format!("{}: {error}", path.display())))
+    let features = Features::from_json_str(&text)
+        .map_err(|error| CliError::Input(format!("{}: {error}", path.display())))?;
+    // The `?` is the whole fix, and it is the thing to look at in review: a
+    // `verify()` whose `Result` is dropped passes every test that only renders
+    // a good sidecar.
+    features.verify().map_err(|error| {
+        CliError::Input(format!(
+            "{}: this sidecar violates a schema invariant and cannot be rendered: {error} \
+             (§3.9, §8.3 row 3)",
+            path.display()
+        ))
+    })?;
+    Ok(features)
 }
 
 // ---------------------------------------------------------------------------

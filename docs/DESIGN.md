@@ -2015,7 +2015,7 @@ exeviz instruments [--soundfont PATH] [--features SIDECAR.json]
 - `--no-furniture`: suppresses the shared band on `FurnitureMode::Band` plates and the integral cartouche on `Integral` plates; a documented no-op on `None` plates, which `exeviz plates` marks (§7.4.5).
 - `--treatment`, `--orchestration` on `render`: consumed by the score plate only, and ignored with a stderr note by every other plate. They are *musical* choices, not playback settings, so they change the page (§13.3, §13.4).
 - `--raw-salvage`: treat the input as a bag of bytes, unconditionally — container identification is skipped even for valid ELF/PE (§4.10). Tier 1 features + strings only; ByteOnly identity; `Warning::RawSalvage`. Rendering is restricted to the six `Tier::Bytes` plates; `--plate all` renders exactly those six. Valid with `render`, `features`, and `fingerprint`; mutually exclusive with `--features` (it is an analysis flag) and redundant-but-harmless with `--no-prologue-scan` (no discovery runs at all).
-- `--features SIDECAR.json`: render (or score) from a sidecar, **no binary read** (invariant B1 exercised in production, not just tests). Mutually exclusive with a positional `INPUT` — supplying both is a usage error (exit 2). Also mutually exclusive with `--emit-features`, `--no-prologue-scan`, and `--raw-salvage` (all govern analysis, and no analysis runs). Sidecar `format_version` mismatch is an input error (exit 3).
+- `--features SIDECAR.json`: render (or score) from a sidecar, **no binary read** (invariant B1 exercised in production, not just tests). Mutually exclusive with a positional `INPUT` — supplying both is a usage error (exit 2). Also mutually exclusive with `--emit-features`, `--no-prologue-scan`, and `--raw-salvage` (all govern analysis, and no analysis runs). Sidecar `format_version` mismatch is an input error (exit 3), and so is a sidecar that parses but **fails `Features::verify()`** — this is the one path that produces a picture from a document no analysis produced, so it is the one path that has to check the document itself (§3.9, §9.6).
 - `--emit-features PATH`: also write the canonical sidecar produced during analysis.
 - `--no-prologue-scan`: disables discovery phase 2 only; per §4.4.2 it can change the picture but **never** the fingerprint.
 - `features --pretty`: human-readable JSON, explicitly non-canonical (§3.10).
@@ -2072,6 +2072,8 @@ Per-block: end the block, count it. Aggregate `DecodeErrors` warning with total.
 ### 9.6 Internal invariant violations
 
 `finalize()` verification failures and render-stage impossibilities panic with a bug-report message → exit 4. These are the only panics permitted by policy; fuzzing exists to hunt them down.
+
+**The same check on the other side of the B1 boundary is exit 3, not exit 4**, and the difference is who produced the document. `Features::verify()` at the end of `finalize()` is exeviz checking its own analysis: a failure there is a bug and gets row 4. The identical call in `render --features`'s sidecar read is exeviz checking *a user's file* — §8.3 row 3 already names it, "incompatible sidecar" — so it gets row 3 with a message naming the invariant and the record that broke it. Until PR 18b that call was missing altogether: two hand-edited sidecars, one with a duplicated call edge and one with a `call_edges[].to` past the end of `code.functions`, rendered through murmuration, specimen and orrery and **all six invocations exited 0**. Nothing panicked, which is why nothing caught it — every plate either bounds-checks the graph itself or iterates in a way that skips the bad record, so six wrong pictures were written and the shell reported success. `render_cli.rs`'s `a_hand_edited_sidecar_that_breaks_an_invariant_is_refused_by_every_plate` is the standing check, with the controls that make it one: the edited documents still parse, the unedited one still renders on all three plates, and the message names the invariant.
 
 ---
 
@@ -2191,6 +2193,8 @@ connected-component count of the knot's ink, which is at most eight when the int
 arc per under-crossing per square) and reached 49 on the grid the shipped test sweeps when it was not.
 The second is what makes the defect *reproducible*; the golden set only makes it *visible in
 hindsight*.
+
+**All three tables are generated whole, and all three are now compared against their generators.** A golden table is a header plus rows, and until PR 18b only the rows were ever checked — so `flatness.txt`'s header, which is where a re-freezer meets the rules, could drift from the function that writes it and did (inside one PR, silently, until review). `the_committed_table_headers_are_what_their_generators_write` compares the header of each of the three line by line, and `flatness.txt` gains a regeneration stamp of its own whose digest covers **its header and every row** — the same mechanism as the pixel table's below, for the same reason plus one more: §11.11.5's ink pair fails outside ±1%, and a frozen value nudged by hand by half a percent passes every gate and is caught only by the digest.
 
 The pixel table records what it was regenerated under, in a stamp the regeneration writes:
 `# regenerated at analysis_version N normalization_version M rows R digest D`, where the digest is
@@ -2463,7 +2467,9 @@ near 6. Therefore:
 - **Statistics:** `M` = median over blocks of the block's population standard deviation of `Y`;
   `F` = percentage of blocks with σ < 4.
 - The measurement ships as a **shared test helper**, not as prose, and the helper is what every plate's
-  harness row calls.
+  harness row calls. §11.11.5's second instrument — `ink%` and `depth`, measured against the plate's
+  own `Plate::ground` — ships in the same module, over the same luminance convention and the same
+  per-`FurnitureMode` content rectangle, and is frozen in the same table.
 
 #### 11.11.2 What the twelve actually measure
 
@@ -2559,6 +2565,9 @@ marks and what each mark asserts, and that is a design review, not a test.
    reported; only the flattening direction fails.
 3. **Re-freezing is a version event**: a `PLATE_VERSION` bump re-freezes that plate's pairs, a
    `FOUNDATION_VERSION` bump may re-freeze all of them, and the re-freeze diff is part of the review.
+   `scripts/golden-version-rule.sh`'s rule 2c enforces it, over **all four** frozen numbers per row
+   — §11.11.1's `(M, F)` and §11.11.5's `(ink%, depth)`, compared separately, because the second
+   pair is a difference against `Plate::ground` and no pixel golden hashes a ground.
 4. **There is no cross-plate floor**, for the reason in §11.11.3, and no plate is exempt from the
    regression check. "Not exempt" is checked twice over, because the harness can only see half of
    it: it refuses a plate whose every frozen row is *arithmetically* inert (`M = 0`, or `F ≥ 90`
@@ -2698,22 +2707,149 @@ a property of the metric rather than of the plate: `(M, F)` measures block
 variance and block coverage, and this plate is thousands of small marks on a
 smooth gradient, so the median 4-pixel block is sky whatever the birds do.
 
-The plate therefore ships a **second frozen instrument** beside the pair, and
-this is the shape the next flat plate should copy rather than the score:
+The plate therefore needed a **second frozen instrument** beside the pair:
 `ink%` — content pixels two or more codes from the plate's own ground — and
-`depth`, the mean |ΔY| over those pixels, both frozen per fixture and failing
-outside **±5%**. Measured against the same five regressions on the same
+`depth`, the mean |ΔY| over those pixels, frozen per fixture and failing
+outside **±1%**. Measured against the same five regressions on the same
 fixture, it catches **all five**: no motion blur (`ink%` −85.0%), every mark at
 a tenth (−93.9%), ink ten times paler (`depth` −78.1%), the blob freeze
 (`ink%` +67.5%) and springs off (−24.1%, which it sees at second hand, through
-the fit zooming out on a flock 1.5× larger). The band is 5% rather than the
-gate's 25% because these numbers do not jitter — a render measures them to the
-last digit twice — and 25% sleeps through a 26% cut in the absorption
-(`depth` −13.2%) and a 37% cut in the streak (`ink%` −22.8%). Both numbers are
-differences **against the plate's own ground**, so the gradient, the glow and
-the ±0.5-code dither cancel exactly rather than being estimated (§11.8.1
-rule 6), which is what makes a coverage statistic usable on a plate whose
-ground is a gradient at all.
+the fit zooming out on a flock 1.5× larger). Both numbers are differences
+**against the plate's own ground**, so the gradient, the glow and the
+±0.5-code dither cancel exactly rather than being estimated (§11.8.1 rule 6),
+which is what makes a coverage statistic usable on a plate whose ground is a
+gradient at all.
+
+##### The instrument is every plate's, and it is a column rather than a sentence
+
+PR 18 shipped that instrument as **murmuration's**, in murmuration's own test
+file, with its own copy of the measurement and its own four-row table — and
+recorded the obligation on the next flat plate as prose, in the subsection
+whose thesis is that prose obligations get missed by "the sixth plate, written
+after the sentence is filed". Murmuration *was* the sixth plate. PR 18b
+generalised it, because nothing in it is murmuration's:
+
+- **The measurement is in the shared metric.** `flatness::measure_ink_plate`
+  sits beside `measure_plate` in the same module, reads the same Rec.709
+  convention over the same per-`FurnitureMode` content rectangle, and takes the
+  two pixmaps as arguments. `flatness::INK_BAND` is the ±1%, in one place,
+  because two test binaries freeze against it, and `flatness::luma` /
+  `flatness::luma_plane` are the luminance convention itself — seven harnesses
+  outside the module were spelling out `0.2126` and now none is
+  (`scripts/lint-wall.sh` check 7 keeps it that way, with `field/light.rs`'s
+  linear-light copy as the one documented exception).
+- **The freeze is two more columns of `flatness.txt`**, so the table is now
+  `M F ink% depth blocks live` — the four measured numbers first, the two
+  derived ones last. Every plate has a row because the rows come from the
+  registry walk that writes the file, not from a list anybody appends to.
+- **The obligation is enumerated by the walk.**
+  `no_plate_changed_the_ink_it_lays_down` reads the two columns for every
+  registered plate × fast fixture and fails outside the band. The ground it
+  measures against is rendered **once**, into the shared table, and
+  `every_plate_is_distinguished_from_its_own_ground` now reads that table
+  instead of rendering its own pair. Counted by instrumenting `Plate::render`
+  and `Plate::ground`: the harness binary makes **72** renders, against 96
+  before this PR — the freeze's own tables went from 24 to 48 and the walker's
+  48 went to zero. (The first version of this change claimed it "cost no new
+  render"; it cost 24, because the walker still rendered its own pair. Review
+  caught it, and sharing the tables is what made the claim true.) The next flat
+  plate gets a red build, not a paragraph.
+- **The table is checked against its own generator.** `flatness.txt` carries a
+  regeneration stamp whose digest covers **the header text and every row**
+  (the shape `pixels.txt` got in PR 12), and
+  `the_committed_table_headers_are_what_their_generators_write` compares all
+  three tables' headers line by line against the functions that write them.
+  Both were needed: the header is the artefact a re-freezer reads and it
+  drifted inside this PR — the committed table still claimed girih's `ink%` was
+  "at its ceiling" (it is 80.6–82.6%) and was missing the limit paragraph the
+  generator had gained — and at a ±1% band a row nudged by hand by half a
+  percent passes every gate and is caught only by the digest.
+- **It is inside §11.9's rule 2c**, which now compares the ink columns as well
+  as the pair, separately. That separation is load-bearing: the ink pair is a
+  difference against `Plate::ground`, and **no pixel golden hashes a ground**,
+  so a change to a plate's ground moves these two numbers and nothing else the
+  coupling rule can see. A row that *gains* the columns is a first freeze
+  rather than a re-freeze — the same treatment a new (plate, fixture) gets, and
+  the only one that does not deadlock, since a re-cut that moves no pixel has
+  no bump available to it under rules 3 and 3b.
+
+**No version constant was owed for the re-cut, and the rule agrees.** The
+column addition moves no pixel — `pixels.txt` and `provenance.txt` came back
+byte-identical from a full regeneration, and their stamp with them — and
+`(M, F)` did not move on any of the 24 rows, so rules 2, 2b, 3, 3b and 4 have
+nothing to license and rule 2c reads the new columns as a first freeze.
+`scripts/golden-version-rule.sh` against the base returns "goldens and version
+constants agree", and its self-test grew four cases: an ink coverage re-cut and
+an ink depth re-cut both fail with no bump, the same re-cut passes alongside a
+`PLATE_VERSION` bump, and a row that gains the columns passes.
+
+**Grip on plates other than the one it came from**, measured by mutating each
+plate's own shipped constant and running the two instruments together:
+
+| plate | regression | flatness gate | ink pair, at ±1% |
+|---|---|---|---|
+| specimen | every filament at half the pen (`TRUNK_HALF` 7.6 → 3.8, `TIP_HALF` 0.28 → 0.14) — this section's own "thinning every filament below the prototype's pen **passes**" | **passes** 4 of 4 | **fails** 4 of 4: `ink%` −13.1% to −34.8%, `depth` −21.0% to −26.9% |
+| orrery | every stipple dot a fifth paler (`STIPPLE_INK_LOW`/`HIGH` 0.26/0.66 → 0.21/0.53) | **passes** 4 of 4 | **fails** 4 of 4 on `depth` −15.3% to −15.5%; `ink%` −0.99% to −1.20%, which fires on 3 rows of 4 |
+| tapestry | the one kept overlay off (`SEAM_WEIGHT` 0.22 → 0.0) | **passes** 4 of 4 | **fails** 1 of 4: `depth` +3.45% on the sparse fixture, +0.39% / +0.45% / +0.80% elsewhere |
+| murmuration | the absorption cut 26% (`absorb` 9.5 → 7.0) | **passes** 4 of 4 | **fails** 4 of 4 on `depth` −12.5% to −14.1% |
+| girih | every strap a third narrower (`STRAP_FLOOR`/`CEIL` 0.090/0.115 → 0.060/0.077) | fails 4 of 4 (`M` −37% to −56%) | fails 4 of 4 on `depth` −10.7% to −18.0% |
+| cartography | every road and town gone (`MAX_ROADS`, `MAX_SETTLEMENTS` → 0) | passes 4 of 4 | **passes** — the genuine limit: `ink%` −0.02% to −0.12%, `depth` −0.00% to −0.71% |
+
+Four of the six are caught while the flatness gate stays green. On girih the
+two instruments overlap and `(M, F)` is the stronger one, which is the case
+this pair was never needed for. What the generalisation buys is the other end
+of the table: specimen and murmuration, where the ground is close to the
+drawing and block variance reads the paper. `depth` is the half that travels
+best — it fires on five of the six, including the rows where `ink%` is inert —
+because it is a contrast measurement against a control image rather than a
+count.
+
+**The last row is a limit, and this is where the next author meets it.** On a
+full-bleed field the linework is under a percent of the contrast budget:
+cartography inks 90.2–91.1% of its content rectangle with terrain, so removing
+**every** road and town moves `ink%` by 0.12 points and `depth` by 0.71, and
+passes both instruments and the flatness gate. No third image statistic is
+proposed for that class, and the reason is that §11.3 already prescribes the
+answer — "a property test on the geometry rather than on the picture" — and
+cartography has one that is green: `cartography_corpus`'s
+`the_sparse_fixture_is_a_populated_country` asserts ≥ 200 settlements, every
+symbol tier drawn, a capital and at least one road, and it fails that same
+mutation with *"the sparse fixture's envelope is ≥ 200 canonical functions
+(§11.1) and only 0 became settlements"*. A plate whose ink is a field owes a
+geometry test, not a third statistic on the picture.
+
+**And the sentence that makes the whole arrangement honest: the pixel golden
+remains the primary detector.** Any change that moves a pixel moves a hash,
+which is stronger than anything these four numbers say. They exist for
+§11.11.4's mass-re-cut case: a `FOUNDATION_VERSION` or upstream bump
+legitimately regenerates ~132 pixel rows at once (§11.9), no reviewer can
+eyeball them, and rows that are *all* being re-cut cannot object to their own
+movement. That is the moment a plate can silently get worse, and this is what
+still has an opinion then.
+
+**One band for six plates, ±1%, and slack is not free.** The committed values
+span two orders of magnitude (`ink%` 1.04 on murmuration to 99.41 on tapestry;
+`depth` 27.8 on orrery to 113.3 on specimen) and the band is relative, which is
+the shape that survives that. Its *width* is not an estimate of noise: with
+nothing mutated **all 24 rows read ±0.00%**, because these are deterministic
+functions of two renders, the measurement contains no transcendental at all,
+and §11.3 already asserts one shared pixel set across the three pinned triples
+— identical pixels give identical bits. The first form of this instrument
+shipped at ±5% on the reasoning that a band is for cross-libm drift; the
+measurement says there is none to allow for, and the slack had a price. At ±5%
+tapestry's overlay regression above passes; at ±1% it fails. At ±25% — the
+flatness gate's own tolerance — murmuration's 26% absorption cut (−13.2%), its
+37% streak cut (−22.8%) and its springs-off regression (−24.1%) pass as well.
+Widening `INK_BAND` to ±100% turns the specimen row green, which is the mutation
+that says the number is load-bearing in the other direction too.
+
+**Two numbers changed when the instrument moved, and only one of them.** The
+shared helper measures over the plate's content rectangle where murmuration's
+version measured the whole canvas, so `ink%` is up by exactly the area ratio
+(262,144/246,016 = 1.0656; 1.5778 × 1.0656 = 1.6812, the committed row) and
+`depth` is **unchanged to the last digit** on all four fixtures. That equality
+is the useful half: every inked pixel this plate draws is already inside the
+content rectangle, which is §7.15's no-clip guard measured a second way.
 
 So the *defect* is one plate's and the *mechanism* is general: a plate whose
 frozen `F` is already in the nineties has less than ten points of room for the
@@ -2725,10 +2861,16 @@ obligation rather than a patch:
 1. **Every plate ships a blank-ground control** with its frozen pairs, and a
    plate whose every row is satisfied by its own ground does not merge on that
    freeze. Specimen's passes on one row of four and reports the other three.
-   **A plate that passes on one row and can show that row has no grip either
-   owes a second instrument or owes this section the measurement**, which is
-   what murmuration added above: the score is not the finding, the five
-   regressions are.
+   **Every plate also freezes the ink pair**, which is what the earlier form of
+   this clause — "a plate that passes on one row and can show that row has no
+   grip either owes a second instrument or owes this section the measurement" —
+   asked one plate at a time and got wrong: an obligation that fires on a
+   condition a human has to notice is an obligation nobody will notice. The
+   second instrument is now unconditional and free, and what stays per plate is
+   the *evidence* that it has grip, because grip is measured by rendering
+   regressions and a regression is a plate-specific object (murmuration's five
+   live in `murmuration_corpus.rs`; the five in the table above were run by
+   mutation and are recorded here and in the harness's own doc comment).
 2. **The plates that shipped before it are not exempt and are not blocked**:
    all four implement `Plate::ground` and pass on all four rows today (table
    above), which is what made it possible to require the method rather than
@@ -2736,6 +2878,50 @@ obligation rather than a patch:
 3. What this does **not** do is re-open §11.11.3. An inked-region statistic is
    still not a cross-plate bar; this is a per-plate control on a per-plate
    frozen value, which is a different question and the only one it answers.
+
+#### 11.11.6 The obligation in §11.11 that is still prose, named
+
+The generalisation above was asked for with a second question: are §11.11's
+*other* obligations enumerable, and if one is not, which? One is not.
+
+**§11.11.2's proximity clause.** "Expect a merged plate to sit near its
+prototype row and to say why when it does not" — repeated by §11.11.4 item 1 as
+"recognisably close to" and by `flatness.txt`'s own header as "a plate that does
+NOT sit near its §11.11.2 row owes an explanation". Nothing checks it. The
+orrery discharged it by hand (its module documentation carries the attribution
+for measuring roughly twice its prototype row), and the next plate's author
+discharges it by remembering, which is the failure mode this whole subsection
+exists to name.
+
+It is worth stating **why it is hard rather than merely undone**, because the
+cheap mechanisation would be worse than nothing: §11.11.2's table is 2048²
+renders of `ls`, `kernel32.dll` and `bat`, and the frozen rows are 512² renders
+of the fixture corpus. They are different subjects at a different size — the
+tapestry's own two numbers are 10.16 (prototype) against 1.126–4.594 (frozen) —
+so a mechanical comparison of the two tables would fire on every plate and mean
+nothing. Making it enumerable means committing the prototype figures beside
+each plate and asserting the plate's **own** 2048² measurement of the same
+three subjects against them, which costs three 2048² renders per plate per run
+and needs two dogfood binaries the corpus does not carry. That is a real
+proposal with a real price, and it is not this PR's.
+
+A second one was named the same way and is **no longer prose**, which is worth
+recording as the worked example of what closing one costs. §11.11.1 says "the
+measurement ships as a **shared test helper**, not as prose, and the helper is
+what every plate's harness row calls"; nothing enforced it, and PR 18 shipped a
+fourth copy of the Rec.709 sRGB-code luminance inside one plate's corpus test,
+twelve lines from the copy it was meant to replace. Counted at review, the
+literal `0.2126` stood at **eight sites outside the metric module**. Seven of
+them were the same convention and now call `flatness::luma` or
+`flatness::luma_plane`; the eighth is `field/light.rs`, whose copy is the same
+three coefficients on **linear light** — a different measurement (§11.11.1:
+10.06 against 5.59 on one render) in *foundation* code that every plate calls,
+and which therefore may not depend on the metric module at all, since that
+module's own claim is that nothing on a rendering path calls it. So the
+enforcement is a two-file allowance in `scripts/golden-version-rule.sh`'s
+sibling, `scripts/lint-wall.sh` (check 7), and its cost was one exception with
+a reason rather than a blanket ban. That is the shape the §11.11.2 clause above
+does *not* have, which is why it is still open.
 
 ### 11.12 The score and audio suite
 

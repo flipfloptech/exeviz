@@ -69,7 +69,7 @@ use std::process::Command;
 
 use exeviz_core::analysis;
 use exeviz_core::features::Features;
-use exeviz_render::flatness::{self, Flatness};
+use exeviz_render::flatness::{self, Flatness, Ink};
 use exeviz_render::plate::RenderOpts;
 use exeviz_render::plates::{self, PlateRef};
 use exeviz_render::png::{self, PngMetadata};
@@ -208,12 +208,23 @@ impl ProvenanceRow {
     }
 }
 
-/// One row of §11.11's frozen flatness table.
+/// One row of §11.11's frozen flatness table — **four frozen numbers, from two
+/// instruments**.
+///
+/// `(M, F)` is §11.11.1's flatness pair, measured on the plate's render.
+/// `(ink%, depth)` is §11.11.5's ink pair, measured on the render *and* the
+/// plate's own [`Plate::ground`](exeviz_render::Plate). The second pair is here
+/// rather than beside one plate because the defect that produced it is one
+/// plate's and the mechanism is general (§11.11.5): a plate whose ground is the
+/// extremum of block variance and block coverage has a flatness pair that can
+/// only notice near-total erasure, and nothing about "measure what the plate
+/// laid down over its own ground" is murmuration-specific.
 #[derive(Debug, PartialEq)]
 struct FlatnessRow {
     plate: &'static str,
     fixture: String,
     measured: Flatness,
+    ground: GroundMeasurements,
 }
 
 impl FlatnessRow {
@@ -224,6 +235,13 @@ impl FlatnessRow {
     /// "M 0.000 / F 96.48" and a reviewer seeing "…and therefore this row can
     /// never fail". The gate re-derives it and does not read the column, so a
     /// hand-edited value misleads nobody but its author.
+    ///
+    /// **Column order is load-bearing** and is `M F ink% depth blocks live`:
+    /// the four measured numbers first, the two derived ones last.
+    /// `scripts/golden-version-rule.sh` reads the measured columns by position
+    /// for rule 2c, and appending a derived column must not look like a
+    /// re-freeze — a case that script's own self-test carries, from the review
+    /// that added `live`.
     fn line(&self) -> String {
         // Formatted first, then parsed back, then judged — because the gate
         // reads the *committed text*, and the two must agree. They did not on
@@ -235,11 +253,17 @@ impl FlatnessRow {
         let flat = format!("{:.2}", self.measured.flat_percent);
         let live = Liveness::of(median.parse().unwrap_or(0.0), flat.parse().unwrap_or(100.0));
         format!(
-            "{:<12} {:<44} {:>8} {:>7} {:>6}  {}",
+            "{:<12} {:<44} {:>8} {:>7} {:>9} {:>8} {:>6}  {}",
             self.plate,
             self.fixture,
             median,
             flat,
+            // Four decimals on coverage and three on depth, because the band
+            // is ±1% of the value and murmuration's smallest committed
+            // coverage is 1.0394% — at two decimals one printed digit would
+            // *be* the whole tolerance.
+            format!("{:.4}", self.ground.ink.coverage),
+            format!("{:.3}", self.ground.ink.depth),
             self.measured.blocks,
             live.token()
         )
@@ -317,26 +341,67 @@ impl Liveness {
     }
 }
 
-/// One render, kept once and asked three questions.
+/// One render, kept once and asked every question the three tables and the
+/// two §11.11 controls have.
 struct Render {
     pixels: Option<String>,
     chunks: Vec<(String, String)>,
     flatness: Option<Flatness>,
+    /// The ground's own measurements, when the ground was rendered: the ink
+    /// pair, the ground's `(M, F)` — which is what §11.11.5's blank-ground
+    /// control compares against the freeze — and whether the two pixmaps
+    /// differ at all.
+    ground: Option<GroundMeasurements>,
 }
 
-/// Render one fixture with one plate, and take all three measurements from the
-/// one pixmap.
+/// Everything the second render of a row is asked for, measured once.
+///
+/// This exists so that `every_plate_is_distinguished_from_its_own_ground` can
+/// read the shared tables instead of rendering its own pair. It used to render
+/// 24 plates and 24 grounds of its own beside the table's 24 plates; now the
+/// table renders 24 and 24 and the walker renders nothing.
+///
+/// **Counted, because the first version of this PR claimed a saving it did not
+/// make.** Instrumenting `render` and `Plate::ground` and running the binary:
+/// 24 ground + 24 plate for the tables, plus the 24
+/// `every_distinct_cap_report_has_a_provenance_row` re-renders on purpose —
+/// **72 renders**, against 96 on `main` (24 for the tables, 48 for the
+/// walker's own pair, 24 for the cap report). Adding the ink pair to the
+/// freeze made the *tables* cost 48 where they cost 24; sharing them made the
+/// binary cost less than it did before either change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GroundMeasurements {
+    /// §11.11.5's ink pair, plate against ground.
+    ink: Ink,
+    /// The **ground's** `(M, F)`, for the blank-ground control.
+    flatness: Flatness,
+    /// Is the ground actually a different picture from the render? A control
+    /// that is the thing it controls proves nothing (§11.11.5), and the
+    /// pixmaps are gone by the time the walker reads this, so the comparison
+    /// happens where they still exist.
+    differs: bool,
+}
+
+/// Render one fixture with one plate, and take every measurement from the one
+/// pixmap.
 ///
 /// A fixture analysis refuses (§9.1: not a container, empty) has no `Features`
 /// and therefore no image; the row records `error` so that a fixture becoming
 /// renderable — or ceasing to be — moves a golden instead of silently changing
 /// what the sweep covers.
-fn render(plate: PlateRef, fixture: &str, size: u32) -> Render {
+///
+/// `ground` asks for the second render §11.11.5's ink pair needs — the plate's
+/// own [`Plate::ground`](exeviz_render::Plate) — and it is a parameter rather
+/// than always-on because only the **fast** rows carry a flatness freeze.
+/// Turning it on for the whole plan would double the full set's 86 renders,
+/// including the 2048² ones, to measure four numbers nothing reads.
+fn render(plate: PlateRef, fixture: &str, size: u32, ground: bool) -> Render {
     let Some(features) = features_of(fixture) else {
         return Render {
             pixels: None,
             chunks: Vec::new(),
             flatness: None,
+            ground: None,
         };
     };
 
@@ -346,6 +411,16 @@ fn render(plate: PlateRef, fixture: &str, size: u32) -> Render {
         .unwrap_or_else(|error| panic!("{}: {error}", plate.id()));
     let pixmap = rendered.pixmap;
     let measured = flatness::measure_plate(&pixmap, opts, plate.furniture_mode());
+    let ground = ground.then(|| {
+        let bare = plate
+            .ground(&features, &opts)
+            .unwrap_or_else(|error| panic!("{} ground: {error}", plate.id()));
+        GroundMeasurements {
+            ink: flatness::measure_ink_plate(&pixmap, &bare.pixmap, opts, plate.furniture_mode()),
+            flatness: flatness::measure_plate(&bare.pixmap, opts, plate.furniture_mode()),
+            differs: pixmap.data() != bare.pixmap.data(),
+        }
+    });
     // The provenance golden records what the *plate* said about its §12.3
     // caps (§7.4.4): a row that grows an `exeviz:caps` key is a cap that
     // started binding on a committed fixture, which is a golden movement and
@@ -359,6 +434,7 @@ fn render(plate: PlateRef, fixture: &str, size: u32) -> Render {
         pixels: Some(blake3::hash(&decode_rgba8(&encoded)).to_hex().to_string()),
         chunks,
         flatness: Some(measured),
+        ground,
     }
 }
 
@@ -477,7 +553,8 @@ fn measure(plan: &[(PlateRef, Set, u32, String)]) -> Tables {
 
     for (plate, set, size, fixture) in plan {
         let (plate, set, size, fixture) = (*plate, *set, *size, fixture.clone());
-        let rendered = render(plate, &fixture, size);
+        // The ground is rendered for exactly the rows that freeze it.
+        let rendered = render(plate, &fixture, size, set == Set::Fast);
         pixels.push(PixelRow {
             plate: plate.id(),
             set,
@@ -511,11 +588,12 @@ fn measure(plan: &[(PlateRef, Set, u32, String)]) -> Tables {
             }
         }
         if set == Set::Fast {
-            if let Some(measured) = rendered.flatness {
+            if let (Some(measured), Some(ground)) = (rendered.flatness, rendered.ground) {
                 flat.push(FlatnessRow {
                     plate: plate.id(),
                     fixture,
                     measured,
+                    ground,
                 });
             }
         }
@@ -529,10 +607,15 @@ fn golden_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn read_golden(name: &str) -> Vec<String> {
+/// A committed table, verbatim.
+fn read_table(name: &str) -> String {
     let path = golden_path(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("reading {}: {error}\n{REGENERATE}", path.display()));
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}\n{REGENERATE}", path.display()))
+}
+
+fn read_golden(name: &str) -> Vec<String> {
+    let text = read_table(name);
     text.lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
         .map(str::to_owned)
@@ -941,6 +1024,223 @@ fn no_plate_got_flatter() {
     );
 }
 
+/// §11.11.5's **ink pair**, frozen for every plate: what the plate laid down
+/// over its own ground, and how deep.
+///
+/// > `ink%` — content pixels two or more codes from the plate's own ground —
+/// > and `depth`, the mean |ΔY| over those pixels, both frozen per fixture and
+/// > failing outside ±1%.
+///
+/// # Why this is a second instrument and not a wider flatness gate
+///
+/// `(M, F)` measures block variance and block coverage on **one** image, and
+/// on a plate whose ground is the extremum of both — nothing is smoother than
+/// a dithered gradient — no render can fail it. Murmuration is the worked
+/// example: three of its four rows cannot fire at all, and on the fourth,
+/// every plausible regression passes (no motion blur `F` +8.19, marks at a
+/// tenth +9.08, ink ten times paler +4.52, springs off +1.72, the
+/// featureless-blob freeze −5.97 — *the wrong way*), with only total erasure
+/// failing at +11.70. The same five move this pair by −85.0%, −93.9%, −78.1%,
+/// −24.1% and **+67.5%**: five of five against zero of five, measured by
+/// `the_ink_freeze_catches_what_the_flatness_pair_sleeps_through`.
+///
+/// Nothing in that is murmuration's. The instrument is two subtractions
+/// between a plate's render and its own `Plate::ground`, which
+/// [`every_plate_is_distinguished_from_its_own_ground`] already renders for
+/// every plate on every fast fixture, so it is frozen here as two more columns
+/// of the same table — inside §11.9 rule 2c, enumerated by the registry walk,
+/// and a red build rather than a paragraph for the next flat plate.
+///
+/// # Two directions, one band, and no slack
+///
+/// See [`INK_BAND`](exeviz_render::flatness::INK_BAND): **±1%**, two-sided,
+/// and every part of that measured rather than chosen. With nothing mutated
+/// all 24 rows read **±0.00%** — deterministic functions of two renders, no
+/// transcendental anywhere in the measurement, and §11.3 asserts one shared
+/// pixel set across all three pinned triples — so a wider band is pure slack,
+/// and slack costs grip: at ±5% the tapestry row below passed. The same band
+/// is right for all six plates even though the *values* span two orders of
+/// magnitude (`ink%` 1.04 on murmuration against 99.41 on tapestry, `depth`
+/// 27.8 on orrery against 113.3 on specimen), because a relative band is the
+/// shape that survives that.
+///
+/// # What this is for, and what is still the primary detector
+///
+/// **The pixel golden is.** Any change that moves a pixel moves a hash, and
+/// that is a stronger statement than either of these four numbers. These two
+/// instruments exist for §11.11.4's mass-re-cut case: a `FOUNDATION_VERSION`
+/// or upstream bump legitimately regenerates ~132 pixel rows at once (§11.9),
+/// no reviewer can eyeball them, and rows that are *all* being re-cut cannot
+/// object to their own movement. That is the moment a plate can silently get
+/// worse, and this is what still has an opinion then.
+///
+/// # Grip, on plates that are not the one it came from
+///
+/// Five regressions, each applied by mutating the plate's own shipped
+/// constant and running this test and [`no_plate_got_flatter`] together. The
+/// first two are the generalisation's evidence; the last three are what it
+/// cannot do, reported rather than tuned away.
+///
+/// | plate | regression | flatness gate | this test, at ±1% |
+/// |---|---|---|---|
+/// | specimen | every filament at half the pen (`TRUNK_HALF` 7.6 → 3.8, `TIP_HALF` 0.28 → 0.14) — §11.11.5's own "thinning every filament below the prototype's pen **passes**" | **passes** 4 of 4 | **fails** 4 of 4: `ink%` −13.1% to −34.8%, `depth` −21.0% to −26.9% |
+/// | orrery | every stipple dot a fifth paler (`STIPPLE_INK_LOW`/`HIGH` 0.26/0.66 → 0.21/0.53) | **passes** 4 of 4 | **fails** 4 of 4 on `depth` −15.3% to −15.5%; `ink%` −0.99% to −1.20%, which fires on 3 rows of 4 |
+/// | tapestry | the one kept overlay off (`SEAM_WEIGHT` 0.22 → 0.0) | **passes** 4 of 4 | **fails** 1 of 4: `depth` +3.45% on the sparse fixture (+0.39%, +0.45%, +0.80% elsewhere) |
+/// | murmuration | the absorption cut 26% (`absorb` 9.5 → 7.0) | **passes** 4 of 4 | **fails** 4 of 4 on `depth` −12.5% to −14.1% |
+/// | girih | every strap a third narrower (`STRAP_FLOOR`/`CEIL` 0.090/0.115 → 0.060/0.077) | fails 4 of 4 (`M` −37% to −56%) | fails 4 of 4 on `depth` −10.7% to −18.0% |
+/// | cartography | every road and town gone (`MAX_ROADS`, `MAX_SETTLEMENTS` → 0) | passes | **passes** — the genuine limit: `ink%` −0.02% to −0.12%, `depth` −0.00% to −0.71% |
+///
+/// Four of the six are caught while the flatness gate stays green; girih is
+/// the case where `(M, F)` is the stronger instrument, which is the case this
+/// pair was never needed for.
+///
+/// **The last row is a real limit and is not tuned away.** On a full-bleed
+/// field the linework is under a percent of the contrast budget — cartography
+/// inks 90.2–91.1% of its content rectangle with terrain — so removing *every*
+/// road and town moves `depth` by 0.71 points and neither image statistic sees
+/// it. No third image statistic is proposed for that class, because §11.3
+/// already prescribes the answer: "a property test on the geometry rather than
+/// on the picture". Cartography has one and it is green —
+/// `cartography_corpus`'s `the_sparse_fixture_is_a_populated_country`, which
+/// fails the same mutation with *"the sparse fixture's envelope is ≥ 200
+/// canonical functions (§11.1) and only 0 became settlements"*.
+///
+/// `depth` is the half that generalises best — it fires on five of the six,
+/// including the rows where `ink%` is inert — because it is a contrast
+/// measurement against a control image rather than a count.
+///
+/// # Mutations
+///
+/// Three, one per assertion, because the failure this test is written against
+/// is the one that leaves it green:
+///
+/// * **the band does the work.** Widening
+///   [`INK_BAND`](exeviz_render::flatness::INK_BAND) to 1.0 (±100%) with
+///   specimen's pen halved — the row above that fails 4 of 4 — makes this test
+///   pass: *"test result: ok. 1 passed"*. At the ±5% this instrument shipped
+///   with, the tapestry row passes too. The band is load-bearing rather than
+///   decorative, in both directions.
+/// * **a zero freeze is refused, not honoured.** Hand-editing one row's ink
+///   pair to `0.0000 / 0.000` — the shape a freeze taken from a plate that
+///   draws nothing over its own ground would have, and the shape a broken
+///   `Plate::ground` would produce — fails with *"murmuration on
+///   pe/pe64-x86_64.exe is frozen at 0.0000% ink at depth 0.000 over 246016
+///   content pixels … a band of ±1% around zero can never fail"*. Without that
+///   assertion the relative band around zero would accept every render.
+/// * **the columns cannot quietly go missing.** Re-cutting the committed table
+///   in its pre-PR-18b six-column shape fails with *"the ink freeze covers 0
+///   of 24 rows"* rather than sweeping nothing and reporting success.
+///
+/// One thing this test deliberately does **not** catch, because another does:
+/// a frozen value nudged by hand *inside* the band. At ±1% an author could
+/// still move a row by half a percent to silence a near-miss, and this test
+/// would pass — measured. [`the_flatness_table_stamp_is_evidence_of_regeneration`]
+/// is what fails then, because the stamp's digest covers every row.
+#[test]
+fn no_plate_changed_the_ink_it_lays_down() {
+    let (_, _, measured) = fast_tables();
+    let frozen = read_golden("flatness.txt");
+    let mut failures = String::new();
+    let mut table = String::new();
+    let mut checked = 0_usize;
+
+    for row in measured {
+        let prefix = format!("{:<12} {:<44} ", row.plate, row.fixture);
+        let Some(line) = frozen.iter().find(|line| line.starts_with(&prefix)) else {
+            let _ = writeln!(
+                failures,
+                "  {} on {} has no frozen row at all (§11.11.4)",
+                row.plate, row.fixture
+            );
+            continue;
+        };
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (Some(ink), Some(depth)) = (
+            fields.get(4).and_then(|f| f.parse::<f64>().ok()),
+            fields.get(5).and_then(|f| f.parse::<f64>().ok()),
+        ) else {
+            let _ = writeln!(
+                failures,
+                "  {} on {}: no frozen ink pair in `{line}`; {REGENERATE}",
+                row.plate, row.fixture
+            );
+            continue;
+        };
+
+        // A zero freeze is not a tight band, it is a vacuous one — every
+        // relative tolerance around zero is zero — and it is also exactly what
+        // a plate whose `ground` is its own render would produce. The walker
+        // rejects that identity directly; this rejects the *freeze* that would
+        // record it, which is the half a hand-edited table could still reach.
+        assert!(
+            ink > 0.0 && depth > 0.0 && row.ground.ink.pixels > 0,
+            "{} on {} is frozen at {ink:.4}% ink at depth {depth:.3} over {} content pixels, \
+             which is what a plate that draws nothing over its own ground measures — a band \
+             of ±{:.0}% around zero can never fail (§11.11.5)",
+            row.plate,
+            row.fixture,
+            row.ground.ink.pixels,
+            100.0 * flatness::INK_BAND
+        );
+
+        let ink_delta = (row.ground.ink.coverage - ink) / ink;
+        let depth_delta = (row.ground.ink.depth - depth) / depth;
+        let _ = writeln!(
+            table,
+            "  {:<12} {:<40} ink {:>8.4}% ({:+7.2}%)  depth {:>7.3} ({:+7.2}%)",
+            row.plate,
+            row.fixture,
+            row.ground.ink.coverage,
+            100.0 * ink_delta,
+            row.ground.ink.depth,
+            100.0 * depth_delta
+        );
+        if ink_delta.abs() > flatness::INK_BAND {
+            let _ = writeln!(
+                failures,
+                "  {} on {}: ink coverage {:.4}% against a frozen {ink:.4}% ({:+.1}%), outside \
+                 the ±{:.0}% band",
+                row.plate,
+                row.fixture,
+                row.ground.ink.coverage,
+                100.0 * ink_delta,
+                100.0 * flatness::INK_BAND
+            );
+        }
+        if depth_delta.abs() > flatness::INK_BAND {
+            let _ = writeln!(
+                failures,
+                "  {} on {}: ink depth {:.3} against a frozen {depth:.3} ({:+.1}%), outside the \
+                 ±{:.0}% band",
+                row.plate,
+                row.fixture,
+                row.ground.ink.depth,
+                100.0 * depth_delta,
+                100.0 * flatness::INK_BAND
+            );
+        }
+        checked += 1;
+    }
+
+    eprintln!("ink freeze (§11.11.5), measured against the committed pair:\n{table}");
+    // The loop asserts nothing when it runs over nothing, and a table that
+    // stopped carrying ink columns would be exactly that.
+    assert_eq!(
+        checked,
+        plates::all().len() * FAST_FIXTURES.len(),
+        "the ink freeze covers {checked} of {} rows; {REGENERATE}",
+        plates::all().len() * FAST_FIXTURES.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "a plate's ink moved (§11.11.5). This is the instrument the flatness pair is not: it \
+         is two-sided, it is measured against the plate's own ground so the ground cancels \
+         exactly, and its band is ±{:.0}%. Re-freezing it is the same version event as \
+         re-freezing the pair (§11.9 rule 2c); {REGENERATE}\n{failures}",
+        100.0 * flatness::INK_BAND
+    );
+}
+
 /// **§11.11.5's per-plate obligation, enumerated** — every registered plate
 /// renders its own ground, and at least one of its frozen rows can tell the
 /// ground from the drawing.
@@ -999,6 +1299,15 @@ fn no_plate_got_flatter() {
 /// items implemented, missing: `ground`"*.
 #[test]
 fn every_plate_is_distinguished_from_its_own_ground() {
+    // The **shared** tables, not a second pair of renders. This test used to
+    // render its own plate and its own ground for all 24 rows beside the 24
+    // the table renders; the ground's measurements now come off the same
+    // render the freeze was cut from, which is both cheaper (72 renders in
+    // this binary, counted, against 96 on `main`) and strictly more honest —
+    // a control that
+    // measured a *different* render of the same inputs would be relying on
+    // determinism to be the same control.
+    let (_, _, measured) = fast_tables();
     let frozen = read_golden("flatness.txt");
     let mut failures = String::new();
     let mut table = String::new();
@@ -1007,22 +1316,16 @@ fn every_plate_is_distinguished_from_its_own_ground() {
         let mut distinguished = 0_usize;
         let mut swept = 0_usize;
         for fixture in FAST_FIXTURES {
-            let Some(features) = features_of(fixture) else {
+            let Some(row) = measured
+                .iter()
+                .find(|row| row.plate == plate.id() && row.fixture == *fixture)
+            else {
                 continue;
             };
-            // The frozen pair's own conditions: fast size, furniture on, the
-            // plate's own content rectangle.
-            let opts = RenderOpts::new(FAST_SIZE, true);
-            let drawn = plate
-                .render(&features, &opts)
-                .unwrap_or_else(|error| panic!("{}: {error}", plate.id()));
-            let bare = plate
-                .ground(&features, &opts)
-                .unwrap_or_else(|error| panic!("{} ground: {error}", plate.id()));
             // A control that is the thing it controls answers every question
             // with "no change", so this is checked before anything is measured.
             assert!(
-                drawn.pixmap.data() != bare.pixmap.data(),
+                row.ground.differs,
                 "{} on {fixture}: `Plate::ground` returned the plate's own render — a control \
                  that is the thing it controls proves nothing (§11.11.5)",
                 plate.id()
@@ -1046,21 +1349,21 @@ fn every_plate_is_distinguished_from_its_own_ground() {
                 panic!("unparseable frozen row: {line}");
             };
 
-            // The drawn render is measured too, and printed. It is not what
-            // the assertion turns on — the frozen pair is — but it is what
-            // makes this test the instrument §11.11.5's regression-grip
-            // figures are taken with: mutate the plate, run this, read the
-            // `drawn` column against the frozen one.
-            let inked = flatness::measure_plate(&drawn.pixmap, opts, plate.furniture_mode());
-            let measured = flatness::measure_plate(&bare.pixmap, opts, plate.furniture_mode());
+            // The drawn render is printed too. It is not what the assertion
+            // turns on — the frozen pair is — but it is what makes this test
+            // the instrument §11.11.5's regression-grip figures are taken
+            // with: mutate the plate, run this, read the `drawn` column
+            // against the frozen one.
+            let inked = row.measured;
+            let bare = row.ground.flatness;
             // §11.11.4's rule, applied to the ground instead of to a later
             // render: would a sheet with nothing on it fail this plate's gate?
             let median_drop = if frozen_m > 0.0 {
-                (frozen_m - measured.median_sigma) / frozen_m
+                (frozen_m - bare.median_sigma) / frozen_m
             } else {
                 0.0
             };
-            let flat_rise = measured.flat_percent - frozen_f;
+            let flat_rise = bare.flat_percent - frozen_f;
             let fires = median_drop > MEDIAN_DROP_TOLERANCE || flat_rise > FLAT_RISE_TOLERANCE;
             distinguished += usize::from(fires);
             swept += 1;
@@ -1072,8 +1375,8 @@ fn every_plate_is_distinguished_from_its_own_ground() {
                 fixture,
                 inked.median_sigma,
                 inked.flat_percent,
-                measured.median_sigma,
-                measured.flat_percent,
+                bare.median_sigma,
+                bare.flat_percent,
                 -100.0 * median_drop,
                 flat_rise,
                 if fires {
@@ -1107,6 +1410,194 @@ fn every_plate_is_distinguished_from_its_own_ground() {
          satisfied by a sheet the plate draws nothing on, so no render of that plate — blank \
          paper included — can fail its flatness gate. Fix it by freezing at least one pair on \
          a subject with room to move, not by drawing a busier picture.\n{failures}"
+    );
+}
+
+/// **Every committed table's header is the text its generator writes.**
+///
+/// # The class this closes
+///
+/// A golden table is generated whole — header and rows — and until this test
+/// existed only the *rows* were ever compared against the generator. The
+/// header is not decoration: it is where a re-freezer meets the rules, and on
+/// `flatness.txt` it carries what the columns mean, which movements are
+/// version events, and what the two instruments cannot see. It drifted inside
+/// a single PR. PR 18b edited `flatness_header` to correct a claim (it said
+/// girih's `ink%` was "at its ceiling"; girih is 80.6–82.6%) and to add the
+/// limit sentence the review asked for, and the *committed* table kept the old
+/// five lines, because nothing regenerates on a doc-comment change and nothing
+/// noticed. A reviewer noticed.
+///
+/// It is `assert_eq!` on the whole header rather than a digest because the
+/// failure a reader needs is "these lines differ", and a mismatched blake3 is
+/// not that. The digest is the other half and it lives in
+/// [`the_flatness_table_stamp_is_evidence_of_regeneration`], which catches a
+/// hand-edited **row**.
+///
+/// # Mutation
+///
+/// Deleting one line from the committed `flatness.txt` header fails with the
+/// line, the position and the regeneration command: *"flatness.txt line 47:
+/// header drifted from its generator"*. Editing a word in `pixels.txt`'s
+/// header fails the same way.
+#[test]
+fn the_committed_table_headers_are_what_their_generators_write() {
+    // `pixels.txt`'s header embeds its own stamp, so the expected text is
+    // built from the committed stamp: this test is about the *prose*, and
+    // `the_pixel_table_stamp_is_evidence_of_regeneration` owns the stamp.
+    let pixels_text = read_table("pixels.txt");
+    let pixels_stamp = Stamp::parse(&pixels_text)
+        .unwrap_or_else(|| panic!("pixels.txt carries no parseable stamp; {REGENERATE}"));
+    let flatness_text = read_table("flatness.txt");
+    let flatness_stamp = FlatnessStamp::parse(&flatness_text)
+        .unwrap_or_else(|| panic!("flatness.txt carries no parseable stamp; {REGENERATE}"));
+
+    for (name, expected) in [
+        ("pixels.txt", pixels_header(&pixels_stamp)),
+        ("provenance.txt", provenance_header()),
+        ("flatness.txt", flatness_header(&flatness_stamp)),
+    ] {
+        let text = read_table(name);
+        let committed: Vec<&str> = text
+            .lines()
+            .take_while(|line| line.starts_with('#'))
+            .collect();
+        let wanted: Vec<&str> = expected.lines().collect();
+        for (index, want) in wanted.iter().enumerate() {
+            let got = committed.get(index).copied().unwrap_or("<missing>");
+            assert_eq!(
+                got,
+                *want,
+                "{name} line {}: header drifted from its generator. The header is the \
+                 artefact a re-freezer reads, and it is generated — so a change to the \
+                 generator that is not regenerated is a table that documents itself \
+                 wrongly; {REGENERATE}",
+                index + 1
+            );
+        }
+        assert_eq!(
+            committed.len(),
+            wanted.len(),
+            "{name}: the committed header has {} lines and its generator writes {}; \
+             {REGENERATE}",
+            committed.len(),
+            wanted.len()
+        );
+    }
+}
+
+/// `flatness.txt`'s stamp is evidence that the table was regenerated —
+/// §11.3's `pixels.txt` mechanism, applied to the table §11.11 freezes.
+///
+/// The digest covers the header body **and every row**, so:
+///
+/// * a hand-edited row invalidates it — which matters at §11.11.5's ±1% band,
+///   where a value nudged by half a percent passes both gates;
+/// * a hand-edited header invalidates it, which is the same class
+///   [`the_committed_table_headers_are_what_their_generators_write`] reports
+///   line by line;
+/// * the honest path — run the regeneration — is the only convenient one.
+///
+/// # Mutations
+///
+/// * changing one digit of one committed row fails: *"the stamp's digest does
+///   not cover this table's header and rows"*;
+/// * deleting a row fails on the count first: *"the stamp counts 24 rows and
+///   the table has 23"*;
+/// * editing the header (the case above) fails here too.
+#[test]
+fn the_flatness_table_stamp_is_evidence_of_regeneration() {
+    let text = read_table("flatness.txt");
+    let stamp = FlatnessStamp::parse(&text).unwrap_or_else(|| {
+        panic!("flatness.txt carries no parseable `# regenerated at rows …` stamp; {REGENERATE}")
+    });
+    let rows = read_golden("flatness.txt");
+    let expected = FlatnessStamp::for_rows(&rows);
+
+    assert_eq!(
+        stamp.rows,
+        rows.len(),
+        "the stamp counts {} rows and the table has {}; {REGENERATE}",
+        stamp.rows,
+        rows.len()
+    );
+    assert_eq!(
+        stamp.digest, expected.digest,
+        "the stamp's digest does not cover this table's header and rows — one of them was \
+         edited by hand rather than regenerated; {REGENERATE}"
+    );
+}
+
+/// The flatness digest binds what it claims to bind: change a row, drop one,
+/// reorder them, or change the header, and it moves.
+///
+/// Without this, "the digest covers the header body and every row" is a
+/// comment. It is the mirror of
+/// [`the_stamp_digest_binds_every_row_and_both_constants`], which does the
+/// same job for the pixel table.
+#[test]
+fn the_flatness_stamp_binds_its_header_and_every_row() {
+    let rows = read_golden("flatness.txt");
+    let base = FlatnessStamp::for_rows(&rows);
+
+    let mut edited = rows.clone();
+    let last = edited.len() - 1;
+    // One digit of one frozen value — the edit the ±1% band would accept.
+    edited[last] = edited[last].replace("1.0394", "1.0400");
+    assert_ne!(
+        edited, rows,
+        "the edit must actually change a row for this to prove anything"
+    );
+    assert_ne!(
+        FlatnessStamp::for_rows(&edited).digest,
+        base.digest,
+        "nudging a frozen value must invalidate the stamp"
+    );
+
+    let mut dropped = rows.clone();
+    dropped.pop();
+    assert_ne!(
+        FlatnessStamp::for_rows(&dropped).digest,
+        base.digest,
+        "dropping a row must invalidate the stamp"
+    );
+
+    let mut reordered = rows.clone();
+    reordered.swap(0, 1);
+    assert_ne!(
+        FlatnessStamp::for_rows(&reordered).digest,
+        base.digest,
+        "reordering rows must invalidate the stamp"
+    );
+
+    // …and the header half, recomputed exactly as `for_rows` composes it.
+    let with_header = |header: &str| -> String {
+        let mut preimage = format!("{FLATNESS_STAMP_PREIMAGE}\nrows {}\n{header}", rows.len());
+        for row in &rows {
+            preimage.push_str(row);
+            preimage.push('\n');
+        }
+        blake3::hash(preimage.as_bytes()).to_hex().to_string()
+    };
+    assert_eq!(
+        with_header(&flatness_header_body()),
+        base.digest,
+        "the preimage is what `FlatnessStamp::for_rows` hashes"
+    );
+    // …and the header half. The probe asserts it *changed the text* first:
+    // the first spelling of this replaced a string the header does not
+    // contain, and the digest was of course identical — a vacuous mutation
+    // check, caught by the test it was written into.
+    let edited_header = flatness_header_body().replace("FOUR frozen numbers", "FIVE");
+    assert_ne!(
+        edited_header,
+        flatness_header_body(),
+        "the probe must actually edit the header"
+    );
+    assert_ne!(
+        with_header(&edited_header),
+        base.digest,
+        "changing one word of the header must invalidate the stamp"
     );
 }
 
@@ -1293,7 +1784,9 @@ fn every_distinct_cap_report_has_a_provenance_row() {
     let committed = read_golden("provenance.txt");
     let mut produced: Vec<(&str, u32, String, String)> = Vec::new();
     for (plate, _set, size, fixture) in plan_for(Some(Set::Fast)) {
-        let rendered = render(plate, &fixture, size);
+        // No ground: this test reads `exeviz:caps` out of the chunks, and a
+        // second render would measure four numbers it never looks at.
+        let rendered = render(plate, &fixture, size, false);
         if rendered.pixels.is_none() {
             continue;
         }
@@ -1611,14 +2104,60 @@ fn provenance_header() -> String {
     )
 }
 
-fn flatness_header() -> String {
-    "# exeviz flatness freeze (§11.11)\n\
+/// Everything in `flatness.txt`'s header above the regeneration stamp.
+///
+/// Split from the legend line so the stamp can sit between them and the digest
+/// can cover both without covering itself (`pixels.txt` solves the same
+/// self-reference by hashing only the constants and the rows).
+fn flatness_header_top() -> String {
+    "# exeviz flatness freeze (§11.11) — FOUR frozen numbers, from two instruments\n\
      #\n\
      # `M` = median over blocks of the block's population σ of luminance;\n\
      # `F` = percentage of blocks with σ < 4. Luminance is Rec.709 on 0–255 sRGB codes\n\
      # with no linearisation, the region is the plate's own content rectangle for its\n\
      # FurnitureMode, and the block edge is max(4, round(16 × size/2048)) — 4 px here,\n\
      # since these are the fast set's 512² renders (§11.11.1).\n\
+     #\n\
+     # `ink%` = percentage of content pixels at least 2 codes of that same luminance\n\
+     # from the SAME PIXEL of the plate's own `Plate::ground`; `depth` = the mean |ΔY|\n\
+     # over those pixels (§11.11.5). Both are differences between two renders of one\n\
+     # subject, so a gradient, a glow, a paper grain and a ±0.5-code dither cancel\n\
+     # exactly rather than being estimated — §11.8.1 rule 6's compensated control built\n\
+     # into the statistic. CI fails when either moves by more than 1% RELATIVE, in\n\
+     # EITHER direction: unlike the pair above, a plate that suddenly lays down two\n\
+     # thirds more ink has changed as much as one that stopped drawing, and that is the\n\
+     # case (murmuration's featureless-blob freeze) the pair scored as an improvement.\n\
+     #\n\
+     # THE BAND IS 1%, AND SLACK IS NOT FREE. With nothing mutated every row below\n\
+     # reads +-0.00%: these are deterministic functions of two renders, they use no\n\
+     # transcendental, and §11.3 asserts one shared pixel set across all three pinned\n\
+     # triples, so identical pixels give identical bits. Slack that buys nothing costs\n\
+     # grip, and the cost was measured: at 5% the tapestry with its one kept overlay\n\
+     # switched off passed (depth +3.45% on the sparse row); at 25% - the flatness\n\
+     # gate's own tolerance - a 26% absorption cut (-13.2%), a 37% streak cut (-22.8%)\n\
+     # and springs-off (-24.1%) all passed too.\n\
+     #\n\
+     # WHAT THESE TWO ARE FOR, AND WHAT THEY ARE NOT. The pixel golden is still the\n\
+     # primary detector: any change that moves a pixel moves a hash. These two exist\n\
+     # for §11.11.4's mass-re-cut case - a FOUNDATION_VERSION or upstream bump\n\
+     # regenerates ~132 pixel rows at once, and rows that are all being re-cut cannot\n\
+     # object to their own movement. That is the moment a plate can silently get worse,\n\
+     # and these four numbers are what still has an opinion then.\n\
+     #\n\
+     # The two instruments are complements, and the table shows it: tapestry and\n\
+     # cartography ink 90-99% of the sheet and carry a live M, while murmuration reads\n\
+     # M 0.070 on every row and inks 1.0-5.4%. A plate whose ground is the extremum of\n\
+     # block variance and block coverage has a flatness pair that can only notice\n\
+     # near-total erasure, and this is what has grip there.\n\
+     #\n\
+     # AND THE LIMIT, MEASURED RATHER THAN HIDDEN. On a full-bleed field the linework\n\
+     # is under a percent of the contrast budget: cartography with EVERY road and town\n\
+     # removed moves ink% by 0.12 and depth by 0.71 points, and passes both instruments\n\
+     # and the flatness gate. No third image statistic is proposed for that class,\n\
+     # because §11.3 already prescribes the answer - \"a property test on the geometry\n\
+     # rather than on the picture\" - and cartography has one that is green:\n\
+     # cartography_corpus's the_sparse_fixture_is_a_populated_country, which fails the\n\
+     # same mutation with \"only 0 became settlements\".\n\
      #\n\
      # **This is a per-plate regression test, not a quality bar.** CI fails when M drops\n\
      # by more than 25% relative or F rises by more than 10 absolute points against the\n\
@@ -1660,8 +2199,107 @@ fn flatness_header() -> String {
      # stipple's 26-66%% ink band rather than the stars or the tone — is in that plate's\n\
      # module documentation under \"Flatness\".\n\
      #\n\
-     # plate        fixture                                             M       F%  blocks  live\n"
-        .to_owned()
+     # The column order is `M F ink% depth blocks live`: the four MEASURED numbers\n\
+     # first, the two DERIVED ones last. scripts/golden-version-rule.sh reads the\n\
+     # measured columns by position for rule 2c, so a derived column appended later is\n\
+     # not a re-freeze — which is the false positive that rule met when `live` was\n\
+     # added.\n\
+     #\n"
+    .to_owned()
+}
+
+/// The column legend, which is the last line of the header.
+const FLATNESS_LEGEND: &str = "# plate        fixture                                             \
+                               M       F%      ink%    depth  blocks  live\n";
+
+/// The stamp `flatness.txt` carries, and the second half of PR 12's answer to
+/// hand-edited golden tables (§11.3's `pixels.txt` stamp is the first).
+///
+/// # What it binds, and the hole it closes
+///
+/// The digest covers **the header body and every row**. Two failures were
+/// possible without it, and the review that asked for it found the first:
+///
+/// * **a header that has drifted from its generator.** `flatness.txt`'s header
+///   is where a re-freezer meets the rules — what the columns mean, what may
+///   move them, and what the two instruments cannot see — and nothing compared
+///   it against the text `flatness_header` writes. It drifted inside one PR:
+///   the committed table claimed girih's `ink%` was "at its ceiling" (it is
+///   80.6–82.6%) and was missing the limit sentence the generator had gained.
+/// * **a frozen value nudged by hand inside the band.** The ink pair fails
+///   outside ±1% relative, so an author who edited a row by 0.5% to silence a
+///   near-miss would pass every gate. The digest makes that a red build, which
+///   matters more at ±1% than it did at ±5% because the honest path is now
+///   narrower.
+///
+/// It is evidence rather than proof, exactly as `pixels.txt`'s is: a
+/// determined author can compute a digest. What it removes is the *convenient*
+/// hand edit, and it makes running the regenerator the cheapest way to a valid
+/// table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FlatnessStamp {
+    rows: usize,
+    digest: String,
+}
+
+/// The stamp's preimage header — a domain separator, so this digest cannot be
+/// confused with the pixel table's.
+const FLATNESS_STAMP_PREIMAGE: &str = "exeviz flatness table stamp v1";
+
+impl FlatnessStamp {
+    /// The stamp for a set of rows under the current header text.
+    fn for_rows(rows: &[String]) -> Self {
+        let mut preimage = format!(
+            "{FLATNESS_STAMP_PREIMAGE}\nrows {}\n{}",
+            rows.len(),
+            flatness_header_body()
+        );
+        for row in rows {
+            preimage.push_str(row);
+            preimage.push('\n');
+        }
+        FlatnessStamp {
+            rows: rows.len(),
+            digest: blake3::hash(preimage.as_bytes()).to_hex().to_string(),
+        }
+    }
+
+    fn line(&self) -> String {
+        format!("# regenerated at rows {} digest {}", self.rows, self.digest)
+    }
+
+    /// The stamp a committed table carries. `None` when there is none or it
+    /// does not parse — both of which read as "not regenerated".
+    fn parse(text: &str) -> Option<Self> {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("# regenerated at rows"))?;
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // # regenerated at rows R digest D
+        // 0 1           2  3    4 5      6
+        if fields.len() != 7 || fields[5] != "digest" {
+            return None;
+        }
+        Some(FlatnessStamp {
+            rows: fields[4].parse().ok()?,
+            digest: fields[6].to_owned(),
+        })
+    }
+}
+
+/// The header a committed `flatness.txt` carries, stamp included.
+fn flatness_header(stamp: &FlatnessStamp) -> String {
+    format!(
+        "{}{}\n#\n{FLATNESS_LEGEND}",
+        flatness_header_top(),
+        stamp.line()
+    )
+}
+
+/// What the stamp's digest covers, besides the rows: every static line of the
+/// header, in order, with the stamp line itself excluded.
+fn flatness_header_body() -> String {
+    format!("{}{FLATNESS_LEGEND}", flatness_header_top())
 }
 
 /// Rewrite all three committed tables. Ignored by default; run deliberately,
@@ -1687,9 +2325,10 @@ fn regenerate() {
     }
     write(&golden_path("provenance.txt"), &text);
 
-    let mut text = flatness_header();
-    for row in flat {
-        let _ = writeln!(text, "{}", row.line());
+    let rows: Vec<String> = flat.iter().map(FlatnessRow::line).collect();
+    let mut text = flatness_header(&FlatnessStamp::for_rows(&rows));
+    for row in &rows {
+        let _ = writeln!(text, "{row}");
     }
     write(&golden_path("flatness.txt"), &text);
 }

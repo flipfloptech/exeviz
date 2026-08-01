@@ -123,7 +123,7 @@ mod test_support;
 
 pub use address::AddressMap;
 pub use canvas::{Canvas, ContentRect, Layout, Point};
-pub use flatness::Flatness;
+pub use flatness::{Flatness, Ink};
 pub use palette::{Family, Oklch, Palette};
 pub use plate::{
     CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,

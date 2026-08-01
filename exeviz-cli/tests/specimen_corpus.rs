@@ -113,12 +113,7 @@ fn the_fit_keeps_every_organism_inside_its_own_sheet() {
         // The paper's own luminance, as the modal value of the four corners'
         // neighbourhoods — the vignette darkens them, so a fixed threshold
         // would read the corner shading as ink.
-        let luma = |x: u32, y: u32| -> f64 {
-            let p = pixels[(y * SIZE + x) as usize].demultiply();
-            0.2126 * f64::from(p.red())
-                + 0.7152 * f64::from(p.green())
-                + 0.0722 * f64::from(p.blue())
-        };
+        let luma = |x: u32, y: u32| -> f64 { flatness::luma(pixels[(y * SIZE + x) as usize]) };
         let mut nearest = f64::INFINITY;
         for y in 0..SIZE {
             for x in 0..SIZE {

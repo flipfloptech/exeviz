@@ -1,9 +1,16 @@
-//! The flatness metric (design §11.11.1) — the shared helper every plate's
-//! harness row calls.
+//! The flatness metric (design §11.11.1) and the **ink pair** beside it
+//! (§11.11.5) — the shared helpers every plate's harness row calls.
 //!
 //! > The measurement that diagnosed the rejected tapestry, promoted to a
 //! > **per-plate regression test**. Its job is to notice that a plate got
 //! > flatter, not to decide whether a plate is good.
+//!
+//! Two instruments live here, and they answer different questions. `(M, F)` is
+//! §11.11.1's flatness pair, measured on one image. `(ink%, depth)` is
+//! §11.11.5's ink pair, measured on **two** — the plate and its own
+//! [`Plate::ground`](crate::Plate) — because on a plate whose ground is the
+//! extremum of block variance and block coverage, the flatness pair can only
+//! notice near-total erasure (measured: murmuration, §11.11.5).
 //!
 //! # Why this is a module and not a paragraph in a test
 //!
@@ -45,13 +52,16 @@
 //!
 //! # This module cannot move a pixel
 //!
-//! It reads a finished pixmap and returns two numbers. It is compiled into the
+//! It reads a finished pixmap and returns numbers. It is compiled into the
 //! library so that both the render crate's tests and the CLI's harness call
 //! the *same* code — a metric with two implementations is a metric with two
 //! answers — and it is outside `FOUNDATION_VERSION`'s blast radius by
-//! construction, because no plate calls it.
+//! construction, because **nothing on a plate's rendering path calls it**.
+//! Plate *tests* and the sweeps do call [`luma`] and [`luma_plane`], which is
+//! the point of their being public and cannot move a pixel: a `#[cfg(test)]`
+//! module and an example are not in any shipped render.
 
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use crate::canvas::{ContentRect, Layout};
 use crate::plate::{FurnitureMode, RenderOpts, REFERENCE_SIZE};
@@ -66,7 +76,26 @@ pub const MIN_BLOCK: u32 = 4;
 pub const FLAT_SIGMA: f64 = 4.0;
 
 /// Rec. 709 luminance coefficients, applied to **sRGB codes** (§11.11.1).
-pub const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+///
+/// Private, and reached through [`luma`] and [`luma_plane`]: a caller that
+/// wanted the array wanted the convention, and the convention is the pair of
+/// functions. `scripts/lint-wall.sh` enforces the other half — the literal
+/// `0.2126` appears in exactly two files in the tree, this one and
+/// `field/light.rs`, whose copy is the same coefficients on **linear light**
+/// and is a different measurement on purpose (§11.11.1: 10.06 against 5.59 on
+/// one render).
+const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+
+/// How far from the ground a pixel must be to count as ink, in sRGB codes of
+/// Rec.709 luminance (§11.11.5).
+///
+/// Two, not one: the plates that dither their ground move a pixel by ±0.5
+/// codes on purpose (murmuration's sky, §7.15), and a ±1 threshold would count
+/// the dither as drawing on every plate that has one. The two renders being
+/// differenced are the *same* dither at every pixel, so it cancels exactly —
+/// this constant is the margin for the rounding either side of it, not an
+/// estimate of the ground.
+pub const INK_CODES: f64 = 2.0;
 
 /// One render's flatness (§11.11.1).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -175,18 +204,167 @@ pub fn measure(pixmap: &Pixmap, region: ContentRect) -> Flatness {
     }
 }
 
+/// §11.11.5's band on the ink pair: **±1% relative, two-sided**.
+///
+/// Not the flatness gate's 25%, not the ±5% this instrument shipped with, and
+/// not one-sided. Every part of that is measured rather than chosen:
+///
+/// * **±1%, because slack that buys nothing costs grip.** With nothing
+///   mutated, all 24 committed rows read **±0.00%** — the two numbers are
+///   deterministic functions of two renders and the same render measures them
+///   to the last digit twice. Nor is the spread a cross-triple allowance:
+///   §11.3 asserts *one shared set* of pixel goldens on all three pinned
+///   triples, so the renders are bit-identical, and this measurement uses no
+///   transcendental at all — multiply, add, divide, absolute value, compare —
+///   so identical pixels give identical bits. The band is a courtesy to
+///   rounding, not an estimate of noise.
+/// * **And the cost of the slack was measurable.** At ±5%, tapestry with its
+///   one kept overlay switched off (`SEAM_WEIGHT` 0.22 → 0.0) passed; at ±1%
+///   it fails on the sparse fixture, `depth` +3.45%. At ±25% — the flatness
+///   gate's own tolerance — murmuration's 26% absorption cut (`depth` −13.2%),
+///   its 37% streak cut (`ink%` −22.8%) and its springs-off regression
+///   (`ink%` −24.1%) all pass.
+/// * **Two-sided** because the failure that motivated the instrument moved the
+///   *wrong* way through the flatness gate: murmuration's featureless-blob
+///   regression is `F` −5.97 — an improvement, said the gate — and `ink%`
+///   **+67.5%**. A plate that suddenly lays down two thirds more ink has
+///   changed as much as one that stopped drawing.
+///
+/// One constant, here, because two test binaries freeze against it
+/// (`golden_images`'s registry walk and `murmuration_corpus`'s grip table) and
+/// a band with two spellings is a band with two answers.
+pub const INK_BAND: f64 = 0.01;
+
+/// One render's **ink against its own ground** (§11.11.5) — the second frozen
+/// instrument, and the one with grip where the flatness pair has none.
+///
+/// Both numbers are *differences* between two images of the same subject at
+/// the same size: the plate's render and the plate's own
+/// [`Plate::ground`](crate::Plate). Everything the ground carries — a
+/// gradient, a glow, a paper grain, a ±0.5-code dither — is identical in both
+/// at every pixel and cancels **exactly** rather than being estimated, which
+/// is §11.8.1 rule 6's compensated control built into the statistic instead of
+/// bolted beside it. That is what makes a coverage statistic usable at all on
+/// a plate whose ground is a gradient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink {
+    /// `ink%` — the percentage of content pixels at least [`INK_CODES`] codes
+    /// of luminance from the same pixel of the ground.
+    pub coverage: f64,
+    /// `depth` — the mean |ΔY| over those pixels, in sRGB codes. Zero when
+    /// nothing is inked, which is the same number a plate that drew nothing
+    /// would report and is why a harness asserts on the pair.
+    pub depth: f64,
+    /// How many pixels the content region held. Reported for the same reason
+    /// [`Flatness::blocks`] is: a statistic over an empty region is not a
+    /// measurement, and a reader should be able to see that it was not one.
+    pub pixels: usize,
+}
+
+impl Ink {
+    /// The measurement of an empty region, or of two renders that are not the
+    /// same shape: no pixels, no statistics.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Ink {
+            coverage: 0.0,
+            depth: 0.0,
+            pixels: 0,
+        }
+    }
+}
+
+/// Measure a plate's ink against its own ground, over the plate's own content
+/// rectangle (§11.11.5).
+///
+/// The form a harness row calls, and the mirror of [`measure_plate`]: same
+/// region rule, same luminance convention, same `RenderOpts`. The two pixmaps
+/// must be the same size — they are two renders of one `(plate, fixture,
+/// size)` — and a mismatch returns [`Ink::empty`] rather than measuring
+/// nonsense.
+#[must_use]
+pub fn measure_ink_plate(
+    drawn: &Pixmap,
+    ground: &Pixmap,
+    opts: RenderOpts,
+    mode: FurnitureMode,
+) -> Ink {
+    measure_ink(drawn, ground, Layout::new(opts).content_rect(mode))
+}
+
+/// Measure ink against a ground over an explicit content rectangle.
+///
+/// The region is [`measure`]'s, *without* its block grid: `M` and `F` are
+/// block statistics and must discard a partial trailing row, and this one is a
+/// per-pixel statistic with no blocks to make partial. On a 512² canvas that
+/// is the difference between 15,376 4-pixel blocks and the 497² rectangle they
+/// sit in — the same rectangle, read at the resolution each statistic is
+/// defined at.
+#[must_use]
+pub fn measure_ink(drawn: &Pixmap, ground: &Pixmap, region: ContentRect) -> Ink {
+    if drawn.width() != ground.width() || drawn.height() != ground.height() {
+        return Ink::empty();
+    }
+    let size = drawn.width().min(drawn.height());
+    let (x0, y0, width, height) = region.pixels(size);
+    if width == 0 || height == 0 {
+        return Ink::empty();
+    }
+
+    let stride = drawn.width() as usize;
+    let drawn = luma_plane(drawn);
+    let bare = luma_plane(ground);
+    let mut inked = 0_usize;
+    let mut sum = 0.0_f64;
+    // Raster order, and summed in it, so the accumulation is the same on every
+    // run and every triple (§10 mechanism 3).
+    for row in 0..height {
+        let base = (y0 + row) as usize * stride + x0 as usize;
+        for offset in 0..width as usize {
+            let delta = (drawn[base + offset] - bare[base + offset]).abs();
+            if delta >= INK_CODES {
+                inked += 1;
+                sum += delta;
+            }
+        }
+    }
+
+    let pixels = (width as usize) * (height as usize);
+    #[allow(clippy::cast_precision_loss)]
+    let coverage = 100.0 * inked as f64 / pixels as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let depth = if inked == 0 { 0.0 } else { sum / inked as f64 };
+    Ink {
+        coverage,
+        depth,
+        pixels,
+    }
+}
+
+/// §11.11.1's luminance of one pixel, on 0–255 sRGB codes.
+///
+/// The one spelling of the convention in the tree, and public because seven
+/// harnesses outside this module were spelling it out themselves — three in
+/// murmuration's own tests, two in the sweeps, two in the CLI's corpus tests.
+/// §11.11.1 says "the measurement ships as a shared test helper, not as prose,
+/// and the helper is what every plate's harness row calls"; this is the
+/// smallest piece of it a harness can want.
+///
+/// The argument is a **premultiplied** pixel because that is what
+/// [`Pixmap::pixels`] yields; the demultiply happens here, so a caller cannot
+/// forget it.
+#[must_use]
+pub fn luma(pixel: PremultipliedColorU8) -> f64 {
+    let colour = pixel.demultiply();
+    LUMA[0] * f64::from(colour.red())
+        + LUMA[1] * f64::from(colour.green())
+        + LUMA[2] * f64::from(colour.blue())
+}
+
 /// Luminance of every pixel, row-major, on 0–255 sRGB codes.
-fn luma_plane(pixmap: &Pixmap) -> Vec<f64> {
-    pixmap
-        .pixels()
-        .iter()
-        .map(|pixel| {
-            let colour = pixel.demultiply();
-            LUMA[0] * f64::from(colour.red())
-                + LUMA[1] * f64::from(colour.green())
-                + LUMA[2] * f64::from(colour.blue())
-        })
-        .collect()
+#[must_use]
+pub fn luma_plane(pixmap: &Pixmap) -> Vec<f64> {
+    pixmap.pixels().iter().copied().map(luma).collect()
 }
 
 /// The median of a sample, by sorting.
@@ -210,7 +388,7 @@ fn median(values: &mut [f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_skia::{Color, PremultipliedColorU8};
+    use tiny_skia::Color;
 
     fn filled(size: u32, colour: Color) -> Pixmap {
         let mut pixmap = Pixmap::new(size, size).expect("a canvas");
@@ -349,6 +527,228 @@ mod tests {
             },
         );
         assert_eq!(flatness.blocks, 0);
+    }
+
+    /// A canvas that differs from its ground on a known count of pixels by a
+    /// known amount measures exactly that (§11.11.5).
+    ///
+    /// The arithmetic is the assertion: on a 512² canvas the `None` content
+    /// rectangle is the 1.5% inset — `ceil(7.68) = 8` to `floor(504.32) = 504`
+    /// on both axes, so 496 × 496 = 246,016 pixels — and one row of 496 pixels
+    /// lifted by 10 codes of green (`0.7152 × 10 = 7.152`) is 496/246,016 =
+    /// 0.2016% coverage at depth 7.152.
+    ///
+    /// Mutation: dropping the `.abs()` from the per-pixel difference — the
+    /// obvious way to write it, and one that makes the instrument blind to a
+    /// plate that got *darker* — leaves this test green (the mark here is
+    /// brighter than its ground) and fails
+    /// `ink_is_two_sided_because_a_plate_can_get_darker_or_brighter`, which is
+    /// why that one exists as well.
+    #[test]
+    fn ink_is_the_count_and_the_mean_depth_over_the_content_rectangle() {
+        let ground = filled(512, Color::from_rgba8(20, 30, 40, 255));
+        let mut drawn = ground.clone();
+        let row = 200_usize;
+        for x in 0..512_usize {
+            drawn.pixels_mut()[row * 512 + x] =
+                PremultipliedColorU8::from_rgba(20, 40, 40, 255).expect("opaque");
+        }
+        let ink = measure_ink_plate(
+            &drawn,
+            &ground,
+            RenderOpts::new(512, false),
+            FurnitureMode::None,
+        );
+        assert_eq!(ink.pixels, 496 * 496);
+        // 496 of the row's 512 pixels are inside the inset rectangle.
+        assert!(
+            (ink.coverage - 100.0 * 496.0 / 246_016.0).abs() < 1e-9,
+            "coverage {}",
+            ink.coverage
+        );
+        assert!((ink.depth - 7.152).abs() < 1e-9, "depth {}", ink.depth);
+
+        // …and the region is the plate's, not the canvas: the same row drawn
+        // where only the furniture can see it is not ink.
+        let mut outside = ground.clone();
+        for x in 0..512_usize {
+            outside.pixels_mut()[x] =
+                PremultipliedColorU8::from_rgba(20, 40, 40, 255).expect("opaque");
+        }
+        let ink = measure_ink_plate(
+            &outside,
+            &ground,
+            RenderOpts::new(512, false),
+            FurnitureMode::None,
+        );
+        assert_eq!(ink.coverage.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(ink.depth.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(ink.pixels, 496 * 496);
+    }
+
+    /// The threshold is `>= 2` codes, and it is what makes a dithered ground
+    /// cancel instead of counting (§11.11.5).
+    ///
+    /// Mutation: `INK_CODES` at 1.0 counts the ±1-code row as ink too, and
+    /// this test says so — *"one row of two, not two rows or none:
+    /// 0.4032258064516129"* — which is the failure a plate whose ground
+    /// carries a ±0.5-code dither would see on every row of its freeze.
+    #[test]
+    fn a_pixel_one_code_from_the_ground_is_not_ink() {
+        let ground = filled(512, Color::from_rgba8(60, 60, 60, 255));
+        let mut drawn = ground.clone();
+        for x in 0..512_usize {
+            // ΔY = 1.0 exactly: below the threshold, above zero.
+            drawn.pixels_mut()[200 * 512 + x] =
+                PremultipliedColorU8::from_rgba(61, 61, 61, 255).expect("opaque");
+            // ΔY = 2.0 exactly: the boundary is inclusive.
+            drawn.pixels_mut()[300 * 512 + x] =
+                PremultipliedColorU8::from_rgba(62, 62, 62, 255).expect("opaque");
+        }
+        let ink = measure_ink_plate(
+            &drawn,
+            &ground,
+            RenderOpts::new(512, false),
+            FurnitureMode::None,
+        );
+        assert!(
+            (ink.coverage - 100.0 * 496.0 / 246_016.0).abs() < 1e-9,
+            "one row of two, not two rows or none: {}",
+            ink.coverage
+        );
+        assert!((ink.depth - 2.0).abs() < 1e-9, "depth {}", ink.depth);
+    }
+
+    /// Two-sided by construction: ink that got *paler* and ink that got
+    /// *darker* both register (§11.11.5).
+    ///
+    /// This is the half the flatness pair cannot express — `F` moved the wrong
+    /// way on murmuration's featureless-blob regression and the gate read that
+    /// as an improvement — so the absolute value is load-bearing rather than
+    /// tidy.
+    ///
+    /// Mutation: `(drawn - bare)` without `.abs()` never counts the dark
+    /// mark, because `-10.0 >= 2.0` is false, and the two sides stop agreeing:
+    /// *"assertion failed: (dark.coverage - bright.coverage).abs() < 1e-12"*.
+    #[test]
+    fn ink_is_two_sided_because_a_plate_can_get_darker_or_brighter() {
+        let ground = filled(512, Color::from_rgba8(128, 128, 128, 255));
+        let mut darker = ground.clone();
+        let mut brighter = ground.clone();
+        for x in 0..512_usize {
+            darker.pixels_mut()[200 * 512 + x] =
+                PremultipliedColorU8::from_rgba(118, 118, 118, 255).expect("opaque");
+            brighter.pixels_mut()[200 * 512 + x] =
+                PremultipliedColorU8::from_rgba(138, 138, 138, 255).expect("opaque");
+        }
+        let opts = RenderOpts::new(512, false);
+        let dark = measure_ink_plate(&darker, &ground, opts, FurnitureMode::None);
+        let bright = measure_ink_plate(&brighter, &ground, opts, FurnitureMode::None);
+        assert!((dark.coverage - bright.coverage).abs() < 1e-12);
+        assert!((dark.depth - bright.depth).abs() < 1e-12);
+        assert!((dark.depth - 10.0).abs() < 1e-9, "depth {}", dark.depth);
+    }
+
+    /// A ground that is the render measures no ink at all — the degenerate
+    /// answer, stated so a harness can assert against it.
+    #[test]
+    fn a_render_against_itself_has_no_ink() {
+        let pixmap = filled(512, Color::from_rgba8(10, 20, 30, 255));
+        let ink = measure_ink_plate(
+            &pixmap,
+            &pixmap,
+            RenderOpts::new(512, false),
+            FurnitureMode::None,
+        );
+        assert_eq!(ink.coverage.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(ink.depth.to_bits(), 0.0_f64.to_bits());
+        assert!(ink.pixels > 0, "the region is not empty: {}", ink.pixels);
+    }
+
+    /// Two renders of different shapes are not a measurement, and a
+    /// degenerate region is not one either.
+    ///
+    /// Mutation: deleting the shape guard reads the smaller plane out of
+    /// bounds — *"index out of bounds: the len is 65536 but the index is
+    /// 65544"* — which is a panic in a harness rather than a verdict.
+    #[test]
+    fn a_mismatched_or_degenerate_pair_measures_nothing_rather_than_panicking() {
+        let big = filled(512, Color::from_rgba8(0, 0, 0, 255));
+        let small = filled(256, Color::from_rgba8(255, 255, 255, 255));
+        let ink = measure_ink_plate(
+            &big,
+            &small,
+            RenderOpts::new(512, false),
+            FurnitureMode::None,
+        );
+        assert_eq!(ink, Ink::empty());
+
+        let tiny = Pixmap::new(3, 3).expect("a canvas");
+        let ink = measure_ink(
+            &tiny,
+            &tiny,
+            ContentRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 3.0,
+            },
+        );
+        assert_eq!(ink, Ink::empty());
+        let ink = measure_ink(
+            &tiny,
+            &tiny,
+            ContentRect {
+                x: f64::NAN,
+                y: 0.0,
+                width: -5.0,
+                height: 1.0,
+            },
+        );
+        assert_eq!(ink, Ink::empty());
+    }
+
+    /// The band region rule is the flatness pair's, on both instruments: the
+    /// furniture is not ink (§11.11.1's content region, §11.11.5's "measured
+    /// over the plate's own content rectangle for its `FurnitureMode`").
+    ///
+    /// Mutation: measuring over the whole canvas instead — which is what
+    /// murmuration's plate-local instrument did before this moved into the
+    /// shared helper — counts the band: *"the band leaked into the ink metric:
+    /// 10.15625"*.
+    #[test]
+    fn the_band_region_excludes_the_furniture_from_the_ink_too() {
+        let size = 512_usize;
+        let ground = filled(512, Color::from_rgba8(70, 70, 70, 255));
+        let mut drawn = ground.clone();
+        // Ink drawn only inside the bottom 10% — the band's own territory.
+        let band_top = (512.0_f64 * 0.9) as usize;
+        for y in band_top..size {
+            for x in 0..size {
+                drawn.pixels_mut()[y * size + x] =
+                    PremultipliedColorU8::from_rgba(200, 200, 200, 255).expect("opaque");
+            }
+        }
+        let banded = measure_ink_plate(
+            &drawn,
+            &ground,
+            RenderOpts::new(512, true),
+            FurnitureMode::Band,
+        );
+        assert!(
+            banded.coverage.to_bits() == 0.0_f64.to_bits(),
+            "the band leaked into the ink metric: {}",
+            banded.coverage
+        );
+        // …and the full-bleed rule does see part of it, which is what makes
+        // the per-mode region a decision rather than a formality.
+        let full = measure_ink_plate(
+            &drawn,
+            &ground,
+            RenderOpts::new(512, false),
+            FurnitureMode::None,
+        );
+        assert!(full.coverage > 0.0, "coverage {}", full.coverage);
     }
 
     #[test]

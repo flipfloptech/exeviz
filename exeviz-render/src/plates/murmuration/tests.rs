@@ -1922,10 +1922,7 @@ fn closest_ink_to_the_edge(
     size: u32,
 ) -> f64 {
     let luma = |pixmap: &tiny_skia::Pixmap, x: u32, y: u32| -> f64 {
-        let pixel = pixmap.pixels()[(y * size + x) as usize].demultiply();
-        0.2126 * f64::from(pixel.red())
-            + 0.7152 * f64::from(pixel.green())
-            + 0.0722 * f64::from(pixel.blue())
+        crate::flatness::luma(pixmap.pixels()[(y * size + x) as usize])
     };
     let mut closest = u32::MAX;
     for y in 0..size {
@@ -2293,28 +2290,23 @@ fn the_move_into_linear_light_cost_ink_and_the_absorption_pays_it_back() {
 }
 
 /// Mean |ΔY| over pixels at least two codes from the plate's own ground.
+///
+/// §11.11.5's `depth`, through the shared helper rather than a fourth copy of
+/// it — over the **whole canvas** rather than the content rectangle, which is
+/// what this plate's own tone figures were measured under and what keeps them
+/// comparable with the prototype's.
 fn ink_depth(plate: &tiny_skia::Pixmap, ground: &tiny_skia::Pixmap, size: u32) -> f64 {
-    let luma = |pixmap: &tiny_skia::Pixmap, index: usize| -> f64 {
-        let pixel = pixmap.pixels()[index].demultiply();
-        0.2126 * f64::from(pixel.red())
-            + 0.7152 * f64::from(pixel.green())
-            + 0.0722 * f64::from(pixel.blue())
-    };
-    let mut sum = 0.0;
-    let mut inked = 0_u64;
-    for index in 0..(size * size) as usize {
-        let delta = (luma(plate, index) - luma(ground, index)).abs();
-        if delta >= 2.0 {
-            inked += 1;
-            sum += delta;
-        }
-    }
-    if inked == 0 {
-        return 0.0;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let mean = sum / inked as f64;
-    mean
+    crate::flatness::measure_ink(
+        plate,
+        ground,
+        crate::canvas::ContentRect {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(size),
+            height: f64::from(size),
+        },
+    )
+    .depth
 }
 
 /// **§11.8.1 rule 5's sweep**: the freeze window, over the three points §7.15
@@ -2599,10 +2591,7 @@ fn the_composition_does_not_depend_on_the_canvas_size() {
         let ground = render_ground(&features, &opts).expect("it renders");
         let plate = Murmuration.render(&features, &opts).expect("it renders");
         let luma = |pixmap: &tiny_skia::Pixmap, index: usize| -> f64 {
-            let pixel = pixmap.pixels()[index].demultiply();
-            0.2126 * f64::from(pixel.red())
-                + 0.7152 * f64::from(pixel.green())
-                + 0.0722 * f64::from(pixel.blue())
+            crate::flatness::luma(pixmap.pixels()[index])
         };
         let (mut mass, mut cx, mut cy) = (0.0, 0.0, 0.0);
         let mut points: Vec<(f64, f64, f64)> = Vec::new();

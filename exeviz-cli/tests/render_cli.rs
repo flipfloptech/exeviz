@@ -327,6 +327,199 @@ fn render_from_a_sidecar_with_no_binary_present_is_byte_identical() {
     assert!(proved >= 15, "only {proved} fixtures proved B1");
 }
 
+/// **A hand-edited sidecar that violates a schema invariant is an input error
+/// (exit 3), on every plate** — the guard PR 18's review found missing.
+///
+/// # What was wrong
+///
+/// `render --features` is the one path in the tool that produces a picture
+/// from a document nothing has checked. `finalize()` ends every *analysis*
+/// with [`Features::verify`], and this path runs no analysis (that is the
+/// point of B1, §2.2), so until this test existed the CLI's only gates were
+/// "does `format_version` match" and "does serde parse it". The review
+/// measured what that costs: two hand-edited sidecars — one with a duplicated
+/// call edge, one with a `call_edges[].to` past the end of `code.functions` —
+/// rendered through murmuration, specimen and orrery, and **all six
+/// invocations exited 0**. Nothing panicked; six wrong pictures were written
+/// and the shell said everything was fine.
+///
+/// # The two documents, and why they are built rather than committed
+///
+/// Both start from what exeviz itself writes — `exeviz features` on a
+/// committed fixture — and change exactly one thing, then re-sort into
+/// canonical order so the *only* surviving violation is the one being tested:
+///
+/// * **a duplicated call edge**, inserted next to its twin, which is canonical
+///   by `CallEdge::canonical_cmp` (equal keys tie) and fails `verify()`'s
+///   uniqueness check. §4.5.3 aggregates call sites into one record per
+///   `(from, to)`, so a repeat double-counts in every consumer that sums.
+/// * **a dangling call-edge target**, `Function(len + 7)`, which fails the
+///   bounds check. This is the one a plate is most likely to *index with*.
+///
+/// A committed pair of malformed sidecars would be ~1.4 MiB each (§12.4) and
+/// would go stale on the next `ANALYSIS_VERSION` bump; building them from the
+/// live analysis keeps them valid documents with one deliberate defect.
+///
+/// # The controls, which are what make this test say anything
+///
+/// Three, and each rules out a way of passing for the wrong reason:
+///
+/// 1. **the mutated document still parses.** Asserted directly, so a `verify()`
+///    that was never called could not be credited with serde's rejection.
+/// 2. **the unmutated document renders, exit 0, on all three plates.** Without
+///    this, a test that rejected *every* sidecar would look identical.
+/// 3. **the message names the invariant.** Exit 3 is also what an unreadable
+///    file gives, so the code alone does not prove which gate fired.
+///
+/// # Mutation
+///
+/// The failure mode this is written against is a `verify()` whose `Result` is
+/// discarded — present in review, inert in fact. Dropping the `?` in
+/// `read_sidecar` (`let _ = features.verify();`) fails here six times over:
+/// *"render --features --plate murmuration on a sidecar with a duplicated call
+/// edge: expected exit 3, got Some(0)"*. Deleting the call entirely fails
+/// identically, and so does the base commit's own binary — which is how the
+/// six-exit-0 finding above was reproduced.
+#[test]
+fn a_hand_edited_sidecar_that_breaks_an_invariant_is_refused_by_every_plate() {
+    use exeviz_core::features::{CallEdge, CallTarget, Features};
+
+    let directory = scratch("render-sidecar-verify");
+    // The sparse fixture, because it is the only committed input with a call
+    // graph big enough for either edit to be more than a curiosity: 189 edges
+    // over 312 functions, against 1 edge over 6 on the next-richest. It is
+    // also §7.2.3's own regime and a fast-set row on all three plates below.
+    let input = fixture("elf/elf64-x86_64-sparse.elf");
+    let input = input.to_str().expect("utf-8").to_owned();
+
+    // What exeviz itself writes, straight out of the shipped binary.
+    let canonical = String::from_utf8(assert_exit(&["features", &input], 0).stdout)
+        .expect("the sidecar is UTF-8");
+    let good = Features::from_json_str(canonical.trim_end_matches('\n')).expect("it parses");
+    assert!(
+        good.code.call_edges.len() > 100 && good.code.functions.len() > 100,
+        "this fixture must carry a call graph for either edit to mean anything: {} edges, {} \
+         functions",
+        good.code.call_edges.len(),
+        good.code.functions.len()
+    );
+
+    let mut duplicated = good.clone();
+    let twin = duplicated.code.call_edges[0].clone();
+    duplicated.code.call_edges.push(twin);
+    duplicated.code.call_edges.sort_by(CallEdge::canonical_cmp);
+
+    let mut dangling = good.clone();
+    let past_the_end = u32::try_from(good.code.functions.len() + 7).expect("a small corpus");
+    let last = dangling.code.call_edges.len() - 1;
+    dangling.code.call_edges[last].to = CallTarget::Function(past_the_end);
+    dangling.code.call_edges.sort_by(CallEdge::canonical_cmp);
+
+    // Control 1: both are still `Features` documents. What the CLI is about to
+    // refuse is the invariant, not the JSON — and a test that could not tell
+    // those apart would be satisfied by serde.
+    for (name, edited) in [
+        ("a duplicated call edge", &duplicated),
+        ("a dangling call-edge target", &dangling),
+    ] {
+        let text = edited.to_canonical_json();
+        assert!(
+            Features::from_json_str(&text).is_ok(),
+            "{name}: the edited document no longer parses, so this case would test serde \
+             rather than verify()"
+        );
+        assert_ne!(text, good.to_canonical_json(), "{name}: nothing was edited");
+    }
+
+    // The three plates the review drove, which are also three different ways
+    // of reading a call graph (§7.15's springs, §7.5's symbionts, §7.8's
+    // communities).
+    let plates = ["murmuration", "specimen", "orrery"];
+
+    // Control 2: the *unedited* sidecar renders on all three. A guard that
+    // refused every sidecar would pass every assertion below.
+    let valid = directory.join("valid.json");
+    std::fs::write(&valid, good.to_canonical_json()).expect("scratch write");
+    for plate in plates {
+        assert_exit(
+            &[
+                "render",
+                "--features",
+                valid.to_str().expect("utf-8"),
+                "--plate",
+                plate,
+                "--size",
+                SIZE,
+                "--out",
+                directory
+                    .join(format!("valid.{plate}.png"))
+                    .to_str()
+                    .expect("utf-8"),
+            ],
+            0,
+        );
+    }
+
+    let mut refused = 0;
+    for (name, edited, expected) in [
+        (
+            "a duplicated call edge",
+            &duplicated,
+            "code.call_edges: element 1 repeats the (from, to) of element 0",
+        ),
+        (
+            "a dangling call-edge target",
+            &dangling,
+            "code.call_edges[].to",
+        ),
+    ] {
+        let path = directory.join(format!("{}.json", name.replace(' ', "-")));
+        std::fs::write(&path, edited.to_canonical_json()).expect("scratch write");
+        for plate in plates {
+            let output = exeviz(&[
+                "render",
+                "--features",
+                path.to_str().expect("utf-8"),
+                "--plate",
+                plate,
+                "--size",
+                SIZE,
+                "--out",
+                directory
+                    .join(format!("never-written.{plate}.png"))
+                    .to_str()
+                    .expect("utf-8"),
+            ]);
+            assert_eq!(
+                output.status.code(),
+                Some(3),
+                "render --features --plate {plate} on a sidecar with {name}: expected exit 3, \
+                 got {:?}\n{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // Control 3: exit 3 is also "I could not read the file", so the
+            // message has to say which gate fired and what it found.
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("violates a schema invariant") && stderr.contains(expected),
+                "{name} on {plate}: the message does not name the invariant: {stderr}"
+            );
+            assert!(
+                !directory
+                    .join(format!("never-written.{plate}.png"))
+                    .exists(),
+                "{name} on {plate}: a PNG was written for a document the CLI refused"
+            );
+            refused += 1;
+        }
+    }
+    assert_eq!(
+        refused, 6,
+        "the six invocations the review ran, all refused"
+    );
+}
+
 /// **§11.4 — the cross-process determinism harness, ambient half.**
 #[test]
 fn renders_are_byte_identical_across_ambient_conditions() {

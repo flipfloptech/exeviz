@@ -1,10 +1,51 @@
-# exeviz flatness freeze (§11.11)
+# exeviz flatness freeze (§11.11) — FOUR frozen numbers, from two instruments
 #
 # `M` = median over blocks of the block's population σ of luminance;
 # `F` = percentage of blocks with σ < 4. Luminance is Rec.709 on 0–255 sRGB codes
 # with no linearisation, the region is the plate's own content rectangle for its
 # FurnitureMode, and the block edge is max(4, round(16 × size/2048)) — 4 px here,
 # since these are the fast set's 512² renders (§11.11.1).
+#
+# `ink%` = percentage of content pixels at least 2 codes of that same luminance
+# from the SAME PIXEL of the plate's own `Plate::ground`; `depth` = the mean |ΔY|
+# over those pixels (§11.11.5). Both are differences between two renders of one
+# subject, so a gradient, a glow, a paper grain and a ±0.5-code dither cancel
+# exactly rather than being estimated — §11.8.1 rule 6's compensated control built
+# into the statistic. CI fails when either moves by more than 1% RELATIVE, in
+# EITHER direction: unlike the pair above, a plate that suddenly lays down two
+# thirds more ink has changed as much as one that stopped drawing, and that is the
+# case (murmuration's featureless-blob freeze) the pair scored as an improvement.
+#
+# THE BAND IS 1%, AND SLACK IS NOT FREE. With nothing mutated every row below
+# reads +-0.00%: these are deterministic functions of two renders, they use no
+# transcendental, and §11.3 asserts one shared pixel set across all three pinned
+# triples, so identical pixels give identical bits. Slack that buys nothing costs
+# grip, and the cost was measured: at 5% the tapestry with its one kept overlay
+# switched off passed (depth +3.45% on the sparse row); at 25% - the flatness
+# gate's own tolerance - a 26% absorption cut (-13.2%), a 37% streak cut (-22.8%)
+# and springs-off (-24.1%) all passed too.
+#
+# WHAT THESE TWO ARE FOR, AND WHAT THEY ARE NOT. The pixel golden is still the
+# primary detector: any change that moves a pixel moves a hash. These two exist
+# for §11.11.4's mass-re-cut case - a FOUNDATION_VERSION or upstream bump
+# regenerates ~132 pixel rows at once, and rows that are all being re-cut cannot
+# object to their own movement. That is the moment a plate can silently get worse,
+# and these four numbers are what still has an opinion then.
+#
+# The two instruments are complements, and the table shows it: tapestry and
+# cartography ink 90-99% of the sheet and carry a live M, while murmuration reads
+# M 0.070 on every row and inks 1.0-5.4%. A plate whose ground is the extremum of
+# block variance and block coverage has a flatness pair that can only notice
+# near-total erasure, and this is what has grip there.
+#
+# AND THE LIMIT, MEASURED RATHER THAN HIDDEN. On a full-bleed field the linework
+# is under a percent of the contrast budget: cartography with EVERY road and town
+# removed moves ink% by 0.12 and depth by 0.71 points, and passes both instruments
+# and the flatness gate. No third image statistic is proposed for that class,
+# because §11.3 already prescribes the answer - "a property test on the geometry
+# rather than on the picture" - and cartography has one that is green:
+# cartography_corpus's the_sparse_fixture_is_a_populated_country, which fails the
+# same mutation with "only 0 became settlements".
 #
 # **This is a per-plate regression test, not a quality bar.** CI fails when M drops
 # by more than 25% relative or F rises by more than 10 absolute points against the
@@ -46,28 +87,36 @@
 # stipple's 26-66%% ink band rather than the stars or the tone — is in that plate's
 # module documentation under "Flatness".
 #
-# plate        fixture                                             M       F%  blocks  live
-tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64  13225  MF
-tapestry     elf/elf64-x86_64-codegen.elf                    2.374   71.95  13225  MF
-tapestry     elf/elf64-x86_64-sparse.elf                     4.594   45.76  13225  MF
-tapestry     pe/pe64-x86_64.exe                              1.126   86.84  13225  MF
-specimen     elf/elf64-x86_64-dyn.elf                        1.320   93.70  15376  M
-specimen     elf/elf64-x86_64-codegen.elf                    1.331   89.35  15376  MF
-specimen     elf/elf64-x86_64-sparse.elf                     1.449   64.16  15376  MF
-specimen     pe/pe64-x86_64.exe                              1.318   94.49  15376  M
-orrery       elf/elf64-x86_64-dyn.elf                        5.919   47.09  15376  MF
-orrery       elf/elf64-x86_64-codegen.elf                    6.773   45.36  15376  MF
-orrery       elf/elf64-x86_64-sparse.elf                     8.245   39.92  15376  MF
-orrery       pe/pe64-x86_64.exe                              2.271   54.03  15376  MF
-cartography  elf/elf64-x86_64-dyn.elf                        1.652   60.72  15376  MF
-cartography  elf/elf64-x86_64-codegen.elf                    1.640   60.30  15376  MF
-cartography  elf/elf64-x86_64-sparse.elf                     1.405   61.40  15376  MF
-cartography  pe/pe64-x86_64.exe                              1.343   64.52  15376  MF
-girih        elf/elf64-x86_64-dyn.elf                       41.988   31.86  15376  MF
-girih        elf/elf64-x86_64-codegen.elf                   35.784   36.45  15376  MF
-girih        elf/elf64-x86_64-sparse.elf                    53.615   30.08  15376  MF
-girih        pe/pe64-x86_64.exe                             49.272   35.69  15376  MF
-murmuration  elf/elf64-x86_64-dyn.elf                        0.070   97.82  15376  M
-murmuration  elf/elf64-x86_64-codegen.elf                    0.070   97.90  15376  M
-murmuration  elf/elf64-x86_64-sparse.elf                     0.083   88.30  15376  MF
-murmuration  pe/pe64-x86_64.exe                              0.070   98.65  15376  M
+# The column order is `M F ink% depth blocks live`: the four MEASURED numbers
+# first, the two DERIVED ones last. scripts/golden-version-rule.sh reads the
+# measured columns by position for rule 2c, so a derived column appended later is
+# not a re-freeze — which is the false positive that rule met when `live` was
+# added.
+#
+# regenerated at rows 24 digest 12dc967eee24380f8fe73add2ecb59af407f8be98f44e300a3fad1355ddf4844
+#
+# plate        fixture                                             M       F%      ink%    depth  blocks  live
+tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64   98.3015   69.128  13225  MF
+tapestry     elf/elf64-x86_64-codegen.elf                    2.374   71.95   99.1886   70.078  13225  MF
+tapestry     elf/elf64-x86_64-sparse.elf                     4.594   45.76   99.4083   65.596  13225  MF
+tapestry     pe/pe64-x86_64.exe                              1.126   86.84   97.8951   57.745  13225  MF
+specimen     elf/elf64-x86_64-dyn.elf                        1.320   93.70    2.4665  103.503  15376  M
+specimen     elf/elf64-x86_64-codegen.elf                    1.331   89.35    4.1595   98.016  15376  MF
+specimen     elf/elf64-x86_64-sparse.elf                     1.449   64.16   17.3249   69.438  15376  MF
+specimen     pe/pe64-x86_64.exe                              1.318   94.49    2.1348  113.303  15376  M
+orrery       elf/elf64-x86_64-dyn.elf                        5.919   47.09   18.6907   28.859  15376  MF
+orrery       elf/elf64-x86_64-codegen.elf                    6.773   45.36   18.5646   27.759  15376  MF
+orrery       elf/elf64-x86_64-sparse.elf                     8.245   39.92   21.7400   27.880  15376  MF
+orrery       pe/pe64-x86_64.exe                              2.271   54.03   15.9591   29.208  15376  MF
+cartography  elf/elf64-x86_64-dyn.elf                        1.652   60.72   90.4254   45.331  15376  MF
+cartography  elf/elf64-x86_64-codegen.elf                    1.640   60.30   90.2413   44.867  15376  MF
+cartography  elf/elf64-x86_64-sparse.elf                     1.405   61.40   91.1197   45.364  15376  MF
+cartography  pe/pe64-x86_64.exe                              1.343   64.52   90.4986   45.306  15376  MF
+girih        elf/elf64-x86_64-dyn.elf                       41.988   31.86   82.1243   97.228  15376  MF
+girih        elf/elf64-x86_64-codegen.elf                   35.784   36.45   81.4854   93.817  15376  MF
+girih        elf/elf64-x86_64-sparse.elf                    53.615   30.08   80.6220   44.815  15376  MF
+girih        pe/pe64-x86_64.exe                             49.272   35.69   82.6178   43.459  15376  MF
+murmuration  elf/elf64-x86_64-dyn.elf                        0.070   97.82    1.6812   86.580  15376  M
+murmuration  elf/elf64-x86_64-codegen.elf                    0.070   97.90    1.3572   88.386  15376  M
+murmuration  elf/elf64-x86_64-sparse.elf                     0.083   88.30    5.3875   78.166  15376  MF
+murmuration  pe/pe64-x86_64.exe                              0.070   98.65    1.0394   80.956  15376  M

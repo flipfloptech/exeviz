@@ -35,6 +35,13 @@
 #     2c. The flatness freeze (§11.11) may change alongside a PLATE_VERSION or
 #        FOUNDATION_VERSION bump — "re-freezing is a version event" — or an
 #        upstream bump, which moves every pixel and therefore every pair.
+#        **Four frozen numbers per row, from two instruments**: §11.11.1's
+#        `(M, F)` pair and §11.11.5's `(ink%, depth)` pair. Both are checked,
+#        separately, because they can move independently — the ink pair is a
+#        difference against the plate's own `Plate::ground`, and a change to
+#        that ground alone moves it while moving no pixel golden, no flatness
+#        pair and nothing else this script reads. That is precisely the gap a
+#        rule watching only the first pair would leave.
 #
 #   INVERSE (staleness)
 #     3. A PLATE_VERSION bump with that plate's pixel goldens untouched is
@@ -218,6 +225,34 @@ stamp_is_fresh() {
 # `live` column: no pair moved, and the rule fired.
 flatness_pairs() {
     table_rows "$1" "$FLATNESS_GOLDEN" | awk '{ print $1, $2, $3, $4 }'
+}
+
+# The frozen ink pair (§11.11.5): `plate fixture ink% depth`, for the rows that
+# carry it. Columns 5 and 6, which is why the table's column order is normative
+# — the four measured numbers first, the derived `blocks` and `live` last.
+#
+# `NF >= 8` is the migration rule and it is deliberate: a row cut before these
+# columns existed prints nothing, so that (plate, fixture) has no ink pair on
+# that side and the comparison below has no common key for it. A column
+# freezing for the first time is a **first freeze**, exactly like a new
+# (plate, fixture) row, and §11.11.4 item 1 says a first freeze happens at
+# merge and needs no bump. It is also the only treatment that does not
+# deadlock: the alternative would demand a version bump for a change that moves
+# no pixel, and rules 3 and 3b would then reject every bump available.
+flatness_ink() {
+    table_rows "$1" "$FLATNESS_GOLDEN" | awk 'NF >= 8 { print $1, $2, $5, $6 }'
+}
+
+# Rows of `after` whose (plate, fixture) key is on both sides and whose frozen
+# values differ — i.e. what was re-frozen rather than frozen for the first time.
+refrozen() {
+    local before="$1" after="$2" common
+    common=$(comm -12 \
+        <(awk '{ print $1, $2 }' <<<"$before" | sort -u) \
+        <(awk '{ print $1, $2 }' <<<"$after" | sort -u))
+    comm -13 \
+        <(join_pairs "$before" "$common") \
+        <(join_pairs "$after" "$common") || true
 }
 
 # The subset of flatness pairs whose (plate, fixture) key is in `keys`, sorted.
@@ -427,22 +462,35 @@ check() {
     fi
 
     # --- rule 2c: re-freezing the flatness gate is a version event -----------
-    # Compared pair by pair, over the rows both sides have: a row *added* is a
-    # new (plate, fixture) freezing for the first time, which §11.11.4 item 1
-    # says happens at merge and which no bump licenses or requires.
-    local pairs_before pairs_after common_pairs
+    # Compared row by row, over the (plate, fixture) keys both sides have: a row
+    # *added* is a new (plate, fixture) freezing for the first time, which
+    # §11.11.4 item 1 says happens at merge and which no bump licenses or
+    # requires. Two instruments, checked separately (§11.11.5): the `(M, F)`
+    # pair, and the `(ink%, depth)` pair measured against the plate's own
+    # ground. A change to a plate's `ground` moves the second and nothing else
+    # in this script's field of view, which is why it is not folded into the
+    # first comparison.
+    local pairs_before pairs_after ink_before ink_after moved_pairs moved_ink
     pairs_before=$(flatness_pairs "$base")
     pairs_after=$(flatness_pairs WORKTREE)
-    if [ -n "$pairs_before" ] && [ "$any_stamp_bumped" = 0 ]; then
-        common_pairs=$(comm -12 \
-            <(awk '{ print $1, $2 }' <<<"$pairs_before" | sort -u) \
-            <(awk '{ print $1, $2 }' <<<"$pairs_after" | sort -u))
-        local moved_pairs
-        moved_pairs=$(comm -13 \
-            <(join_pairs "$pairs_before" "$common_pairs") \
-            <(join_pairs "$pairs_after" "$common_pairs") || true)
-        if [ -n "$moved_pairs" ] && ! any_plate_bumped "$base"; then
-            fail "a frozen flatness pair changed with no PLATE_VERSION or FOUNDATION_VERSION bump — re-freezing is a version event (§11.11.4):"$'\n'"$(head -3 <<<"$moved_pairs")"
+    ink_before=$(flatness_ink "$base")
+    ink_after=$(flatness_ink WORKTREE)
+    if [ "$any_stamp_bumped" = 0 ]; then
+        moved_pairs=""
+        moved_ink=""
+        if [ -n "$pairs_before" ]; then
+            moved_pairs=$(refrozen "$pairs_before" "$pairs_after")
+        fi
+        if [ -n "$ink_before" ]; then
+            moved_ink=$(refrozen "$ink_before" "$ink_after")
+        fi
+        if [ -n "$moved_pairs$moved_ink" ] && ! any_plate_bumped "$base"; then
+            if [ -n "$moved_pairs" ]; then
+                fail "a frozen flatness pair changed with no PLATE_VERSION or FOUNDATION_VERSION bump — re-freezing is a version event (§11.11.4):"$'\n'"$(head -3 <<<"$moved_pairs")"
+            fi
+            if [ -n "$moved_ink" ]; then
+                fail "a frozen ink pair changed with no PLATE_VERSION or FOUNDATION_VERSION bump — re-freezing is a version event (§11.11.4, §11.11.5). These two numbers are measured against the plate's own ground, so a change to that ground moves them while every pixel golden stands still:"$'\n'"$(head -3 <<<"$moved_ink")"
+            fi
         fi
     fi
 }
@@ -507,9 +555,14 @@ EOF
 # header
 tapestry   512   a.elf   exeviz:tool_version=0.0.0-golden;exeviz:foundation_version=1
 EOF
+    # Two rows on purpose. `a.elf` carries the full eight columns — the four
+    # measured numbers, then the two derived ones — and `d.elf` is a row cut
+    # before §11.11.5's ink columns existed, which is what the migration case
+    # below needs on the base side.
     cat >"$FLATNESS_GOLDEN" <<'EOF'
 # header
-tapestry   a.elf   10.000   5.00   13225  MF
+tapestry   a.elf   10.000   5.00   42.5000   66.000   13225  MF
+tapestry   d.elf    4.000   9.00   13225  MF
 EOF
     mkdir -p scripts
     git add -A
@@ -676,7 +729,7 @@ EOF
     expect pass "a derived column added to the freeze is not a re-freeze (rule 2c)"
     reset
 
-    printf 'tapestry   b.elf   4.000   9.00   13225  MF\n' >>"$FLATNESS_GOLDEN"
+    printf 'tapestry   b.elf   4.000   9.00   30.0000   50.000   13225  MF\n' >>"$FLATNESS_GOLDEN"
     expect pass "a new (plate, fixture) freezing for the first time (rule 2c)"
     reset
 
@@ -684,6 +737,35 @@ EOF
     sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
     sed -i 's/PLATE_VERSION: u32 = 1/PLATE_VERSION: u32 = 2/' exeviz-render/src/plates/tapestry/mod.rs
     expect pass "a flatness re-freeze alongside a PLATE_VERSION bump (rule 2c)"
+    reset
+
+    # --- rule 2c, second instrument: §11.11.5's ink pair ------------------
+    # The columns the pair check cannot see. A plate's ground is not hashed by
+    # any pixel golden, so a change to it moves these two numbers and *nothing
+    # else this script reads* — which is why they get their own comparison and
+    # their own self-test cases rather than being trusted to ride along.
+    sed -i 's/42.5000/40.0000/' "$FLATNESS_GOLDEN"
+    expect fail "a frozen ink coverage re-cut with no version bump (rule 2c)"
+    reset
+
+    sed -i 's/66.000/70.000/' "$FLATNESS_GOLDEN"
+    expect fail "a frozen ink depth re-cut with no version bump (rule 2c)"
+    reset
+
+    sed -i 's/42.5000   66.000/40.0000   70.000/' "$FLATNESS_GOLDEN"
+    sed -i 's/aaaa/cccc/' "$PIXEL_GOLDEN"
+    sed -i 's/PLATE_VERSION: u32 = 1/PLATE_VERSION: u32 = 2/' exeviz-render/src/plates/tapestry/mod.rs
+    expect pass "an ink re-freeze alongside a PLATE_VERSION bump (rule 2c)"
+    reset
+
+    # The migration this rule was written under, and the reason `NF >= 8` is
+    # the shape of the ink comparison: a row that did not carry the columns
+    # gains them, its `(M, F)` pair does not move, and no pixel moves either.
+    # The alternative reading — "the row changed, so something must be bumped"
+    # — is a deadlock, because rules 3 and 3b reject every bump that moves no
+    # pixel.
+    sed -i 's/^tapestry   d.elf    4.000   9.00   13225  MF$/tapestry   d.elf    4.000   9.00   12.0000   33.000   13225  MF/' "$FLATNESS_GOLDEN"
+    expect pass "a row that gains the ink columns is a first freeze, not a re-freeze (rule 2c)"
     reset
 
     sed -i 's/exeviz:foundation_version=1/exeviz:foundation_version=9/' "$PROVENANCE_GOLDEN"

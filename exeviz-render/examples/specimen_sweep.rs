@@ -169,10 +169,7 @@ fn ink_fraction(pixmap: &tiny_skia::Pixmap, opts: RenderOpts) -> f64 {
     let rect = exeviz_render::canvas::Layout::new(opts).content_rect(FurnitureMode::Integral);
     let (x0, y0, width, height) = rect.pixels(opts.size);
     let pixels = pixmap.pixels();
-    let luma = |x: u32, y: u32| -> f64 {
-        let p = pixels[(y * opts.size + x) as usize].demultiply();
-        0.2126 * f64::from(p.red()) + 0.7152 * f64::from(p.green()) + 0.0722 * f64::from(p.blue())
-    };
+    let luma = |x: u32, y: u32| -> f64 { flatness::luma(pixels[(y * opts.size + x) as usize]) };
     const BLOCK: u32 = 32;
     const MARGIN: f64 = 18.0;
     let mut inked = 0_u64;

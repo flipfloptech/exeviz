@@ -50,6 +50,7 @@
 
 pub mod cartography;
 pub mod girih;
+pub mod interference;
 pub mod loom;
 pub mod marbling;
 pub mod murmuration;
@@ -60,6 +61,7 @@ pub mod tapestry;
 
 pub use cartography::Cartography;
 pub use girih::Girih;
+pub use interference::Interference;
 pub use loom::Loom;
 pub use marbling::Marbling;
 pub use murmuration::Murmuration;
@@ -107,6 +109,7 @@ pub const DECLARED_ORDER: [&str; 12] = [
 
 static TAPESTRY: Tapestry = Tapestry;
 static SPECIMEN: Specimen = Specimen;
+static INTERFERENCE: Interference = Interference;
 static SEDIMENT: Sediment = Sediment;
 static ORRERY: Orrery = Orrery;
 static LOOM: Loom = Loom;
@@ -122,6 +125,7 @@ static MURMURATION: Murmuration = Murmuration;
 static REGISTERED: &[PlateRef] = &[
     &TAPESTRY,
     &SPECIMEN,
+    &INTERFERENCE,
     &SEDIMENT,
     &ORRERY,
     &LOOM,

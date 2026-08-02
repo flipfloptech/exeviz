@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 119 digest a8ec3d4dcd68369346113433c2145e2e3760945b8cd536eb019a995b33312b9b
+# regenerated at analysis_version 6 normalization_version 1 rows 130 digest 430c30d87bf305ad9c7e89a41bc7e0e426b920760e0a64a189fb332d0c29d3a0
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -61,6 +61,17 @@ specimen     full   512   elf/elf64-x86_64-pie-unstripped.elf          bf766f2d4
 specimen     full   512   elf/elf32-i386-dyn.elf                       dc7acf01aa9e76c7af9298daf2a808af50a6bbdcb5022f0ff7a2c6f19f5aeb5b
 specimen     full   512   pe/pe32-i386.dll                             f13ef01bd1c914b3c02d0c08b4fedcc99f3e73792fdfb6c06c6169b58f05c129
 specimen     full   2048  elf/elf64-x86_64-pie-unstripped.elf          17259fd9f816947d31d1ab79e80ee6e06f501cc10b58bb21445a60214a120051
+interference fast   512   elf/elf64-x86_64-dyn.elf                     ebe5cade4aa393db1b44a8eeef8e6faa1e7e05c57ae491786489e1291c3daa71
+interference fast   512   elf/elf64-x86_64-codegen.elf                 ec7d3bfcfbc39b2f31ff71fb0d20eb5afed288923f27d4548a817dca9582bd90
+interference fast   512   elf/elf64-x86_64-sparse.elf                  07ac83b814e1420deddb818c23fe3af632085c2ed17eef222399efe370014771
+interference fast   512   pe/pe64-x86_64.exe                           5bee5ff3e68f2bd0126268a33e7241c0fc5a8de07aa0831e53d135fd182eced5
+interference full   512   elf/elf64-x86_64-so.elf                      d1e508e8387c0c8fcaf159639dca0fe7a83f5e9be8be0409251ee6fcda540e43
+interference full   512   elf/elf64-x86_64-so-noentry.elf              d1e508e8387c0c8fcaf159639dca0fe7a83f5e9be8be0409251ee6fcda540e43
+interference full   512   elf/elf64-x86_64-static-stripped.elf         1e44437f59aaaee526d6102919e2496519473b6301b41a8a3c1b848db6ea764b
+interference full   512   elf/elf64-x86_64-pie-unstripped.elf          469280590f8c7df9d52e6a982b2557d6b0ed4935f256118555c42056a54f718d
+interference full   512   elf/elf32-i386-dyn.elf                       a7d6b053e24a338a37459d39120019f28d11cf9313445eda3fa3aa27c8d1496a
+interference full   512   pe/pe32-i386.dll                             7d775ad22966ac06754f00ae61b10aaba8c26172afa29401bcafb91b4d665692
+interference full   2048  elf/elf64-x86_64-pie-unstripped.elf          3031d1f9e54163dcc94ec9d34fc58374847d62e674ca735bda7feeb5642281cc
 sediment     fast   512   elf/elf64-x86_64-dyn.elf                     3d2013882fdaaeac3b48bdc3a00c1324228cb01ce6172003c1d7a49575a2b25d
 sediment     fast   512   elf/elf64-x86_64-codegen.elf                 540287b28eb1bd7198f986e575155ccf6c5625d0872b912d175042fde948f880
 sediment     fast   512   elf/elf64-x86_64-sparse.elf                  65757a46d0471c76f0a93108a9703df39d55a62102901dd51cf30f3c95f7a6f0

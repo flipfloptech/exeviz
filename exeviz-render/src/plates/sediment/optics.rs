@@ -27,15 +27,22 @@
 //!    that leave the gamut, the chromaticity distance from the white point
 //!    goes from **0.6035 desaturated to 0.6270 clipped — every one of the 450
 //!    is raised**, not merely the mean
-//!    (`clipping_a_negative_channel_raises_saturation`). That is the
-//!    difference between a mineral and an oil slick.
+//!    (`clipping_a_negative_channel_raises_saturation`). **What that is worth
+//!    in the finished picture is 3.4–11.8% of the frame at a mean of 6–10
+//!    codes**, measured by rendering with the rule off; §7.7 used to call it
+//!    "the difference between a mineral and an oil slick" and PR 21 replaced
+//!    the epithet with the measurement.
 //! 2. **Every retardation modulation is additive in nanometres, never a
 //!    percentage.** Nothing in this module can enforce that — it is a property
 //!    of the callers, and [`column`](super::column) and [`grains`](super::grains)
 //!    are written that way — but the *reason* is here, in the table's shape:
 //!    the hue cycle has a fixed period in Γ, so ±20% is ±80 nm at first order
-//!    and ±320 nm at third. [`hue_path`] is what measures it, and
-//!    `a_percentage_modulation_is_a_rainbow_at_third_order` is the control.
+//!    and ±320 nm at third. [`hue_path`] is what measures it (×3.54 against an
+//!    additive nudge's ×1.27) and
+//!    `a_percentage_modulation_is_a_rainbow_at_third_order` is the control;
+//!    rendering with the rule off moves 29.6–32.7% of the frame at a mean of
+//!    4.4–6.4 codes, which is less than the prototype's "tie-dye stage" and is
+//!    the number §7.7 now carries.
 //!
 //! # Why the observer is a Gaussian fit rather than a table
 //!

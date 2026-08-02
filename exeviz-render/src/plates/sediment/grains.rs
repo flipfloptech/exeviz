@@ -17,15 +17,24 @@
 //! unconformity that no crystal crosses; the anisotropy is the palisade fabric
 //! of a botryoidal crust and the radial fans around each eye.
 //!
-//! # The clamp, which is a repair and is measured
+//! # The clamp, the window and the early exit — three things, measured apart
 //!
-//! > Grain spacing is clamped to the nearest-nucleus search radius; without
-//! > the clamp, whole grid cells go unclaimed and render as flat dark
-//! > rectangles at the frame edge.
+//! §7.7 used to rest the spacing clamp on a consequence that does not
+//! reproduce: "without the clamp, whole grid cells go unclaimed and render as
+//! flat dark rectangles at the frame edge". [`SpacingClamp::Unclamped`] is
+//! that control, it is live, and it reads **0.000% of the frame unclaimed
+//! either way**, which `the_spacing_clamp_fires_rarely_and_the_frame_is_
+//! claimed_either_way` measures. What the clamp does do is clip the tail of
+//! the spacing distribution — it fires on 13–40% of cells — and hold the
+//! *intended* spacing inside the search window.
 //!
-//! [`SpacingClamp::Unclamped`] is that failure, kept as a live control:
-//! `the_spacing_clamp_is_what_keeps_every_cell_claimed` grows both and counts
-//! the lookups that come back [`NO_GRAIN`].
+//! **The window is where the approximation lives.** [`Grains::at`] searches
+//! [`MAX_RING`] rings of [`GRID_CELL_PX`] cells, and a fraction of a percent
+//! of in-cavity lookups come back with a same-zone grain that is not the
+//! nearest same-zone grain. Neither the clamp nor the early exit causes that:
+//! at 24 rings it nearly vanishes, and with the exit disabled it does not
+//! move. Both are measured on every run by
+//! `the_partition_is_approximate_at_the_window_and_not_at_the_exit`.
 
 use crate::field::noise::Noise;
 use crate::seed::LayerNoise;
@@ -76,7 +85,52 @@ pub const MAX_SPACING_PX: f64 = 150.0;
 pub const GRID_CELL_PX: f64 = 34.0;
 
 /// Rings of cells the nearest-nucleus search may visit.
+///
+/// **This, and not the spacing clamp, is what makes the partition
+/// approximate** — see the module documentation for the measurement.
 pub const MAX_RING: i32 = 6;
+
+/// The early exit's coefficient: everything beyond a ring edge of `e` scores
+/// at least `e² × PRUNE`, so the search may stop once the running best is
+/// below that.
+///
+/// `(1/MAX_ELONG)²`, and **it is 1.35× more permissive than the metric
+/// strictly allows**: `score` divides the along-axis component by `elong`
+/// *and* multiplies the whole thing by `inv_w2 = 1/w²` with `w` as large as
+/// [`WEIGHT_MAX`], so the sound coefficient is [`SOUND_PRUNE`] = 0.0682
+/// against this 0.0918.
+///
+/// It is kept rather than tightened, for one rule and two measurements:
+/// tightening it can only make the search visit *more* cells, so it is a
+/// change that may move a pixel and this round moves none; it changes no
+/// answer at the shipped parameters
+/// (`the_early_exit_is_winner_exact_and_the_prune_is_permissive`); and the
+/// inexactness that does exist is the *window's*, which no prune can repair.
+/// A future `PLATE_VERSION` bump that re-freezes the goldens should take
+/// [`SOUND_PRUNE`].
+pub const PRUNE: f64 = (1.0 / MAX_ELONG) * (1.0 / MAX_ELONG);
+
+/// The early-exit coefficient the metric actually justifies:
+/// `(1/(MAX_ELONG · WEIGHT_MAX))²`.
+pub const SOUND_PRUNE: f64 = (1.0 / (MAX_ELONG * WEIGHT_MAX)) * (1.0 / (MAX_ELONG * WEIGHT_MAX));
+
+/// Least per-grain weight the throw draws; it folds into the metric as `1/w²`.
+pub const WEIGHT_MIN: f64 = 0.86;
+
+/// Width of the weight draw.
+///
+/// The span rather than the top end is the constant, because the throw
+/// computes `WEIGHT_MIN + WEIGHT_SPAN · u` and `1.16 − 0.86` is
+/// **0.29999999999999993** in `f64`, not 0.3 — writing the subtraction into
+/// the draw would have moved the weights, and therefore the partition, for a
+/// tidier-looking pair of constants. (`WEIGHT_MIN + WEIGHT_SPAN` *is* exactly
+/// 1.16, which is why [`WEIGHT_MAX`] can be derived and not the other way
+/// round.)
+pub const WEIGHT_SPAN: f64 = 0.30;
+
+/// Largest per-grain weight, exclusive. A larger `w` *shrinks* a score, so
+/// this is the end that decides [`SOUND_PRUNE`].
+pub const WEIGHT_MAX: f64 = WEIGHT_MIN + WEIGHT_SPAN;
 
 /// Target spacing of the host rock's own grains, in reference pixels — §7.7's
 /// "fine-grained aggregate".
@@ -301,7 +355,7 @@ impl Grains {
             rows,
             starts,
             items,
-            prune: (1.0 / MAX_ELONG) * (1.0 / MAX_ELONG),
+            prune: PRUNE,
             candidates,
             clamped,
         }
@@ -331,6 +385,34 @@ impl Grains {
     #[must_use]
     pub fn clamped(&self) -> usize {
         self.clamped
+    }
+
+    /// The nearest nucleus **of one zone**, by exhaustive scan — the control
+    /// the windowed search is measured against.
+    ///
+    /// `O(nuclei)` per query, and never on a rendering path.
+    #[must_use]
+    pub fn nearest_same_zone(&self, x: f64, y: f64, zone: u16) -> u32 {
+        let mut best = f64::MAX;
+        let mut winner = NO_GRAIN;
+        for (index, seed) in self.seeds.iter().enumerate() {
+            if seed.zone != zone {
+                continue;
+            }
+            let ddx = x - seed.x;
+            let ddy = y - seed.y;
+            let along = ddx * seed.nx + ddy * seed.ny;
+            let side = ddy * seed.nx - ddx * seed.ny;
+            let stretched = along / seed.elong;
+            let score = (stretched * stretched + side * side) * seed.inv_w2;
+            if score < best {
+                best = score;
+                #[allow(clippy::cast_possible_truncation)]
+                let position = index as u32;
+                winner = position;
+            }
+        }
+        winner
     }
 
     /// The nearest nucleus of **any** zone — the unrestricted partition, and
@@ -369,8 +451,31 @@ impl Grains {
     /// can only be claimed by a nucleus of that zone. A point with no
     /// same-zone nucleus in the window falls back to the nearest of any zone
     /// rather than to a hole.
+    ///
+    /// **This is an approximate nearest-neighbour query, and the module
+    /// documentation says by how much**: the window bounds it, the metric does
+    /// not.
     #[must_use]
     pub fn at(&self, x: f64, y: f64, zone: u16) -> (u32, f64) {
+        self.at_with(x, y, zone, MAX_RING, self.prune, true)
+    }
+
+    /// [`Grains::at`] with its three search parameters exposed — **the control
+    /// surface for the window, the prune and the early exit**, and never a
+    /// rendering path: [`Grains::at`] passes the shipped three.
+    ///
+    /// One implementation rather than two, so a control cannot drift from the
+    /// thing it controls.
+    #[must_use]
+    pub fn at_with(
+        &self,
+        x: f64,
+        y: f64,
+        zone: u16,
+        rings: i32,
+        prune: f64,
+        early_exit: bool,
+    ) -> (u32, f64) {
         #[allow(clippy::cast_possible_truncation)]
         let cx = (x / self.cell) as i64;
         #[allow(clippy::cast_possible_truncation)]
@@ -380,12 +485,14 @@ impl Grains {
         let mut best_index = NO_GRAIN;
         let mut fallback = f64::MAX;
         let mut fallback_index = NO_GRAIN;
-        for ring in 0..=MAX_RING {
-            // Anything beyond this ring is at least `edge` away, and no metric
-            // here shrinks a distance by more than MAX_ELONG.
-            if ring > 0 && best < f64::MAX {
+        for ring in 0..=rings {
+            // Everything beyond this ring is at least `edge` away, and the
+            // metric shrinks a distance by at most `elong` *and* by at most
+            // `w` — see `PRUNE`, which accounts for the first and not the
+            // second.
+            if early_exit && ring > 0 && best < f64::MAX {
                 let edge = f64::from(ring - 1) * self.cell;
-                if edge > 0.0 && edge * edge * self.prune > best {
+                if edge > 0.0 && edge * edge * prune > best {
                     break;
                 }
             }
@@ -489,7 +596,7 @@ fn make_seed(
     // granular one scatters it.
     let theta = fibre + (1.0 - fibrosity) * (scattered - fibre);
     let elong = MIN_ELONG + ELONG_FIBROSITY * fibrosity + ELONG_DRAW * draw.unit(key + 4);
-    let weight = 0.86 + 0.30 * draw.unit(key + 5);
+    let weight = WEIGHT_MIN + WEIGHT_SPAN * draw.unit(key + 5);
     let twinned = draw.unit(key + 6) < twin;
     let zoned = draw.unit(key + 7) < ZONING_FRACTION;
     Seed {

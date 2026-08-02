@@ -536,9 +536,9 @@ const GREY_CHROMA: f64 = 0.16;
 ///   450 nm — the second harmonic — in the second.
 ///
 /// Mutation: dropping the `z̄` lobe pair from the observer — the change that
-/// makes the chart a yellow-red ramp with no blues in it — fails at the
-/// violet landmark with *"Γ = 700 nm is violet-to-blue and blue is 0.0000
-/// against red 0.7834"*.
+/// makes the chart a yellow-red ramp with no blues in it — fails at the very
+/// first landmark, *"Γ = 60 nm is first-order grey, chroma 0.5471"*, because
+/// with no blue primary the bottom of the first order is not neutral.
 #[test]
 fn the_michel_levy_sequence_is_the_published_order() {
     let chart = MichelLevy::new();
@@ -613,10 +613,11 @@ fn the_michel_levy_sequence_is_the_published_order() {
 /// chromaticity is undefined and the mean is dominated by near-zero
 /// luminances.)
 ///
-/// Mutation: integrating over a 40 nm band instead of 345 nm — a spectrally
-/// narrow "observer", which is what a naive three-sample RGB integration
-/// amounts to — fails with *"order 5 (0.4127) is not paler than order 4
-/// (0.3861)"*, because a narrow band never washes out.
+/// Mutation: integrating over a 40 nm band instead of 345 nm
+/// (`LAMBDA_COUNT` 70 → 9) — a spectrally narrow "observer", which is what a
+/// naive three-sample RGB integration amounts to — fails with *"the orders
+/// must pale monotonically: [0.7204, 0.7243, 0.7349, 0.7195, 0.7220]"*:
+/// a narrow band never washes out, so every order reads the same 0.72.
 #[test]
 fn the_high_orders_are_paler_than_the_low_ones() {
     let chart = MichelLevy::new();
@@ -648,8 +649,10 @@ fn the_high_orders_are_paler_than_the_low_ones() {
 /// channel *raises* saturation.
 ///
 /// > out-of-gamut colours desaturate toward the white point, never clip
-/// > (clipping a negative channel *raises* saturation, and that one line is
-/// > the difference between a mineral and an oil slick)
+/// > (clipping a negative channel *raises* saturation: measured on the 450 of
+/// > 3,072 chart entries that leave the gamut, clipping raises the
+/// > chromaticity distance from the white point on every one of them, by 3.9%
+/// > on the mean)
 ///
 /// The two charts are built from the same integral and differ in one branch,
 /// so the difference is the rule and nothing else. What the numbers say is in
@@ -664,7 +667,8 @@ fn the_high_orders_are_paler_than_the_low_ones() {
 ///
 /// Mutation: pointing `Gamut::Clip` at the desaturating branch — the shape of
 /// a control that does not control anything — fails with *"the two rules must
-/// differ on the 1090 out-of-gamut entries"*.
+/// differ on the 450 out-of-gamut entries: desaturated 0.6035, clipped
+/// 0.6035"*.
 #[test]
 fn clipping_a_negative_channel_raises_saturation() {
     let shipped = MichelLevy::new();
@@ -720,9 +724,9 @@ fn clipping_a_negative_channel_raises_saturation() {
 /// is a gentle shade at first order and a rainbow at third.
 ///
 /// > every retardation modulation is additive in nanometres, never a
-/// > percentage (the hue cycle has a fixed period in Γ, so a ±20% swing that
-/// > is a gentle shade at first order is a full rainbow at third — the
-/// > prototype's tie-dye stage)
+/// > percentage (the hue cycle has a fixed period in Γ, so a ±20% swing walks
+/// > 3.5× as much colour at third order as at first, where an additive nudge
+/// > walks 1.3×)
 ///
 /// The comparison is between two ways of moving the *same* grain: `+20%` and
 /// `+80 nm`, which are the same displacement at Γ = 400 nm and wildly
@@ -730,10 +734,15 @@ fn clipping_a_negative_channel_raises_saturation() {
 /// ([`optics::hue_path`]) so it is a hue and chroma change rather than a
 /// brightness one.
 ///
-/// Mutation: making the plate's own modulations multiplicative — the tie-dye
-/// stage — is not reachable from this test, so what is asserted here is the
-/// *reason*, and `every_retardation_modulation_is_additive` is the assertion
-/// on the plate.
+/// Mutation: measuring the endpoints' distance instead of the path
+/// ([`optics::hue_path`] with one step) fails with *"a ±20% swing at third
+/// order must be a rainbow: 2.996 against the additive 1.497"* — the rainbow
+/// scores less than twice the shade, because a swing that crosses most of a
+/// hue cycle comes back near where it started. That is the measurement error
+/// this instrument was rewritten to avoid, and it is why the metric is an arc
+/// length. The mutation on the *plate* — making its own modulations
+/// multiplicative — is asserted by
+/// [`every_retardation_modulation_is_additive`].
 #[test]
 fn a_percentage_modulation_is_a_rainbow_at_third_order() {
     let chart = MichelLevy::new();
@@ -784,7 +793,7 @@ fn a_percentage_modulation_is_a_rainbow_at_third_order() {
 ///
 /// Mutation: tabulating `sin²(θ)` instead — the missing factor of two, and the
 /// one that would put the dark cross in the wrong place — fails with
-/// *"θ = 45° blazes: 0.5"*.
+/// *"θ = 45° blazes: 0.4999999999999999"*.
 #[test]
 fn extinction_is_dark_on_the_polariser_and_blazes_at_forty_five_degrees() {
     let extinction = optics::Extinction::new();
@@ -854,9 +863,9 @@ fn the_chart_saturates_at_its_ceiling_and_is_black_below_zero() {
 /// is kept as a constant because §7.7 states it and a future bulge driver must
 /// not silently exceed it.
 ///
-/// Mutation: restoring the prototype's `+ ⌊6·u⌋` draw fails the range
-/// assertion with *"a subject with 1 sections got 13 bulges"*, since the count
-/// would no longer be a function of the section count alone.
+/// Mutation: [`cavity::BULGE_MODULUS`] at 18 — which is what §7.7's stated
+/// `(10–26)` range would need — fails with *"a subject with 13 sections got 22
+/// bulges"*, `left: 22, right: 10`.
 #[test]
 fn the_bulge_count_is_the_designs_formula_and_its_range_is_ten_to_twenty_one() {
     let mut seen = Vec::new();
@@ -935,8 +944,9 @@ fn the_warp_ladder_is_the_designs_three_amplitudes() {
 /// shipped reach the host rock is **under 2%** of the frame on every synthetic
 /// subject; at half the reach it is a third of it, and that is the amoeba.
 ///
-/// Mutation: the two reaches swapped fails with *"the shipped reach shows
-/// 34.0% host rock"*.
+/// Mutation: [`cavity::REACH_MIN`] at [`cavity::AMOEBA_REACH`] fails with
+/// *"the shipped reach shows 48.6% host rock"* — half the frame is grey
+/// speckle, which is the picture the note describes.
 #[test]
 fn the_wall_mostly_sits_outside_the_frame() {
     let features = subject(&Shape::ordinary());
@@ -974,21 +984,47 @@ fn the_wall_mostly_sits_outside_the_frame() {
 }
 
 /// The squared-distance prune in [`Cavity::depth`] is the naive minimum, bit
-/// for bit.
+/// for bit — **and the reason it is safe is the margin, not the algebra.**
 ///
 /// The prune is a performance rewrite on the plate's hottest path — 16.7 M
 /// samples × up to 108 spheres at 2048² — and a rewrite of a `min` that
-/// changed the answer anywhere would be a silent pixel change.
+/// changed the answer anywhere would be a silent pixel change. The two forms
+/// are exactly equivalent *over the reals* and are **not** interchangeable in
+/// floating point: a predicate that flips selects a different sphere, so the
+/// growth direction moves by O(1) rather than by an ulp, and on a NaN
+/// coordinate the two take different branches (`d < best` is false for every
+/// `d`, and so is `quadrance >= bound * bound`, so one form skips the sphere
+/// and the other accepts it). So this measures the thing that actually
+/// protects the rewrite — how close the predicate ever comes to its own
+/// boundary — and reports it:
 ///
-/// Mutation: pruning with `quadrance > bound * bound` instead of `>=` is
-/// *still* exact (the boundary case cannot improve the minimum), which is the
-/// point of asserting bit equality rather than a tolerance; pruning with
-/// `bound` instead of `bound * bound` fails with *"(x, y) = (192, 320): 41.19
-/// against 26.71"*.
+/// * every sampled point is bit-identical in `dist`, `nx` and `ny`;
+/// * the tightest **relative** margin between `|p − c|²` and `(best + r)²`
+///   over every predicate evaluation is printed on every run and asserted far
+///   above [`f64::EPSILON`].
+///
+/// Measured: **6.129e−6 over 266,240 predicate evaluations on 4,096 samples**,
+/// against an `f64::EPSILON` of 2.220e−16 — ten orders of clearance.
+///
+/// Two mutations, one per half:
+///
+/// * pruning with `bound` instead of `bound * bound` — comparing a squared
+///   distance against an unsquared bound — fails at the first sample,
+///   *"(0.5, 0.5): 1544.5192019443748 against 56.334029684351236"*, with the
+///   two `f64` bit patterns beside it because a distance field is compared to
+///   the bit here rather than to a tolerance;
+/// * inserting a **duplicate sphere beside its original** in `Cavity`, which
+///   is the degenerate geometry the margin exists to warn about, fails with
+///   *"the safeguard is the margin, and the tightest one here is 0.000e0"* —
+///   and the bit-equality assertions **pass** on that same run. That is the
+///   point of measuring the margin at all: the equality cannot see a
+///   coincidence it happens to resolve consistently.
 #[test]
 fn the_squared_prune_is_the_naive_minimum() {
     let deposit = deposit(&Shape::ordinary());
     let mut checked = 0_usize;
+    let mut predicates = 0_usize;
+    let mut tightest = f64::MAX;
     for py in 0..64 {
         for px in 0..64 {
             let x = f64::from(px) * 16.0 + 0.5;
@@ -1005,9 +1041,44 @@ fn the_squared_prune_is_the_naive_minimum() {
             assert_eq!(fast.nx.to_bits(), slow.nx.to_bits());
             assert_eq!(fast.ny.to_bits(), slow.ny.to_bits());
             checked += 1;
+
+            // Re-walk the same spheres in the same order and measure how near
+            // the predicate came to flipping. This is the safeguard; the
+            // equality above is its consequence.
+            let (wx, wy) = deposit.cavity.warped(x, y);
+            let mut best = f64::MAX;
+            for bulge in deposit.cavity.bulges() {
+                let dx = wx - bulge.cx;
+                let dy = wy - bulge.cy;
+                let quadrance = dx * dx + dy * dy;
+                let bound = best + bulge.r;
+                if bound > 0.0 && bound < f64::MAX {
+                    let squared = bound * bound;
+                    let scale = quadrance.abs().max(squared.abs()).max(f64::MIN_POSITIVE);
+                    tightest = tightest.min((quadrance - squared).abs() / scale);
+                    predicates += 1;
+                }
+                if bound <= 0.0 || quadrance >= bound * bound {
+                    continue;
+                }
+                best = quadrance.sqrt() - bulge.r;
+            }
         }
     }
     assert_eq!(checked, 4_096);
+    assert!(predicates > 100_000, "{predicates} predicate evaluations");
+    eprintln!(
+        "prune margin: {predicates} predicates over {checked} samples, tightest relative margin \
+         {tightest:.3e} against f64::EPSILON {:.3e}",
+        f64::EPSILON
+    );
+    assert!(
+        tightest > 1_000.0 * f64::EPSILON,
+        "the safeguard is the margin, and the tightest one here is {tightest:.3e} against \
+         f64::EPSILON {:.3e} — at that separation a flipped predicate picks a different sphere \
+         and moves `nx`/`ny` by O(1)",
+        f64::EPSILON
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1302,7 +1373,9 @@ fn the_detrending_is_what_puts_a_rhythm_in_a_flat_section() {
 /// here and the test asserts one exists.
 ///
 /// Mutation: restoring the prototype's `run >= 3` guard fails with *"a class
-/// change cuts a band at any length, and the shortest here is 3"*.
+/// change cuts a band at any length, and the shortest here is 2"* — 2 rather
+/// than 3, because the guard still lets a *zone* change cut at any length and
+/// this subject has five of them.
 #[test]
 fn bands_are_cut_by_the_designs_four_conditions() {
     let mut fired = [false; 4];
@@ -1580,9 +1653,9 @@ fn every_retardation_modulation_is_additive() {
 /// **§7.7's grain-spacing clamp, measured at the shipped constants — and the
 /// justification §7.7 gives it does not hold there.**
 ///
-/// > Grain spacing is clamped to the nearest-nucleus search radius; without
-/// > the clamp, whole grid cells go unclaimed and render as flat dark
-/// > rectangles at the frame edge.
+/// > [retracted by this PR] Grain spacing is clamped to the nearest-nucleus
+/// > search radius; without the clamp, whole grid cells go unclaimed and
+/// > render as flat dark rectangles at the frame edge.
 ///
 /// The control is [`SpacingClamp::Unclamped`], which the plate ships and never
 /// uses, and the statistic is the fraction of the frame whose lookup comes
@@ -1652,6 +1725,222 @@ fn the_spacing_clamp_fires_rarely_and_the_frame_is_claimed_either_way() {
         100.0 * rate,
         100.0 * shipped,
         100.0 * without
+    );
+}
+
+/// **The partition is approximate, and the approximation is the *window* —
+/// not the spacing clamp, and not the early exit.**
+///
+/// §7.7's clamp sentence was corrected once already (the unclamped control
+/// leaves nothing unclaimed) and its replacement rested the constant on "which
+/// is what keeps the ring search's early exit exact". That is also not true,
+/// and this is the measurement that says so. Three quantities over the same
+/// in-cavity sample, each against an exhaustive same-zone scan
+/// ([`Grains::nearest_same_zone`], never on a rendering path):
+///
+/// * the shipped search, `MAX_RING` = 6 rings with the exit on;
+/// * the same with the exit **off**, which isolates the exit;
+/// * the same at **24** rings, which isolates the window.
+///
+/// The rate does not move when the exit is disabled and nearly vanishes when
+/// the window is widened, so the window owns it. The numbers this run measured
+/// are printed.
+///
+/// Nothing here is a defect to repair: `Grains::at` *is* the render, so the
+/// windowed answer is the picture by definition, and widening the window would
+/// move every pixel for a 0.9% change in which of two adjacent grains owns a
+/// boundary sliver. What was wrong was the *sentence*.
+///
+/// Measured on the ordinary synthetic subject: **25 of 2,280 lookups (1.096%)
+/// are answered by a grain that is not the nearest same-zone grain; 25 with
+/// the early exit off; 2 at 24 rings.**
+///
+/// Mutation: `MAX_RING` at 3 fails with *"the window is the plate's, and at
+/// the shipped six rings 8.42% of lookups are answered by a grain that is not
+/// the nearest"* — the assertion is a bound on the shipped rate, so it catches
+/// a window that got worse rather than merely reporting one.
+#[test]
+fn the_partition_is_approximate_at_the_window_and_not_at_the_exit() {
+    let deposit = deposit(&Shape::ordinary());
+    let mut sampled = 0_usize;
+    let mut shipped = 0_usize;
+    let mut without_exit = 0_usize;
+    let mut wide = 0_usize;
+    for py in 0..48 {
+        for px in 0..48 {
+            let x = f64::from(px) / 48.0 * deposit.sample_size;
+            let y = f64::from(py) / 48.0 * deposit.sample_size;
+            let depth = deposit.cavity.depth(x, y);
+            if depth.dist <= 0.0 {
+                continue;
+            }
+            let u = ((depth.dist - deposit.depth_min) / deposit.depth_span).clamp(0.0, 1.0);
+            #[allow(clippy::cast_precision_loss)]
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let level = ((u * (deposit.column.levels().len() - 1) as f64) as usize)
+                .min(deposit.column.levels().len() - 1);
+            let zone = deposit.column.zone_of_level(level);
+            let truth = deposit.grains.nearest_same_zone(x, y, zone);
+            if truth == NO_GRAIN {
+                continue;
+            }
+            sampled += 1;
+            let here = deposit.grains.at(x, y, zone).0;
+            let no_exit = deposit
+                .grains
+                .at_with(x, y, zone, grains::MAX_RING, grains::PRUNE, false)
+                .0;
+            let wider = deposit
+                .grains
+                .at_with(x, y, zone, 24, grains::PRUNE, true)
+                .0;
+            shipped += usize::from(here != truth);
+            without_exit += usize::from(no_exit != truth);
+            wide += usize::from(wider != truth);
+        }
+    }
+    assert!(sampled > 1_500, "{sampled} in-cavity lookups");
+    #[allow(clippy::cast_precision_loss)]
+    let rate = 100.0 * shipped as f64 / sampled as f64;
+    eprintln!(
+        "window: {shipped}/{sampled} ({rate:.3}%) not nearest at 6 rings; {without_exit} with the \
+         early exit off; {wide} at 24 rings"
+    );
+    assert_eq!(
+        shipped, without_exit,
+        "the early exit is not what makes the partition approximate: {shipped} against \
+         {without_exit} of {sampled}"
+    );
+    assert!(
+        wide < shipped,
+        "widening the window is what fixes it, and 24 rings left {wide} of {sampled} against \
+         the shipped {shipped}"
+    );
+    assert!(
+        rate < 2.0,
+        "the window is the plate's, and at the shipped six rings {rate:.2}% of lookups are \
+         answered by a grain that is not the nearest"
+    );
+}
+
+/// **The early exit is winner-exact here and the prune is 1.35× permissive**,
+/// and the two halves of that sentence are measured separately because they
+/// have different answers.
+///
+/// `score` divides the along-axis component by `elong` **and** multiplies by
+/// `inv_w2 = 1/w²`, so a sound early-exit coefficient is
+/// `(1/(MAX_ELONG · WEIGHT_MAX))²` = [`grains::SOUND_PRUNE`] = 0.0682 against
+/// the shipped [`grains::PRUNE`] = 0.0918. Measured over 2,280 in-cavity
+/// lookups:
+///
+/// * **the winning grain never moves** — 0 of 2,280 under the sound prune, and
+///   0 with the early exit removed altogether. At these parameters the
+///   permissive coefficient costs nothing that a viewer sees as a grain.
+/// * **the gap does move** — 66 of 2,280 (2.89%) under the sound prune and 223
+///   (9.78%) with the exit off. The gap is the distance to the *runner-up*,
+///   and a search that stops early can stop before a nearer runner-up turns
+///   up; it feeds the Becke line, whose ramp saturates at
+///   [`super::BECKE_PX`], so most of that difference is below the ink.
+///
+/// So the constant is kept rather than tightened, for one rule and one
+/// measurement: tightening it makes the search visit more cells and would move
+/// those 66 gaps, which is a pixel change and this round moves none — and a
+/// future `PLATE_VERSION` bump that re-freezes the goldens should take
+/// [`grains::SOUND_PRUNE`]. What is *not* claimed is that the permissive value
+/// is sound; it is not, and `PRUNE`'s own documentation says so.
+///
+/// Mutation: `PRUNE` at 0.5 — five times the sound value, which is what an
+/// early exit that ignored the anisotropy entirely would use — fails with
+/// *"the winning grain must not depend on the early exit: 68 of 2280 move
+/// under the sound prune"*, `left: 68, right: 0`.
+#[test]
+fn the_early_exit_is_winner_exact_and_the_prune_is_permissive() {
+    // The measurement first and the definitional checks after it, so a
+    // mutated coefficient is caught by what it *does* rather than by the
+    // arithmetic relating two constants.
+    let ratio = grains::PRUNE / grains::SOUND_PRUNE;
+    let deposit = deposit(&Shape::ordinary());
+    let mut sampled = 0_usize;
+    let mut moved_by_prune = 0_usize;
+    let mut moved_by_exit = 0_usize;
+    let mut gap_by_prune = 0_usize;
+    let mut gap_by_exit = 0_usize;
+    for py in 0..48 {
+        for px in 0..48 {
+            let x = f64::from(px) / 48.0 * deposit.sample_size;
+            let y = f64::from(py) / 48.0 * deposit.sample_size;
+            let depth = deposit.cavity.depth(x, y);
+            if depth.dist <= 0.0 {
+                continue;
+            }
+            let u = ((depth.dist - deposit.depth_min) / deposit.depth_span).clamp(0.0, 1.0);
+            #[allow(clippy::cast_precision_loss)]
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let level = ((u * (deposit.column.levels().len() - 1) as f64) as usize)
+                .min(deposit.column.levels().len() - 1);
+            let zone = deposit.column.zone_of_level(level);
+            let (here, gap) = deposit.grains.at(x, y, zone);
+            let (sound, sound_gap) =
+                deposit
+                    .grains
+                    .at_with(x, y, zone, grains::MAX_RING, grains::SOUND_PRUNE, true);
+            let (none, none_gap) =
+                deposit
+                    .grains
+                    .at_with(x, y, zone, grains::MAX_RING, grains::PRUNE, false);
+            sampled += 1;
+            moved_by_prune += usize::from(here != sound);
+            moved_by_exit += usize::from(here != none);
+            gap_by_prune += usize::from(gap.to_bits() != sound_gap.to_bits());
+            gap_by_exit += usize::from(gap.to_bits() != none_gap.to_bits());
+        }
+    }
+    assert!(sampled > 1_500, "{sampled} in-cavity lookups");
+    eprintln!(
+        "prune: shipped {:.4} against the sound {:.4} (×{ratio:.3}); winner moves on {} \
+         (sound prune) and {} (no exit) of {sampled}; gap moves on {} and {}",
+        grains::PRUNE,
+        grains::SOUND_PRUNE,
+        moved_by_prune,
+        moved_by_exit,
+        gap_by_prune,
+        gap_by_exit
+    );
+    assert_eq!(
+        moved_by_prune, 0,
+        "the winning grain must not depend on the early exit: {moved_by_prune} of {sampled} \
+         move under the sound prune"
+    );
+    assert_eq!(
+        moved_by_exit, 0,
+        "…nor on the exit existing at all: {moved_by_exit} of {sampled}"
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let gap_rate = 100.0 * gap_by_exit as f64 / sampled as f64;
+    assert!(
+        gap_rate < 15.0,
+        "the exit truncates the runner-up search on {gap_rate:.2}% of lookups, which is what \
+         reaches the Becke line"
+    );
+    assert!(
+        gap_by_prune < gap_by_exit,
+        "a tighter prune must truncate less than no prune at all: {gap_by_prune} against \
+         {gap_by_exit}"
+    );
+    // …and the two coefficients are the ones the metric names: the whole of
+    // the difference between them is the weight term the shipped one omits.
+    // Read through `ratio` rather than from the constants directly, so this
+    // is an assertion about the two coefficients and not one clippy can fold
+    // away at compile time.
+    assert!(
+        ratio > 1.0,
+        "the shipped prune is the permissive one: {} against {}",
+        grains::PRUNE,
+        grains::SOUND_PRUNE
+    );
+    assert!(
+        (ratio - grains::WEIGHT_MAX * grains::WEIGHT_MAX).abs() < 1e-12,
+        "the whole of the difference is the weight term: ×{ratio:.3}"
     );
 }
 

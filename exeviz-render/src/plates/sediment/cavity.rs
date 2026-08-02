@@ -320,11 +320,25 @@ impl Cavity {
     /// square root is taken only when a sphere actually improves the running
     /// minimum: `|p − c| − r < best` is `|p − c|² < (best + r)²` whenever
     /// `best + r > 0`, and impossible otherwise, since `|p − c|` cannot be
-    /// negative. That is an exact reformulation over the reals, and in
-    /// floating point it changes the rounding of a *comparison* and never of
-    /// the answer, because the winner's distance is computed the same way
-    /// either way — `the_squared_prune_is_the_naive_minimum` holds the two
-    /// forms bit-identical over a grid.
+    /// negative. Exact over the reals.
+    ///
+    /// **In floating point the safeguard is the margin, not the arithmetic**,
+    /// and an earlier version of this comment got that wrong. The two forms
+    /// are not interchangeable: a comparison that flips picks a *different
+    /// sphere*, so `nx`/`ny` move by O(1) rather than by an ulp, and the two
+    /// disagree outright on a NaN coordinate (`d < best` is false for every
+    /// `d`, while `quadrance >= bound * bound` is also false, so the pruned
+    /// form takes the branch the naive one skips). What makes the rewrite safe
+    /// is that the two predicates are never close to their boundary at any
+    /// point this plate samples: `the_squared_prune_is_the_naive_minimum`
+    /// holds the two forms bit-identical over a grid **and reports the
+    /// tightest relative margin between `|p − c|²` and `(best + r)²` it
+    /// found** — measured **6.129e−6 over 266,240 predicate evaluations**,
+    /// against an `f64::EPSILON` of 2.220e−16. A subject that closed that
+    /// margin would be one with two spheres at exactly equal warped distance,
+    /// and the test is what notices: inserting a duplicate sphere beside its
+    /// original drives the margin to **0.000e0** and fails that assertion
+    /// while the bit-equality assertions still pass.
     #[must_use]
     pub fn depth(&self, x: f64, y: f64) -> Depth {
         let (wx, wy) = self.warped(x, y);

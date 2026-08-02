@@ -91,16 +91,23 @@
 //! `M` −53.4% to −72.1%, `F` +4.24 to +12.83) — the same class as loom and
 //! marbling, and stronger than specimen's or murmuration's 1 of 4.
 //!
-//! **What the ink pair catches here, and what it cannot** (§11.11.5): it fires
-//! 4 of 4 on the two regressions that change *luminance structure* — the
-//! extinction crushed (`depth` −7.95% to −14.70%) and a quarter of the nuclei
-//! (−3.77% to +4.28%) — and it is blind to the ones that change *colour*,
-//! **derivably**: `ink%` and `depth` are differences of Rec.709 luminance and
-//! this plate's palette is computed in chroma. The clearest case is the
-//! plate's own [`DESATURATE`], which is a pull toward the colour's own luma
-//! and therefore leaves `depth` unchanged by construction — mutating it from
-//! 0.22 to 0.60 moves no frozen row. The table, and the two live optics
-//! controls it is measured beside, are in `sediment_corpus`'s
+//! **What the ink pair catches here, and what it cannot** (§11.11.5, where
+//! this is now recorded as the third class of limit): it fires 4 of 4 on the
+//! two regressions that change *luminance structure* — the extinction crushed
+//! (`depth` −7.95% to −14.70%) and a quarter of the nuclei (−3.77% to +4.28%)
+//! — and it is blunt against the ones that change *colour*, **derivably**:
+//! `ink%` and `depth` are differences of Rec.709 luminance and this plate's
+//! palette is computed in chroma.
+//!
+//! Two qualifications, because the first way this was written overstated it.
+//! The plate's own [`DESATURATE`] mixes toward the colour's own **linear**
+//! luma ([`Rgb::saturate`](crate::field::light::Rgb::saturate)), so it is
+//! luminance-preserving in linear light *only* — the pixel the instrument
+//! reads has been through a per-channel tone curve and an sRGB encode, both
+//! non-linear. And the pair is blunt rather than blind: mutating `DESATURATE`
+//! from 0.22 to 0.60 moves no frozen row, but [`Optics::TIE_DYE`], which is
+//! also a chroma-side change, **fails one row of four** at `depth` −1.33%. The
+//! table and the two live optics controls are in `sediment_corpus`'s
 //! `both_normative_optics_rules_move_the_picture`.
 //!
 //! # Cost
@@ -189,8 +196,8 @@ pub const CAP_ZONES: &str = "sediment_zones";
 /// Grain boundaries, Becke lines and band edges are all one-pixel features of
 /// a field that is evaluated rather than drawn, so there is no geometry to
 /// anti-alias and no coverage to compute — the only available filter is more
-/// samples. Two per axis is what makes §7.7's "~50 s at 2048²" the cost it is:
-/// the sample count is `(2·size)²`.
+/// samples. Two per axis is what sets the plate's cost — measured 17.3–20.4 s
+/// at 2048², release — because the sample count is `(2·size)²`.
 pub const SSAA: usize = 2;
 
 /// Probe grid used to find the depth range the frame can actually show.
@@ -306,7 +313,12 @@ impl Plate for Sediment {
         FurnitureMode::None
     }
 
-    /// `CostClass::Slow` (§7.7: ~50 s at 2048², single-threaded).
+    /// `CostClass::Slow`: **17.3–20.4 s** at 2048², single-threaded, on a
+    /// release build, and about 3× that in the `[profile.test]` build the
+    /// golden harness runs in — which is why the class is `Slow` rather than
+    /// `Medium`. §7.7's "~50 s" was the prototype's and PR 21 corrected it;
+    /// see the module documentation for the rewrite that accounts for the
+    /// difference.
     fn cost(&self) -> CostClass {
         CostClass::Slow
     }
@@ -372,9 +384,12 @@ impl Plate for Sediment {
 /// [`Plate::render`] is always [`Optics::SHIPPED`], so nothing about the
 /// shipped picture depends on which binary is in front of it (§7.2.2). The
 /// other two are §7.7's own two named failures, kept as renders rather than as
-/// sentences (§11.8.1 rule 1): a reviewer can look at the oil slick and the
-/// tie-dye, and `sediment_corpus` measures both against the frozen row on
-/// every run.
+/// sentences (§11.8.1 rule 1): a reviewer can look at both, and
+/// `sediment_corpus`'s `both_normative_optics_rules_move_the_picture` measures
+/// each against the frozen row on every run. The names are the prototype's
+/// for the failures they are *aimed* at; what they are worth in the finished
+/// picture is smaller than those names imply, and §7.7 now carries the
+/// measurement rather than the epithet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Optics {
     /// What to do with an interference colour outside the sRGB gamut.
@@ -580,8 +595,9 @@ pub fn deposit_unclamped(features: &Features, opts: &RenderOpts) -> Result<Depos
 }
 
 /// The fraction of a `probe × probe` grid **inside the cavity** whose grain
-/// lookup comes back [`NO_GRAIN`] — §7.7's "whole grid cells go unclaimed", as
-/// a number.
+/// lookup comes back [`NO_GRAIN`] — the statistic that measured §7.7's
+/// retracted "whole grid cells go unclaimed", and reads 0.000% with the clamp
+/// and 0.000% without it.
 #[must_use]
 pub fn unclaimed_fraction(deposit: &Deposit, probe: usize) -> f64 {
     let levels = deposit.column.levels().len();
@@ -777,8 +793,9 @@ fn shade(
     if index == NO_GRAIN {
         // Unreachable while the spacing clamp holds (§7.7, `grains`), and a
         // plausible colour is far less visible than a flat patch if it ever is
-        // not: `the_spacing_clamp_is_what_keeps_every_cell_claimed` is what
-        // says the branch is dead at the shipped constants.
+        // not: `the_spacing_clamp_fires_rarely_and_the_frame_is_claimed_
+        // either_way` is what says the branch is dead at the shipped
+        // constants, with the clamp and without it.
         let colour = chart.lookup(band.gamma);
         return colour.scale(0.4 * band.bright * seam);
     }

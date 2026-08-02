@@ -332,16 +332,25 @@ fn country_rock(features: &Features, opts: RenderOpts) -> exeviz_render::Pixmap 
 /// | tie dye | 29.6–32.7%, mean 4.4–6.4 codes | fails **1** of 4 (`depth` −0.06% to −1.33%) | passes 4 of 4 |
 ///
 /// **And the reason is derivable rather than accidental, which is why it is
-/// stated here instead of being tuned away.** `ink%` and `depth` are
-/// differences of Rec.709 *luminance* (§11.11.1, `flatness::luma`), and both
-/// of these rules are **chromaticity** rules: desaturating toward the white
-/// point and modulating a retardation both move a colour largely along
-/// constant-luminance directions. The clearest case is the plate's own 22%
-/// desaturation, which is [`Rgb::saturate`](exeviz_render::field::light::Rgb::saturate)
-/// — a pull toward the colour's own luma — and therefore leaves `depth`
-/// *exactly* unchanged: mutating `DESATURATE` from 0.22 to 0.60 moves no row
-/// at all. A luminance instrument cannot see a chroma change, and this plate's
-/// palette is computed in chroma.
+/// stated here instead of being tuned away** — §11.11.5 now carries it as a
+/// third class of limit beside cartography's measured one and marbling's
+/// geometric one. `ink%` and `depth` are differences of Rec.709 *luminance*
+/// (§11.11.1, `flatness::luma`), and both of these rules are **chromaticity**
+/// rules: desaturating toward the white point and modulating a retardation
+/// both move a colour largely along constant-luminance directions.
+///
+/// Two qualifications, because the first way this was written overstated it:
+///
+/// * the plate's own 22% desaturation is
+///   [`Rgb::saturate`](exeviz_render::field::light::Rgb::saturate), a pull
+///   toward the colour's own luma, and that is exactly luminance-preserving in
+///   **linear** light only — the pixel this instrument reads has been through
+///   a per-channel tone curve and an sRGB encode. Mutating `DESATURATE` from
+///   0.22 to 0.60 moves no frozen row, which is the near-invariance; it is not
+///   an identity.
+/// * the pair is **blunt, not blind**: the tie-dye is a chroma-side change and
+///   it fails one row of four, at `depth` −1.33%. A chroma regression here
+///   lands within a factor of a few of the ±1% band rather than at zero.
 ///
 /// **Where the ink pair does have grip on this plate**, measured by mutating
 /// shipped constants and running the gate and the pair together (the method

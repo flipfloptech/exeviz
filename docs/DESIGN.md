@@ -1504,9 +1504,21 @@ Six stages, each a physical process whose parameters — and only whose paramete
 
 **2. The stratigraphic column.** File offset 0 is the cavity wall; EOF is the last thing to crystallise. One monotone offset→depth map, segmented three ways. **Zones** are merged sections (≤ 11; sections thinner than `file_size/60` merge into their predecessor and hand it their kind if they are the largest contributor), each given depth thickness ∝ `bytes^0.62` — a deliberate reparameterisation, because linear thickness gives **69.2% of the radius to `.text` on `/usr/bin/ls`** — 49.2% on `kernel32.dll` and 52.3% on `bat`, and up to 92.6% on the committed corpus, which is the spread PR 21 measured behind the round "70%" this line used to state as a law — and crushes the other sections into a rim frill. **Crystals never cross a zone boundary**, and that plus a two-level darkening is what makes a section boundary an **unconformity** rather than a change of paint. **Levels** resample the column at roughly one level per pixel of radial depth, each carrying `EntropyCurve::mean_q` over its byte range, the dominant `ByteClass` from a walk of the RLE class map, and that class's share (its *purity*). **Bands** are a change-point segmentation of the levels: a new band at a zone change, a class change, an entropy step > 44 (0.086 bit), or after 11 levels — so band thickness is irregular *because the file is*, which is what stops the banding looking printed. The entropy curve is **detrended** against a ±26-level moving average and scaled by its own MAD; this matters more than anything else in the column, because absolute entropy inside `.text` is nearly flat and produces no banding at all while the local deviation is where the rhythm lives.
 
-**3. Nucleation and competitive growth.** Nuclei are thrown at a jittered 4.5 px grid and kept with probability `(grid/spacing)²`, where `spacing = (100 − 52·entropy) × (1 + 1.5·u²) × patchiness(x, y)`. Entropy sets nucleation density (packed regions nucleate readily and crystallise fine; padding nucleates rarely and grows coarse); `(1 + 1.5u²)` is **geometric selection**, coarsening grains inward because the ones that win the race to the middle are the ones that get wide; `patchiness` is a slow noise field giving coarse and fine domains so the mosaic never reads as a tiling. Growth is an **anisotropic, multiplicatively weighted Voronoi partition restricted to the nucleus's own zone** — `d² = ((Δ·n)/e)² + (Δ·t)²`, scaled by `1/w²`, with `n` the local growth direction (radial from the nearest bulge), `e` the elongation 1.1–3.3 from the band's fibrosity, `w` a per-grain weight — which gives the palisade fabric of a botryoidal crust and the radial fans around each eye. The sample point is offset by a small two-scale warp before lookup, so boundaries are **sutured curves** rather than the straight chords of a plain Voronoi diagram. Grain spacing is clamped to the nearest-nucleus search radius, which is what keeps the ring search's early exit exact. **The consequence this line used to claim for removing the clamp — "whole grid cells go unclaimed and render as flat dark rectangles at the frame edge" — does not survive re-measurement at the shipped constants** (§11.8.1 rule 4): PR 21 grows both partitions and reads **0.000% of the frame unclaimed either way**, because the spacing a cell can ask for tops out near 310 reference px while cells at ordinary spacings in the neighbourhood still claim the point. What the clamp measurably does is clip the tail of the spacing distribution, on 15–20% of cells.
+**3. Nucleation and competitive growth.** Nuclei are thrown at a jittered 4.5 px grid and kept with probability `(grid/spacing)²`, where `spacing = (100 − 52·entropy) × (1 + 1.5·u²) × patchiness(x, y)`. Entropy sets nucleation density (packed regions nucleate readily and crystallise fine; padding nucleates rarely and grows coarse); `(1 + 1.5u²)` is **geometric selection**, coarsening grains inward because the ones that win the race to the middle are the ones that get wide; `patchiness` is a slow noise field giving coarse and fine domains so the mosaic never reads as a tiling. Growth is an **anisotropic, multiplicatively weighted Voronoi partition restricted to the nucleus's own zone** — `d² = ((Δ·n)/e)² + (Δ·t)²`, scaled by `1/w²`, with `n` the local growth direction (radial from the nearest bulge), `e` the elongation 1.1–3.3 from the band's fibrosity, `w` a per-grain weight — which gives the palisade fabric of a botryoidal crust and the radial fans around each eye. The sample point is offset by a small two-scale warp before lookup, so boundaries are **sutured curves** rather than the straight chords of a plain Voronoi diagram. Grain spacing is clamped to the nearest-nucleus search radius: it clips the tail of the spacing distribution — on 13–40% of cells across the corpus — so that the spacing a cell may *ask* for stays inside the window the search can reach. **Two consequences this line has claimed for it do not survive measurement at the shipped constants** (§11.8.1 rule 4), and both corrections are PR 21's, the second of them made while fixing the first:
 
-**4. Crossed-polars optics — where the beauty is, and it is computed.** A birefringent grain of retardation Γ between crossed polars transmits `I(λ) = sin²(2θ)·sin²(πΓ/λ)`. Integrating that against the CIE 1931 observer over 385–730 nm and converting to sRGB **is** the Michel-Lévy chart: grey → white → straw → orange → first-order red → violet → vivid second-order blues and greens → progressively paler high orders. The observer uses the Wyman–Sloan–Shirley multi-lobe Gaussian fit so the table is self-contained; a 3,072-entry lookup covers Γ ∈ [0, 3400] nm. Two rules are normative: **out-of-gamut colours desaturate toward the white point, never clip** (clipping a negative channel *raises* saturation: measured on the 450 of 3,072 chart entries that leave the gamut, clipping raises the chromaticity distance from the white point on **every one of them**, by 3.9% on the mean); and **every retardation modulation is additive in nanometres, never a percentage** (the hue cycle has a fixed period in Γ, so a ±20% swing walks 3.5× as much colour at third order as at first, where an additive nudge walks 1.3×). **What both rules are worth in the finished picture is smaller than the prototype's report implied, and PR 21 measured it rather than repeating it** (§11.8.1 rule 4): rendering the same subject with the gamut rule off moves 2.9–7.8% of pixels by a mean of 3–5 codes, and with the modulation rule off, 30–43% by a mean of 3.4–3.7. Both are real, both move every pixel golden, and neither is the "oil slick" or the "tie-dye stage" the prototype's own notes describe — those describe a plate whose other parameters were also being changed. The rules stay normative because they are *right*, not because turning one off wrecks the sheet.
+* *"without the clamp, whole grid cells go unclaimed and render as flat dark rectangles at the frame edge"* — the unclamped control reads **0.000% of the frame unclaimed, either way**, because the spacing a cell can ask for tops out near 310 reference px while neighbouring cells at ordinary spacings still claim the point;
+* *"which is what keeps the ring search's early exit exact"* — **the search is not exact, and the window rather than the exit is why**. Against an exhaustive same-zone scan, **25 of 2,280 in-cavity lookups (1.096%)** are answered by a grain that is not the nearest; disabling the early exit leaves that at 25 and widening the window from 6 rings to 24 drops it to 2. The exit's own coefficient is 1.35× more permissive than the anisotropic weighted metric justifies (0.0918 against a sound 0.0682) and at these parameters it changes **no winning grain at all** — 0 of 2,280 under either the sound coefficient or no exit — while it does truncate the runner-up search, and therefore the Becke-line gap, on 9.78% of lookups. The permissive value ships because tightening it moves pixels and is a `PLATE_VERSION` event; the plate's own `PRUNE` documentation says so and names the sound value.
+
+That the partition is approximate is a property of the plate rather than a defect in it: `Grains::at` *is* the render, so the windowed answer is the picture, and widening the window changes every pixel to move a boundary sliver between two adjacent grains.
+
+**4. Crossed-polars optics — where the beauty is, and it is computed.** A birefringent grain of retardation Γ between crossed polars transmits `I(λ) = sin²(2θ)·sin²(πΓ/λ)`. Integrating that against the CIE 1931 observer over 385–730 nm and converting to sRGB **is** the Michel-Lévy chart: grey → white → straw → orange → first-order red → violet → vivid second-order blues and greens → progressively paler high orders. The observer uses the Wyman–Sloan–Shirley multi-lobe Gaussian fit so the table is self-contained; a 3,072-entry lookup covers Γ ∈ [0, 3400] nm. Two rules are normative: **out-of-gamut colours desaturate toward the white point, never clip** (clipping a negative channel *raises* saturation: measured on the 450 of 3,072 chart entries that leave the gamut, clipping raises the chromaticity distance from the white point on **every one of them**, by 3.9% on the mean); and **every retardation modulation is additive in nanometres, never a percentage** (the hue cycle has a fixed period in Γ, so a ±20% swing walks 3.5× as much colour at third order as at first, where an additive nudge walks 1.3×). **What both rules are worth in the finished picture is smaller than the prototype's report implied, and PR 21 measured it rather than repeating it** (§11.8.1 rule 4). Rendering the four fast-set fixtures at 512² with each rule off, against the same plate with both on — the numbers `sediment_corpus`'s `both_normative_optics_rules_move_the_picture` reprints on every run:
+
+| rule off | content pixels moved ≥ 2 codes | mean move | worst |
+|---|---|---|---|
+| the gamut rule (clip instead of desaturate) | **3.40–11.76%** | 6.17–9.88 codes | 18.22–19.01 |
+| the modulation rule (percentage instead of nanometres) | **29.57–32.69%** | 4.41–6.39 codes | 39.16–51.64 |
+
+Both are real and both move every pixel golden; neither is the "oil slick" or the "tie-dye stage" the prototype's own notes describe, which describe a plate whose other parameters were also being changed. The rules stay normative because they are *right*, not because turning one off wrecks the sheet.
 
 | Γ driver | effect |
 |---|---|
@@ -2330,6 +2342,23 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    *nearly vacuous* assertion: girih shipped one that filtered self-intersecting faces to
    positive-area ones, which hid 62 of 62 defects at `m` = 4 and passed every day until someone
    reverted the fix.
+   **And the rule PR 21 added, which is rule 1 applied to this document rather
+   than to a test: a sentence written to *replace* a falsified one is itself a
+   claim, and gets the same treatment — measured at the shipped constants, and
+   its numbers carried into every place that repeats them.** Five design
+   claims have now been falsified by measurement (orrery's coastline,
+   murmuration's collapse, loom's tweed, marbling's "fewer is blobs",
+   sediment's unclaimed cells); PR 21 is the first whose *replacements* needed
+   correcting in turn, and twice. Its clamp sentence was rewritten to rest on
+   "which is what keeps the ring search's early exit exact", which a
+   brute-force scan then falsified — the search is inexact at 1.096% of
+   lookups and the *window* rather than the exit is why — and its two optics
+   magnitudes were measured correctly into the PR notes and copied into §7.7
+   in a stale form, wrong in all four ranges. Neither was carelessness in the
+   measuring; both were a correction applied to the headline and not to the
+   module documentation, the `cost()` note and the two test names still
+   quoting the retracted version. A replacement claim is a claim.
+
 2. **A test is named for the mechanism it defends, and only that one.** Two guards that fail
    differently need two tests: girih's `C(q,2)` completeness guard is caught by its consequence (two
    tiles at one centroid) and its stray-line guard is not, so the second gets a direct unit test on a
@@ -2879,6 +2908,45 @@ first when the pair does not move; it does not say the pair may be skipped, and
 a plate that reasons its way to this conclusion owes the measurement anyway —
 because the residual is what says the second premise is load-bearing rather
 than decorative.
+
+**A third class, and it is about the instrument rather than about the plate.**
+Cartography's limit is measured and marbling's is derivable from what the
+plate does; sediment's is derivable from what the *pair* is. `ink%` and
+`depth` are differences of Rec.709 **luminance** (§11.11.1), and sediment's
+palette is computed in **chroma** — the Michel-Lévy chart is a locus that
+moves largely across constant luminance (§7.7, §7.2.5). So a regression that
+changes colour and not brightness is one this instrument is built not to see,
+and PR 21 measured both halves of that on the four frozen rows:
+
+| sediment regression | flatness gate | ink pair, at ±1% |
+|---|---|---|
+| extinction crushed (`EXTINCTION_FLOOR` 0.032 → 0.40) | passes 4 of 4 | **fails 4 of 4**: `depth` −7.95% to −14.70% |
+| a quarter of the nuclei (`NUCLEATION_GRID_PX` 4.5 → 9.0) | passes 4 of 4 | **fails 4 of 4**: `depth` −3.77% to +4.28% |
+| the Becke lines off (`BECKE_FLOOR` 0.20 → 1.00) | passes 4 of 4 | passes — the line is 0.375 px wide at 512² |
+| chroma pulled to luma (`DESATURATE` 0.22 → 0.60) | passes 4 of 4 | **passes — the near-invariance this class is about** |
+| §7.7's gamut rule off (`Optics::OIL_SLICK`, a live control) | passes 4 of 4 | passes: `depth` −0.14% to −0.93% |
+| §7.7's modulation rule off (`Optics::TIE_DYE`, a live control) | passes 4 of 4 | fails **1** of 4: `depth` −1.33% on the codegen fixture |
+
+Two things about that table are corrections to the first way it was written,
+and both matter to anyone reaching for this argument again:
+
+* **"Luminance-preserving by construction" is true in *linear* light and only
+  there.** `Rgb::saturate` mixes toward the colour's own linear luma, so the
+  linear luminance is exactly invariant — but the pixel the instrument reads
+  has been through a per-channel tone curve and an sRGB encode, both
+  non-linear, so the *coded* luminance moves a little. The class is a
+  near-invariance, not an identity.
+* **And the residual is about one band's worth**, which is the same shape as
+  marbling's 0.22%/0.38% residual against ±1%: the modulation rule is a
+  chroma-side change and it *does* fail one row of four, at `depth` −1.33%. A
+  chroma-side regression on this plate lands within a factor of a few of the
+  band rather than at zero, so the pair is blunt here and not blind.
+
+No third instrument is proposed for this class, and the reason is the sentence
+below rather than resignation: the pair still fires 4 of 4 on both
+luminance-structural regressions, so the freeze is not vacuous, and every one
+of the six regressions above moves between 3.4% and 32.7% of the frame — which
+is to say every one of them moves eleven pixel hashes.
 
 **And the sentence that makes the whole arrangement honest: the pixel golden
 remains the primary detector.** Any change that moves a pixel moves a hash,

@@ -1341,8 +1341,9 @@ struct Grid {
 /// count array is `dim³` `u32`s, so an unbounded axis is an unbounded
 /// allocation on a hostile input. At 128 the ceiling is 8.4 MB and the flock
 /// would have to span 128 neighbour radii — 435 mean spacings, more than 20×
-/// what containment allows — to reach it. `the_neighbour_grid_never_clamps`
-/// measures the real dimensions.
+/// what containment allows — to reach it.
+/// `the_neighbour_grid_never_clamps_on_a_flock_containment_allows` measures the
+/// real dimensions.
 pub(super) const MAX_GRID_DIM: i64 = 128;
 
 impl Grid {

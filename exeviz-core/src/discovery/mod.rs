@@ -31,8 +31,11 @@
 //!    `BTreeMap`/`BTreeSet` worklists, `Vec`s walked in table order. There is
 //!    no rayon in this module and no `HashMap` in the crate (§10 mechanism 3).
 //!
-//! `discovery_is_flag_independent` in `tests.rs` asserts the result rather
-//! than the mechanism, on every fixture and on hand-built images.
+//! Two tests assert the result rather than the mechanism:
+//! `phase_1_does_not_depend_on_the_prologue_scan_flag` in `tests.rs`, on
+//! hand-built images, and `the_prologue_scan_flag_moves_no_canonical_function`
+//! in `tests/analysis_pipeline.rs`, on every fixture through the public
+//! pipeline.
 //!
 //! # Bounded work, not just bounded output (§9.6)
 //!

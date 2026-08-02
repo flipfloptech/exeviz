@@ -42,7 +42,8 @@ pub const ZONE_SELECTION_ORDER: &str = "(section bytes desc, index asc)";
 /// The exponent is a monotone map, so it preserves the order and the relative
 /// rank of the sections; what it changes is how much of the *radius* the
 /// largest one is allowed to own. §7.7's "70%" is a claim about real subjects
-/// at the linear exponent, and `the_linear_thickness_gives_the_radius_away`
+/// at the linear exponent, and
+/// `the_thickness_exponent_gives_the_rim_its_radius_back_on_every_fixture`
 /// measures it on the corpus rather than repeating it.
 pub const THICKNESS_EXPONENT: f64 = 0.62;
 

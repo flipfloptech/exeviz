@@ -466,8 +466,19 @@ const TITLE_MARGIN: f64 = 0.09;
 /// Both halves are needed and the second is the one the prototype was missing:
 /// its title was set at a fixed 30 px and `elf64-x86_64-pie-unstripped.elf` ran
 /// a third of the way out of the panel on both sides, straight over the
-/// coastline. `the_cartouche_title_is_fitted_to_its_panel` sweeps the filename
-/// lengths a real subject can produce.
+/// coastline.
+///
+/// **The second half is untested, and this sentence claimed otherwise.** It
+/// cited a sweep called the_cartouche_title_is_fitted_to_its_panel — spelled
+/// without backticks here because it is a retracted name rather than a
+/// citation — and no test of that or of any other name exists. Measured:
+/// `fitted_title` is named at exactly two places in the tree, this definition
+/// and the one call in [`cartouche`], so nothing drives it at a second filename
+/// length and its only cover is whichever names the golden fixtures happen to
+/// carry. PR 22b's stale-citation check found the citation; the claim is
+/// withdrawn here rather than repaired, because the §11.8.1 rule 5 sweep over
+/// the lengths a real subject can produce is a test to write and a lint PR is
+/// not where it gets written. **It is owed.**
 fn fitted_title(title: &str, width: f64, scale: f64) -> (String, Type) {
     let text = caps(&crate::font::middle_truncate(title, TITLE_CHARS));
     let available = width * (1.0 - 2.0 * TITLE_MARGIN);

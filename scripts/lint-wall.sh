@@ -14,7 +14,11 @@
 #   4. no crate source names the two blend modes §2.3 puts off-limits;
 #   5. one bounded name reader in the container parser (§4.1);
 #   6. no plate reaches into another plate's module, and no foundation module
-#      reaches into a plate at all (§7.2.6).
+#      reaches into a plate at all (§7.2.6);
+#   7. one luminance convention, spelled in one place (§11.11.1);
+#   8. every identifier-shaped citation in the tree's prose names something
+#      the tree's code actually contains (§11.8.1 rule 1), asserted against
+#      tests/lint-wall/citations.rs in both directions.
 #
 # Check 4 is a source scan rather than a clippy.toml entry because clippy
 # cannot express it: `disallowed_types`/`disallowed_methods` reject enum
@@ -273,9 +277,212 @@ else
     echo "lint-wall: ok: one luminance convention, spelled in one place"
 fi
 
+# --- 8. a citation names something that exists (§11.8.1 rule 1) -------------
+# "A quoted figure that no longer exists in the tree is a stale citation, which
+# is the failure one grade below a stale claim." Nothing enforced that, and it
+# went wrong in three consecutive plate PRs; review caught each one by hand.
+# A stale citation sends the next reader to something that is not there, and it
+# usually means the *claim* beside it was not re-checked either — the four
+# `the_ink_this_plate_lays_down_is_frozen` citations this check first found
+# also carried the instrument's band as ±5% where the constant is 0.01.
+#
+# The rule: a backticked identifier in prose must name something the tree's
+# **code** contains. Both halves of that are deliberate.
+#
+# *Prose* is every comment — `///`, `//!`, `//`, `/* */`, and the tail of a
+# line whose head is code — plus every tracked `.md`. *Code* is everything
+# else, and it is scanned as words rather than as definitions: a citation
+# resolves against a `fn`, a `struct`, a `const`, a field, a method this tree
+# calls, a `mod`, a macro or an enum variant, without the check having to know
+# which. That is what keeps the false-positive rate at zero.
+#
+# The throwaway prototype this replaces resolved against `fn` names alone.
+# Re-run tree-wide it knows 2,096 names and reports **54 distinct** unresolved
+# ones, of which **7** are defects and **47** are not: a doc comment
+# legitimately cites JSON field names (`opclass_mix_b64`), `exeviz:caps` keys
+# (`carto_routes`), lint names (`unreachable_pub`), test *files*
+# (`interference_corpus`), upstream APIs (tiny-skia's `scalar_cube_root`) and
+# APIs this tree deliberately refuses to call (`object`'s `name_from_pointer`,
+# named four times by §4.1's own prohibition). None of those is a citation of a
+# test, and every one of them appears in this tree's code — so resolving
+# against code rather than against definitions removes the noise instead of
+# suppressing it, and it costs nothing: the shipped check reports 11 distinct
+# unresolved names, and all 11 are defects.
+#
+# The shape threshold — **three underscores**, i.e. four words or more — is
+# the other half, and it is measured rather than guessed. It is the shape of
+# this project's test names: 1,142 of the 1,174 `#[test]` functions in the
+# tree, 97.3%, are spelled that way, and it is the class that actually went
+# stale (loom, sediment, interference). Relaxing it to two underscores adds
+# one real defect and seven false ones — `solve_cubic_poly` and
+# `scalar_cube_root` inside tiny-skia, `treat_as_hairline`,
+# `uncompressed_latin1_text` in the `png` crate, two clippy lint names, and
+# `name_from_pointer` — which is an allowlist longer than the defects it buys,
+# and §11.8.1's own reasoning says a narrow check that holds beats a broad one
+# that gets suppressed. The one it misses is recorded rather than hidden:
+# `Descent::find_table_base` (the method is `find_table`), fixed in this PR and
+# not defended by this check.
+#
+# There is deliberately **no allowlist**, and the escape hatch is a convention
+# rather than a list: a name that is *meant* not to exist — one a comment is
+# proposing, or one it is quoting as retracted — is spelled **without
+# backticks**, which is also how it stops looking like a citation to a reader.
+# The tree already does that for retracted prose (murmuration's tests quote
+# §7.15's withdrawn sentence verbatim, introduced by "§7.15 said, before this
+# PR amended it"), and cartography's `fitted_title` now does it for a withdrawn
+# test name. `citation_exempt` below exists for the case that convention cannot
+# cover — a backticked name that must stay backticked and must not exist — and
+# it is empty, because on 307 citations nothing needed it. Adding to it is a
+# deliberate act, the same one check 5's exemption list is.
+#
+# The file list comes from `git ls-files`: the wall judges what is committed,
+# so an untracked scratch note is not held to the rule and a tracked file
+# cannot be missed by a `find` that forgot a directory.
+#
+# The awk below is POSIX — no `gensub`, no `length(array)`, no `delete` — since
+# `awk` is mawk on the ubuntu-24.04 runner and gawk on most developer machines.
+# Checked rather than assumed: it prints byte-identical output under `gawk`,
+# `gawk --posix` and `gawk --traditional`.
+citation_exempt=""
+
+cat >"$tmp/citations.awk" <<'AWK'
+# Split each line into code and prose, harvest identifiers from the code of
+# every file but the fixture, and judge every backticked identifier in the
+# prose of either the whole tree (`scan_only` empty, fixture excluded) or the
+# fixture alone (`scan_only` = the fixture).
+function harvest(s,   n, a, i) {
+    n = split(s, a, /[^A-Za-z0-9_]+/)
+    for (i = 1; i <= n; i++)
+        if (a[i] != "")
+            known[a[i]] = 1
+}
+BEGIN {
+    n = split(exempt, e, " ")
+    for (i = 1; i <= n; i++)
+        if (e[i] != "")
+            exempted[e[i]] = 1
+}
+FNR == 1 {
+    inblock = 0
+    rust = (FILENAME ~ /\.rs$/)
+}
+{
+    prose = $0
+    if (rust) {
+        code = $0
+        prose = ""
+        if (inblock) {
+            i = index(code, "*/")
+            if (i > 0) {
+                prose = substr(code, 1, i - 1)
+                code = substr(code, i + 2)
+                inblock = 0
+            } else {
+                prose = code
+                code = ""
+            }
+        }
+        i = index(code, "//")
+        if (i > 0) {
+            prose = prose " " substr(code, i)
+            code = substr(code, 1, i - 1)
+        }
+        while ((i = index(code, "/*")) > 0) {
+            rest = substr(code, i + 2)
+            j = index(rest, "*/")
+            if (j > 0) {
+                prose = prose " " substr(rest, 1, j - 1)
+                code = substr(code, 1, i - 1) " " substr(rest, j + 2)
+            } else {
+                prose = prose " " rest
+                code = substr(code, 1, i - 1)
+                inblock = 1
+                break
+            }
+        }
+        # A fixture that is deliberately stale may not vouch for itself.
+        if (FILENAME != fixture)
+            harvest(code)
+    }
+    if (scan_only == "") {
+        if (FILENAME == fixture)
+            next
+    } else if (FILENAME != scan_only) {
+        next
+    }
+    while (match(prose, /`[^`]+`/)) {
+        token = substr(prose, RSTART + 1, RLENGTH - 2)
+        prose = substr(prose, RSTART + RLENGTH)
+        sub(/\(\)$/, "", token)     # `some_test()` cites `some_test`
+        sub(/^.*::/, "", token)     # `a::b::some_test` likewise
+        if (token !~ /^[a-z][a-z0-9_]*$/)
+            continue
+        if (gsub(/_/, "_", token) < min_underscores)
+            continue
+        checked++
+        where[++found] = FILENAME ":" FNR
+        cited[found] = token
+    }
+}
+END {
+    for (i = 1; i <= found; i++)
+        if (!(cited[i] in known) && !(cited[i] in exempted))
+            printf "%s: `%s`\n", where[i], cited[i]
+    printf "@@ %d\n", checked
+}
+AWK
+
+citation_fixture=tests/lint-wall/citations.rs
+mapfile -t citation_files < <(git ls-files -- '*.rs' '*.md')
+# A failure inside a process substitution does not reach `set -e`, and awk with
+# no file operands reads stdin — which would hang the wall rather than fail it.
+if [ "${#citation_files[@]}" -lt 2 ]; then
+    fail "the citation check found ${#citation_files[@]} file(s) to read; \`git ls-files\` is how it enumerates the tree, so this has to run inside the checkout"
+    citation_files=(/dev/null)
+fi
+run_citations() {
+    awk -v min_underscores=3 -v exempt="$citation_exempt" \
+        -v fixture="$citation_fixture" -v scan_only="$1" \
+        -f "$tmp/citations.awk" "${citation_files[@]}"
+}
+
+citation_out=$(run_citations "")
+citation_count=${citation_out##*@@ }
+citation_hits=$(grep -v '^@@ ' <<<"$citation_out" || true)
+if [ -n "$citation_hits" ]; then
+    fail "a citation names something this tree does not contain (§11.8.1 rule 1 — a quoted name that no longer exists sends the next reader to nothing, and usually means the claim beside it was not re-checked either):"$'\n'"$citation_hits"
+else
+    echo "lint-wall: ok: $citation_count citations name something that exists"
+fi
+
+# The fixture, in both directions: every stale citation in it is flagged with
+# its file, its line and its name, and every live one beside it is not. The
+# second half is what says the check is not simply flagging everything — it is
+# `allowed.rs`'s job, done for this check.
+expected_citations=(
+    "$citation_fixture:57: \`the_ink_this_plate_lays_down_is_frozen\`"
+    "$citation_fixture:61: \`the_tiling_covers_its_disc_without_gaps\`"
+    "$citation_fixture:64: \`a_test_this_fixture_invented_and_nobody_ever_wrote\`"
+    "$citation_fixture:67: \`registry_is_never_empty\`"
+)
+fixture_out=$(run_citations "$citation_fixture")
+fixture_count=${fixture_out##*@@ }
+fixture_hits=$(grep -v '^@@ ' <<<"$fixture_out" || true)
+for want in "${expected_citations[@]}"; do
+    if ! grep -qxF -- "$want" <<<"$fixture_hits"; then
+        fail "the stale-citation check did not fire on its own fixture: $want"
+    fi
+done
+fixture_found=$(grep -c . <<<"$fixture_hits" || true)
+if [ "$fixture_found" -ne "${#expected_citations[@]}" ]; then
+    fail "tests/lint-wall/citations.rs produced $fixture_found flags, not ${#expected_citations[@]} — a live citation in it went stale, or the check became over-broad:"$'\n'"$fixture_hits"
+else
+    echo "lint-wall: ok: the fixture's ${#expected_citations[@]} stale citations fire and its $((fixture_count - fixture_found)) live ones do not"
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "lint-wall: $failures check(s) failed" >&2
     exit 1
 fi
 
-echo "lint-wall: all checks passed (${#expected[@]} diagnostics asserted)"
+echo "lint-wall: all checks passed ($((${#expected[@]} + ${#expected_citations[@]})) diagnostics asserted)"

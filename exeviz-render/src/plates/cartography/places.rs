@@ -450,8 +450,10 @@ pub(super) const CAP_ROUTES: &str = "carto_routes";
 ///
 /// Not a §12.3 cap. A lane is a line across open water and the water is a
 /// fixed share of the sheet, so past a few dozen they read as hatching rather
-/// than as trade; `the_unreported_caps_are_bounded_and_measured` reports where
-/// the subjects actually sit.
+/// than as trade; `the_legibility_bounds_are_bounded_and_measured` reports
+/// where the subjects actually sit, and
+/// `cartography_corpus`'s `the_legibility_bounds_binding_rate_over_the_corpus`
+/// gives the per-fixture rows.
 pub(super) const MAX_SEA_LANES: usize = 38;
 
 /// §7.10: "heaviest **4%** double-ruled as trunk roads".

@@ -556,8 +556,8 @@ impl Census {
 ///
 /// `opts` is deliberately **not** a parameter: nothing in the score reads
 /// [`RenderOpts`], so this plate's answer to every §12.3 question is the same
-/// at 512² and at 8192², and `the_score_does_not_depend_on_the_canvas_size` is
-/// what says so rather than this sentence.
+/// at 512² and at 8192², and `the_cap_report_is_a_constant_at_every_canvas_size`
+/// is what says so rather than this sentence.
 ///
 /// # Errors
 /// As [`Plate::render`].

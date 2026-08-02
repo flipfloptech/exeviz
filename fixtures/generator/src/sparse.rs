@@ -34,8 +34,9 @@
 //! it: pass one sizes the bodies (every template is a constant length by
 //! construction), pass two writes them with real displacements. There are no
 //! inputs, so two calls produce the same bytes — which `corpus_is_deterministic`
-//! asserts for the corpus as a whole, and which `the_two_passes_agree` asserts
-//! for the sizing itself.
+//! asserts for the corpus as a whole, and which
+//! `the_two_passes_agree_and_the_blob_is_deterministic` asserts for the sizing
+//! itself.
 
 /// How many function bodies the sparse `.text` holds.
 ///

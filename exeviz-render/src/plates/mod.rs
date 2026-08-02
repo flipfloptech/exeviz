@@ -151,7 +151,8 @@ pub fn find(id: &str) -> Option<PlateRef> {
 ///
 /// # Panics
 /// Never in a shipping build: the registry is a compile-time constant with at
-/// least one entry, and `registry_is_never_empty` holds that.
+/// least one entry, and `registry_is_never_empty_and_the_default_is_its_head`
+/// holds that.
 #[must_use]
 pub fn default() -> PlateRef {
     *REGISTERED

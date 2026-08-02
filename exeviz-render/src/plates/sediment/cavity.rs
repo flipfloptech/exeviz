@@ -268,7 +268,7 @@ impl Cavity {
     /// physically prior object and it is a *worse* control, because §7.7's own
     /// Authored list makes the crop and the wall's position house style rather
     /// than the binary's — and because the measurement says so:
-    /// `the_ground_is_the_cavity_rather_than_the_country_rock` reads this one
+    /// `the_freeze_is_not_satisfied_by_this_plates_own_ground` reads this one
     /// against the freeze at **0 of 4** rows and the shipped ground at 4 of 4.
     /// A fine-grained aggregate at 3 output pixels per grain is the noisiest
     /// thing this plate can draw, so a freeze against it could never notice

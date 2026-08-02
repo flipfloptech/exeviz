@@ -645,9 +645,9 @@ fn covered_by_a_tile(panel: &Panel, point: Point) -> bool {
 /// 1.8× radius so the focus search has somewhere to look — and it is *ragged*
 /// for the last few tile edges before that radius, because a tile is kept only
 /// when its centroid falls inside. Neither of the two area tests notices that:
-/// `the_tiling_covers_its_disc_without_gaps` passes at 80% of the disc, which
-/// is already the rim shortfall, and the strap coverage test measures the same
-/// rim.
+/// `the_tiling_covers_its_disc_up_to_its_ragged_rim` passes at 80% of the
+/// disc, which is already the rim shortfall, and the strap coverage test
+/// measures the same rim.
 ///
 /// So this one samples the **visible window** — the field square, rotated as
 /// the panel is and centred on the focus the composition chose — and asserts

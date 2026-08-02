@@ -71,7 +71,7 @@ const MAX_JUMP_TABLE_ENTRIES: usize = 4_096;
 /// [`Budget::lookback`] rather than being free.
 const JUMP_TABLE_LOOKBACK: usize = 16;
 
-/// One decoded instruction plus the operand facts [`Descent::find_table_base`]
+/// One decoded instruction plus the operand facts [`Descent::find_table`]
 /// matches on.
 #[derive(Debug, Clone, Copy)]
 struct Step {

@@ -358,7 +358,8 @@ fn a_code_tier_plate_declines_an_input_with_no_code() {
 /// by putting five plausible regressions through the gate's own rule, and the
 /// answer is none: all five pass. That table is the evidence behind
 /// §11.11.5's new paragraph and behind this plate shipping a second frozen
-/// instrument ([`the_ink_this_plate_lays_down_is_frozen`]) that catches them.
+/// instrument ([`the_ink_freeze_catches_what_the_flatness_pair_sleeps_through`])
+/// that catches them.
 ///
 /// Mutation: pointing the control at `Murmuration.render` instead of
 /// `render_ground` — a control that is the thing it controls — fails with
@@ -470,8 +471,9 @@ fn the_freeze_is_not_satisfied_by_this_plates_own_ground() {
 ///
 /// One list, used by the gate-grip half of
 /// [`the_freeze_is_not_satisfied_by_this_plates_own_ground`] and by
-/// [`the_ink_this_plate_lays_down_is_frozen`], so the two instruments are
-/// compared on the same defects rather than on two lists that can drift.
+/// [`the_ink_freeze_catches_what_the_flatness_pair_sleeps_through`], so the two
+/// instruments are compared on the same defects rather than on two lists that
+/// can drift.
 fn regressions() -> Vec<(&'static str, Params, Look)> {
     vec![
         (

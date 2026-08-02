@@ -48,7 +48,10 @@ jobs:
       # The lint-wall fixtures are deliberately outside the workspace (they
       # must not compile as part of it), so `cargo fmt` never sees them.
       - name: rustfmt (lint-wall fixtures)
-        run: rustfmt --check --edition 2021 tests/lint-wall/allowed.rs tests/lint-wall/banned.rs
+        run: >
+          rustfmt --check --edition 2021
+          tests/lint-wall/allowed.rs tests/lint-wall/banned.rs
+          tests/lint-wall/citations.rs
 
   clippy:
     name: clippy + lint wall

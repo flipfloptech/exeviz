@@ -179,7 +179,8 @@
 //! wrong way. The other three rows cannot fire under *any* render, because a
 //! dithered gradient is the extremum of both statistics. §11.11.5 carries the
 //! ladder, and the plate carries a second instrument that does have grip —
-//! `the_ink_this_plate_lays_down_is_frozen`, which catches all five.
+//! `the_ink_freeze_catches_what_the_flatness_pair_sleeps_through`, which
+//! catches all five.
 //!
 //! # Cost
 //!
@@ -486,9 +487,10 @@ pub fn render_tuned(
 ///
 /// So the frozen pair on this plate catches near-total erasure and nothing
 /// else, §11.11.5 now says so with these numbers, and the plate carries its own
-/// instrument instead: `the_ink_this_plate_lays_down_is_frozen` in
-/// `murmuration_corpus.rs` freezes **ink coverage and ink depth against this
-/// ground**, to ±5%, and catches all five.
+/// instrument instead: `the_ink_freeze_catches_what_the_flatness_pair_sleeps_through`
+/// in `murmuration_corpus.rs` freezes **ink coverage and ink depth against this
+/// ground**, to ±1% ([`flatness::INK_BAND`](crate::flatness::INK_BAND)), and
+/// catches all five.
 ///
 /// Not a plate a user can ask for: it takes the same `Features` and produces
 /// the sheet the plate would have printed if the binary had decided nothing.

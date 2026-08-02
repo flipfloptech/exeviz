@@ -5,7 +5,7 @@
 //! and nothing else" — and §7.11's Authored list repeats it. Six pigments
 //! ship, not five, and the sixth is not a liberty: §7.11's own element table
 //! puts `branch_count` on "the number of **white** penwork sprays", so the
-//! plate cannot draw what that row specifies out of the five. §7.16's row for
+//! plate cannot draw what that row specifies out of the five. §7.17's row for
 //! this plate already says **6 pigments**; this PR corrects §7.2.5 and
 //! §7.11's Authored line to agree with the table above them. [`PIGMENTS`] is
 //! the list and `the_palette_is_six_pigments_and_their_tints` is the test.

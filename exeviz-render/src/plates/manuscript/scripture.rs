@@ -34,11 +34,14 @@
 //! | text longer than the schema's 64-byte cap | clamped to [`MAX_VERSE_CHARS`] characters | unreachable on a `verify()`-clean sidecar (64 characters is ≥ 64 bytes' worth for every encoding), so this is the hand-edited case and it is a *display* fault rather than a structural one — §7.1 reserves `RenderError::MalformedFeatures` for a field that cannot be used at all, and a long string can be used |
 //! | more than 512 records | first 512 in schema order, `manuscript_verses` reported | §12.3's cap and its selection order |
 //! | a `len` or `file_off` that does not match the text | used as given | both are *data* — `len` is §7.11's versal threshold and `file_off` is the book — and neither can make the page anything but odd |
+//! | **two adjacent verses whose shared stem ends inside a multi-byte character** | the shared run is floored to a character boundary before it is used as an index ([`abbreviate`]) | §7.11 measures the stem in **bytes** and `&str` is indexed in bytes, so the two agree only on ASCII. Review found this as a **panic** — `end byte index 27 is not a char boundary` — on a sidecar `verify()` accepts, which §9.6 makes exit 4. It is the seventh case, and the only one of the seven that was not a display decision |
 //!
 //! What this module deliberately does **not** do is reject. A string table is
 //! the most human thing in a binary and a hostile one is still a string
 //! table; a plate that declined to draw `kernel32.dll` because one export
-//! name contains a `\x7f` would be worse than one that draws a `?`.
+//! name contains a `\x7f` would be worse than one that draws a `?`. **And it
+//! may not panic either** — a `?` beats a refusal, and a refusal beats a
+//! panic; row 7 above is where that ordering was learned.
 //!
 //! # The two display rules, which §7.11 says are not data
 //!
@@ -422,25 +425,67 @@ fn rubric(name: &str) -> Block {
 /// * **two identical strings still elide to two different lines**, which is
 ///   why the cut backs off one further segment when it would consume the
 ///   whole string.
+///
+/// # The seventh hostile case, and why it is the one that got through
+///
+/// §7.11 measures the shared stem in **bytes** (`ELIDE_MIN`, and §3.3's own
+/// `len`), and this function used those byte counts as `&str` indices
+/// directly. A shared prefix that ends *inside* a multi-byte character is
+/// then a slice at a non-boundary, which is a **panic**:
+///
+/// ```text
+/// previous "/aaaaaaaaaaaaaaaaaaaaaaaa/é"   current "/aaaaaaaaaaaaaaaaaaaaaaaa/è"
+/// panicked at scripture.rs:439:26:
+/// end byte index 27 is not a char boundary; it is inside 'è' (bytes 26..28)
+/// ```
+///
+/// **The bound on how bad it was, stated because it belongs beside the fix:**
+/// no *scanned* binary can reach it. §4.7 escapes non-ASCII as `\xNN` before
+/// the text reaches the schema, and measured over the whole committed corpus
+/// (**1,136 records over 28 inputs**) plus the three dogfood subjects
+/// (**1,536 more**) — 2,672 records — **not one carries a non-ASCII byte**
+/// (`no_scanned_record_can_reach_the_multi_byte_case` re-measures the corpus
+/// half on every run).
+///
+/// **And why that bound does not excuse it.** This module's thesis is that
+/// the text is untrusted and that `Features::verify` does not sanitise it;
+/// the two strings above are a sidecar `verify()` *accepts*, and
+/// `a_hostile_string_table_still_sets_a_page` already feeds CJK and emoji
+/// through it on purpose. The module deliberately does not reject, because a
+/// `?` beats a refusal — and a panic beats neither. §9.6 makes it exit 4 and
+/// a bug in exeviz.
+///
+/// The repair is [`floor_char_boundary`]: the byte count is floored to the
+/// last character boundary at or below it before any slice, in all three
+/// places. Flooring can only *shorten* the shared run, so an all-ASCII input
+/// — which is every input the analyser can produce — is unaffected to the
+/// bit.
 #[must_use]
 pub fn abbreviate(previous: &str, current: &str) -> (String, bool) {
     if previous.is_empty() || current.len() < ELIDE_MIN * 2 {
         return (current.to_owned(), false);
     }
+    // The shared run is counted in bytes, as §7.11 and §3.3's `len` are, and
+    // then floored to a character boundary before it is used as an index. The
+    // two prefixes are equal byte for byte up to `shared`, so a boundary of
+    // `current` at or below it is a boundary of `previous` too.
     let shared = previous
         .bytes()
         .zip(current.bytes())
         .take_while(|(a, b)| a == b)
         .count();
+    let shared = floor_char_boundary(current, shared);
     if shared < ELIDE_MIN {
         return (current.to_owned(), false);
     }
     const SEPARATORS: [char; 8] = ['/', '\\', '.', '_', '-', ':', ' ', '@'];
+    // Every separator is one ASCII byte, so `at + 1` is a boundary; `shared`
+    // is one by the line above.
     let mut cut = current[..shared]
         .rfind(SEPARATORS)
         .map_or(shared, |at| at + 1);
     if cut + 3 >= current.len() {
-        cut = current[..cut.saturating_sub(1)]
+        cut = current[..floor_char_boundary(current, cut.saturating_sub(1))]
             .rfind(SEPARATORS)
             .map_or(0, |at| at + 1);
     }
@@ -448,6 +493,20 @@ pub fn abbreviate(previous: &str, current: &str) -> (String, bool) {
         return (current.to_owned(), false);
     }
     (current[cut..].to_owned(), true)
+}
+
+/// The last character boundary of `text` at or below `index`.
+///
+/// `str::floor_char_boundary` is unstable, and this tree's MSRV is 1.85
+/// (§14.4), so it is spelled out. The loop runs at most three times: a UTF-8
+/// scalar is at most four bytes.
+#[must_use]
+pub fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
 }
 
 /// One sampled string becomes one verse: a versal, the words, and a closing

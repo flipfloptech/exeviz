@@ -1418,21 +1418,27 @@ pub fn proto_fatten(letter: char, ceiling: f64) -> f64 {
 /// `branch_count` (§7.11).
 ///
 /// **The prototype's mapping was `clamp(3, 14)` on the raw count, and at the
-/// shipped repertoire of subjects that is inert**: measured over the four
+/// shipped repertoire of subjects that is inert.** Measured over the four
 /// fast fixtures and the three dogfood binaries, every champ function's
-/// `branch_count` is either 0–2 (clamped up to 3) or 47–475 (clamped down to
-/// 14), so the number `branch_count` chose was 3 or 14 and never anything
-/// else — and the same clamp made `cyclomatic` and `branch_count` produce
-/// *identical* pages on all seven, which is how it was found (the
-/// [`super::Port::proto_champ_sprays`] switch moved 0.00% of pixels on every
-/// subject).
+/// `branch_count` is either 0–2 or 47–475, so `clamp(3, 14)` answered
+/// **exactly 3 on all four fixtures and exactly 14 on all three dogfood
+/// subjects** and nothing else anywhere; and it answered the *same* number
+/// for `cyclomatic` on all seven, so the two of §7.11's three champ
+/// quantities were one.
+///
+/// That equality is the evidence, and it is what
+/// `the_prototypes_champ_sprays_were_two_quantities_in_one` re-measures. The
+/// [`super::Port::proto_champ_sprays`] switch is **not** — it compares the
+/// shipped map against the prototype's and therefore moves pixels (0.10% on
+/// the sparse fixture, 0.07% on `ls`, 0.05% on `kernel32.dll`), which is a
+/// different quantity and was miscited as 0.00% in this PR's first round.
 ///
 /// So the count is logarithmic, which is the same `log2(1 + n)` §7.11 puts on
 /// the vine's stalks and for the same reason: a call graph's counts span
 /// three orders of magnitude and a panel has room for about fifteen sprays.
-/// Measured at the champs the corpus actually has: 3 sprays on the two small
-/// ELFs, 5 on the codegen fixture, 11–15 on `ls` and `kernel32.dll`, 16–17 on
-/// `bat`.
+/// Measured at the champs the corpus actually has: **3** on the two small
+/// ELFs and the PE, **3–5** on the codegen fixture, **5** on the sparse one,
+/// **12–15** on `ls`, **11–14** on `kernel32.dll` and **16** on `bat`.
 #[must_use]
 pub fn spray_count(branches: u32) -> usize {
     let spread = libm::round(1.5 * libm::log2(1.0 + f64::from(branches)));

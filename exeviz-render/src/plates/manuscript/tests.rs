@@ -1117,6 +1117,121 @@ fn the_elision_cuts_only_whole_segments_and_never_the_whole_string() {
     );
 }
 
+/// **The seventh hostile case: a shared stem that ends inside a character.**
+///
+/// §7.11 measures the stem in **bytes** and `&str` is indexed in bytes, so
+/// the two agree on ASCII and nowhere else. Review found this as a *panic* on
+/// a sidecar `Features::verify` accepts — `end byte index 27 is not a char
+/// boundary; it is inside 'è' (bytes 26..28)`, at `scripture.rs:439:26` —
+/// reached through the front door by `exeviz render --features`, which §9.6
+/// makes exit 4 and a bug in exeviz.
+///
+/// The two halves of the repair are both asserted: it does not panic, and on
+/// **ASCII it is unchanged to the byte**, which is what says the fix moved no
+/// pixel of any render this tree can produce.
+///
+/// Mutation: removing either [`scripture::floor_char_boundary`] call brings
+/// the panic back. The first fails with `end byte index 27 is not a char
+/// boundary; it is inside 'è' (bytes 26..28 of string)`. The second — the
+/// **back-off** branch, which indexes `cut − 1` — needs an input with no
+/// separator anywhere in the shared run and a multi-byte final character, and
+/// the first version of this test did not have one: **the mutation came back
+/// green**. With `"a".repeat(26) + "é"` against itself it fails with `end
+/// byte index 27 is not a char boundary; it is inside 'é' (bytes 26..28 of
+/// string)`.
+#[test]
+fn the_elision_survives_a_stem_that_ends_inside_a_character() {
+    // The reported case, verbatim.
+    let previous = "/aaaaaaaaaaaaaaaaaaaaaaaa/\u{e9}";
+    let current = "/aaaaaaaaaaaaaaaaaaaaaaaa/\u{e8}";
+    assert_eq!(previous.len(), 28, "both are ≥ 2 × ELIDE_MIN bytes");
+    let (shown, elided) = scripture::abbreviate(previous, current);
+    assert!(
+        !elided,
+        "the whole tail is one character; there is nothing to cut"
+    );
+    assert_eq!(shown, current);
+
+    // A rectangle of multi-byte stems, at every length either side of
+    // `ELIDE_MIN` and at every scalar width UTF-8 has, so the floor is
+    // exercised at offsets 1, 2 and 3 below a boundary.
+    for filler in ["a", "\u{e9}", "\u{4f60}", "\u{1F600}"] {
+        for repeat in 1..=24_usize {
+            let stem = filler.repeat(repeat);
+            for (a, b) in [
+                ("\u{e9}", "\u{e8}"),
+                ("\u{4f60}", "\u{597d}"),
+                ("\u{1F600}", "\u{1F601}"),
+                ("x", "y"),
+            ] {
+                let previous = format!("/{stem}/tail-{a}-and-more-text-here");
+                let current = format!("/{stem}/tail-{b}-and-more-text-here");
+                let (shown, elided) = scripture::abbreviate(&previous, &current);
+                assert!(
+                    current.ends_with(&shown),
+                    "{shown:?} is not a tail of {current:?}"
+                );
+                if elided {
+                    assert!(shown.len() < current.len());
+                }
+                // …and the whole verse pipeline, not just the cut.
+                let words = scripture::verse_words(&shown, 0, StringKind::Ascii, false, 40, elided);
+                assert!(!words.is_empty());
+            }
+        }
+    }
+
+    // **The back-off branch needs its own input**, and the first version of
+    // this test did not reach it — the mutation came back green, which is the
+    // failure mode this file has now caught three times. It runs when the cut
+    // would consume all but three bytes, and it indexes `cut − 1`; that is
+    // mid-character when the *character ending at the cut* is multi-byte. So:
+    // no separator anywhere in the shared run, and a multi-byte tail.
+    let no_separator = "a".repeat(26) + "\u{e9}";
+    assert_eq!(no_separator.len(), 28, "at least 2 × ELIDE_MIN bytes");
+    assert!(
+        !no_separator.is_char_boundary(no_separator.len() - 1),
+        "the last character must be multi-byte for the back-off to land inside it"
+    );
+    let (shown, elided) = scripture::abbreviate(&no_separator, &no_separator);
+    assert!(!elided, "there is no segment to cut back to");
+    assert_eq!(shown, no_separator);
+    // …and one where the two differ in that last character, which is the same
+    // branch with a shorter shared run.
+    let other = "a".repeat(26) + "\u{e8}";
+    let (shown, elided) = scripture::abbreviate(&no_separator, &other);
+    assert!(!elided);
+    assert_eq!(shown, other);
+
+    // The floor itself: a boundary is its own floor, and every offset inside
+    // a scalar floors to that scalar's start.
+    let text = "a\u{e9}\u{4f60}\u{1F600}b";
+    let boundaries: Vec<usize> = (0..=text.len())
+        .filter(|index| text.is_char_boundary(*index))
+        .collect();
+    assert_eq!(boundaries, [0, 1, 3, 6, 10, 11]);
+    for index in 0..=text.len() {
+        let floored = scripture::floor_char_boundary(text, index);
+        assert!(
+            text.is_char_boundary(floored),
+            "{index} floored to {floored}"
+        );
+        assert!(floored <= index);
+        assert!(
+            (index - floored) <= 3,
+            "a scalar is at most four bytes: {index} → {floored}"
+        );
+    }
+    assert_eq!(scripture::floor_char_boundary(text, 999), text.len());
+
+    // **On ASCII the fix is a no-op to the byte**, which is why no golden
+    // moved: `floor_char_boundary` is the identity on an all-ASCII string.
+    for index in 0..=32_usize {
+        let ascii = "/build/.cargo/registry/src/index";
+        assert_eq!(scripture::floor_char_boundary(ascii, index), index);
+    }
+}
+
 /// §7.11's **Versal thinning**: "versals go to verses of ≥ 17 bytes that are
 /// more than one word, to every third bare name, and always to a gilded
 /// import".
@@ -1822,7 +1937,12 @@ fn the_branch_count_reaches_the_page_as_sprays() {
     let proto = |branches: u32| (branches.min(14) as usize).max(3);
     assert_eq!(proto(47), proto(253), "the prototype's clamp");
     assert_eq!(proto(0), proto(2));
-    // Monotone and bounded, so a champ panel always has room for them.
+    // Monotone, and the ceiling is **load-bearing rather than tautological**:
+    // `MIN_SPRAYS..=MAX_SPRAYS` would be asserting the clamp the function ends
+    // in, which is the vacuous shape this file has already caught twice. What
+    // is asserted instead is that the *unclamped* formula leaves the range —
+    // `3 + round(1.5 · log2(1 + u32::MAX))` is 51 — so a champ panel's room is
+    // enforced by something rather than by nothing.
     let mut previous = 0;
     for branches in [0_u32, 1, 3, 7, 15, 31, 63, 127, 255, 511, 4_095, u32::MAX] {
         let sprays = ornament::spray_count(branches);
@@ -1830,12 +1950,21 @@ fn the_branch_count_reaches_the_page_as_sprays() {
             sprays >= previous,
             "{branches} sprays fewer than {previous}"
         );
-        assert!(
-            (ornament::MIN_SPRAYS..=ornament::MAX_SPRAYS).contains(&sprays),
-            "{branches} draws {sprays} sprays"
-        );
         previous = sprays;
     }
+    let unclamped = 3.0 + libm::round(1.5 * libm::log2(1.0 + f64::from(u32::MAX)));
+    assert!(
+        (unclamped - 51.0).abs() < 1e-12,
+        "the unclamped formula reaches {unclamped}"
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let ceiling = ornament::MAX_SPRAYS as f64;
+    assert!(
+        unclamped > ceiling,
+        "the ceiling is never reached, so it is not doing anything"
+    );
+    assert_eq!(ornament::spray_count(u32::MAX), ornament::MAX_SPRAYS);
+    assert_eq!(ornament::spray_count(0), ornament::MIN_SPRAYS);
 }
 
 /// The great initial is a letter *in* a field, not a second frame.

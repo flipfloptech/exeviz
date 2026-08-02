@@ -198,9 +198,12 @@ fn the_census_over_the_corpus_is_what_the_design_says() {
 /// alternations, not paths. The illustration is false; the mechanism is not.
 ///
 /// **The replacement is a population.** Elision fires on **0.0% of set verses
-/// on every one of the ten committed x86 fixtures**, on **1.6%** of `ls`, on
-/// **1.2%** of `kernel32.dll` and on **47.7%** of `bat` — thirteen
-/// measurements of which `bat` is the extremum by a factor of thirty. That is
+/// on every one of the thirteen committed inputs this plate renders** — the
+/// ten x86 fixtures of §11.3's plan plus the aarch64, ppc64 and packed
+/// subjects a `Tier::Bytes` plate does not decline — on **1.6%** of `ls`, on
+/// **1.2%** of `kernel32.dll` and on **47.7%** of `bat`. Sixteen subjects, of
+/// which `bat` is the extremum: **29.8× the next highest at the rates as
+/// printed**, 30.6× on the unrounded counts (244/511 against 8/512). That is
 /// the finding rather than an embarrassment: the rule is for one subject
 /// class, and §7.11's own Sparse line already names it. PR 22 replaced a
 /// falsified claim with one subject's extremum one commit after writing the
@@ -245,6 +248,11 @@ fn the_elision_rate_is_a_distribution_and_not_one_subject() {
         worst < 1e-9,
         "the committed corpus's elision rate is {worst:.2}%, not 0"
     );
+    assert_eq!(
+        PLAN_FIXTURES.len(),
+        13,
+        "the population this test measures is the thirteen inputs the plan renders"
+    );
     // …and the mechanism is live, which a rate of zero on its own does not
     // say: the same rule on a `bat`-shaped table elides nearly half of it.
     let stem = "/build/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/";
@@ -262,6 +270,110 @@ fn the_elision_rate_is_a_distribution_and_not_one_subject() {
         previous = full;
     }
     assert_eq!(elided, 3, "three of four crate paths share the stem");
+}
+
+/// **The prototype's champ sprays were two of §7.11's three quantities, and
+/// this is the measurement that says so** (review F4).
+///
+/// §7.11 puts `cyclomatic` on the champ's *height*, `instr_count` on its
+/// *ground* and `branch_count` on its *sprays*. The prototype counted the
+/// sprays with `clamp(3, 14)` on the raw count, and over every champ this
+/// corpus and the three dogfood subjects have, that clamp answers the **same
+/// number** for `cyclomatic` and for `branch_count` — so the third quantity
+/// reached the page nowhere.
+///
+/// The first round of this PR cited the wrong evidence for a right
+/// diagnosis: it quoted the `proto_champ_sprays` switch at "0.00% of pixels
+/// on every subject", which measures the *shipped* map against the
+/// prototype's (0.05–0.10%, printed by this file's own grip test) and was
+/// 0.00% only on `bat`, which has one book and therefore no champ at all.
+/// This is the quantity the claim is about, re-measured every run.
+///
+/// Mutation: restoring `clamp(3, 14)` in [`ornament::spray_count`] fails with
+/// *"elf/elf64-x86_64-codegen.elf draws 1 distinct spray counts under the
+/// shipped map"* — one, where §7.11 wants `branch_count` to decide.
+#[test]
+fn the_prototypes_champ_sprays_were_two_quantities_in_one() {
+    let mut agreed = 0_usize;
+    let mut champs = 0_usize;
+    for relative in PLAN_FIXTURES {
+        let Some(features) = analyze(relative) else {
+            continue;
+        };
+        let mut ranked: Vec<&exeviz_core::features::Function> =
+            features.code.functions.iter().collect();
+        ranked.sort_by(|a, b| {
+            b.cyclomatic
+                .cmp(&a.cyclomatic)
+                .then_with(|| b.instr_count.cmp(&a.instr_count))
+                .then_with(|| a.index.cmp(&b.index))
+        });
+        // The champs are the functions after the great initial's, one per book.
+        let books = manuscript::describe(&features).census.books;
+        let taken: Vec<&exeviz_core::features::Function> =
+            ranked.iter().skip(1).take(books).copied().collect();
+        if taken.is_empty() {
+            continue;
+        }
+        let proto = |count: u32| usize::try_from(count.min(14)).unwrap_or(14).max(3);
+        let mut shipped: Vec<usize> = taken
+            .iter()
+            .map(|function| ornament::spray_count(function.branch_count))
+            .collect();
+        let mut proto_branch: Vec<usize> = taken.iter().map(|f| proto(f.branch_count)).collect();
+        let proto_cyclomatic: Vec<usize> = taken.iter().map(|f| proto(f.cyclomatic)).collect();
+        champs += taken.len();
+        if proto_branch == proto_cyclomatic {
+            agreed += taken.len();
+        }
+        shipped.sort_unstable();
+        shipped.dedup();
+        proto_branch.sort_unstable();
+        proto_branch.dedup();
+        eprintln!(
+            "manuscript sprays: {relative:<40} shipped {shipped:?} · prototype {proto_branch:?} \
+             (identical to its `cyclomatic` answer: {})",
+            proto_branch == {
+                let mut other = proto_cyclomatic.clone();
+                other.sort_unstable();
+                other.dedup();
+                other
+            }
+        );
+        assert_eq!(
+            proto_branch.len(),
+            1,
+            "{relative}: the prototype's clamp gave {} distinct answers, not one",
+            proto_branch.len()
+        );
+        assert!(
+            proto_branch[0] == 3 || proto_branch[0] == 14,
+            "{relative}: the prototype's clamp answered {}, which is neither of its two ends",
+            proto_branch[0]
+        );
+        // The shipped map is what makes `branch_count` decide: on a subject
+        // whose champs differ in branches, the answers differ too.
+        let spread = taken
+            .iter()
+            .map(|f| f.branch_count)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if spread > 1 {
+            assert!(
+                shipped.len() > 1,
+                "{relative} draws {} distinct spray counts under the shipped map",
+                shipped.len()
+            );
+        }
+    }
+    assert_eq!(
+        agreed,
+        champs,
+        "the prototype's clamp answered differently for `cyclomatic` and `branch_count` on \
+         {} of {champs} champs",
+        champs - agreed
+    );
+    assert!(champs >= 40, "only {champs} champs measured");
 }
 
 // ---------------------------------------------------------------------------
@@ -864,7 +976,78 @@ fn every_committed_input_sets_a_page_the_font_can_draw() {
     assert!(inputs >= 20, "only {inputs} inputs analysed");
 }
 
-/// **A hostile sidecar renders**, and the six cases [`scripture`]'s module
+/// **The severity bound on the seventh hostile case, measured** (review F1).
+///
+/// [`scripture::abbreviate`] panicked on a shared stem that ended inside a
+/// multi-byte character, on a sidecar `Features::verify` accepts. The repair
+/// is a character-boundary floor; this is the other half of the honest
+/// account of it — **no scanned binary could reach the defect**, because §4.7
+/// escapes non-ASCII as `\xNN` before the text reaches the schema.
+///
+/// That is a bound and not an excuse: the hand-edited sidecar is exactly what
+/// this module's untrusted-text section is about, and
+/// `a_hostile_string_table_still_sets_a_page` feeds CJK and emoji through
+/// `verify()` on purpose. What the bound buys is the pixel argument — every
+/// record the analyser can produce is ASCII, [`scripture::floor_char_boundary`]
+/// is the identity on ASCII, so the fix moves no pixel of any render this
+/// tree can make and no golden was re-cut for it.
+///
+/// Mutation: dropping §4.7's escaping would make this fail on the first
+/// binary with a UTF-8 string table in it; as the analyser stands, the
+/// assertion is a standing check that the escape is still there.
+#[test]
+fn no_scanned_record_can_reach_the_multi_byte_case() {
+    let mut records = 0_usize;
+    let mut inputs = 0_usize;
+    let mut worst: Option<(String, String)> = None;
+    for relative in support::all_fixtures() {
+        let Some(features) = analyze(&relative) else {
+            continue;
+        };
+        inputs += 1;
+        for entry in &features.container.strings.sample {
+            records += 1;
+            if !entry.text.is_ascii() && worst.is_none() {
+                worst = Some((relative.clone(), entry.text.clone()));
+            }
+        }
+    }
+    eprintln!("manuscript ascii: {records} records over {inputs} committed inputs, all ASCII");
+    assert!(
+        worst.is_none(),
+        "a scanned record carries non-ASCII: {worst:?}"
+    );
+    assert!(records >= 500, "only {records} records seen");
+
+    // And the panic is gone where it was: the reported pair, through the
+    // front door — a sidecar `verify()` accepts, then `describe` and a render.
+    let previous = "/aaaaaaaaaaaaaaaaaaaaaaaa/\u{e9}";
+    let current = "/aaaaaaaaaaaaaaaaaaaaaaaa/\u{e8}";
+    let mut features = analyze("elf/elf64-x86_64-dyn.elf").expect("it analyses");
+    let mut sample: Vec<exeviz_core::features::StringRef> = [previous, current]
+        .iter()
+        .enumerate()
+        .map(|(index, text)| exeviz_core::features::StringRef {
+            file_off: index as u64 * 97,
+            #[allow(clippy::cast_possible_truncation)]
+            len: text.len() as u32,
+            kind: StringKind::Ascii,
+            text: (*text).to_owned(),
+        })
+        .collect();
+    sample.sort_by(exeviz_core::features::StringRef::canonical_cmp);
+    features.container.strings.total_count = 2;
+    features.container.strings.sample = sample;
+    features
+        .verify()
+        .expect("the pair is a sidecar `verify()` accepts");
+    let page = manuscript::describe(&features);
+    assert_eq!(page.census.verses, 2);
+    let output = Manuscript.render(&features, &opts()).expect("a render");
+    assert_eq!(output.pixmap.width(), SIZE);
+}
+
+/// **A hostile sidecar renders**, and the seven cases [`scripture`]'s module
 /// documentation enumerates are the ones it is hostile in.
 ///
 /// The CLI calls `Features::verify` (§9.1) and this value passes it: every
@@ -873,10 +1056,12 @@ fn every_committed_input_sets_a_page_the_font_can_draw() {
 /// text, and this puts NULs, an empty string, CJK, emoji, Latin-1, a
 /// 64-character run and four identical paths in it.
 ///
-/// Mutation: any of the six treatments removed panics or draws a `?` where a
-/// letter should be; the sharpest is the empty record, which without
+/// Mutation: any of the seven treatments removed panics or draws a `?` where
+/// a letter should be. Two are sharp: the empty record, which without
 /// [`scripture::compile`]'s emptiness guard panics in `verse_words` with
-/// *"index out of bounds: the len is 0 but the index is 0"*.
+/// *"index out of bounds: the len is 0 but the index is 0"*; and the
+/// multi-byte stem, which without [`scripture::floor_char_boundary`] panics
+/// with *"end byte index 27 is not a char boundary"*.
 #[test]
 fn a_hostile_string_table_still_sets_a_page() {
     let mut features = analyze("elf/elf64-x86_64-dyn.elf").expect("it analyses");
@@ -891,6 +1076,10 @@ fn a_hostile_string_table_still_sets_a_page() {
         "/a/very/long/shared/prefix/that/repeats/x",
         "/a/very/long/shared/prefix/that/repeats/x",
         "/a/very/long/shared/prefix/that/repeats/y",
+        // Row 7: the shared stem ends inside a character. This pair is what
+        // panicked before F1's fix.
+        "/aaaaaaaaaaaaaaaaaaaaaaaa/\u{e9}",
+        "/aaaaaaaaaaaaaaaaaaaaaaaa/\u{e8}",
     ];
     let mut sample: Vec<exeviz_core::features::StringRef> = texts
         .iter()
@@ -919,12 +1108,12 @@ fn a_hostile_string_table_still_sets_a_page() {
         "manuscript hostile: verses {} · mute {} · elided {} · overlong {}",
         page.census.verses, page.census.mute, page.census.elided, page.census.overlong
     );
-    assert_eq!(page.census.offered, 10);
+    assert_eq!(page.census.offered, 12);
     assert_eq!(
         page.census.mute, 2,
         "the empty and the all-whitespace record"
     );
-    assert_eq!(page.census.verses, 8);
+    assert_eq!(page.census.verses, 10);
     assert!(page.census.elided >= 2, "the three repeated paths");
     assert_eq!(page.census.overlong, 0, "64 bytes is not over the clamp");
     let output = Manuscript.render(&features, &opts()).expect("a render");

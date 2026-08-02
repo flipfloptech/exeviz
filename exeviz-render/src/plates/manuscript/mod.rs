@@ -45,7 +45,7 @@
 //! | feet and heads | a hand-tuned offset in font units, 0.918 and 0.943 of the nib width | [`Nib::perpendicular`](crate::font::Nib::perpendicular), exactly 1.000 | §7.11: "drawn near-perpendicular to the nib … that is the diamond a textura stands on". [`hand::Hand::proto_feet`] keeps the other one as a control |
 //! | the great initial's pen | `0.132 × fatten`, i.e. **thicker** as the letter widens | [`ornament::GREAT_NIB_RATIO`] `/ fatten`, i.e. thinner | §7.11: "the great initial's bowl fills solid at `nib = 0.165 × cap`; **widen the letter and thin the pen**" |
 //! | the great initial's ground | diaper vs plaitwork by `cyclomatic` parity — the same number that already set the height | by **`instr_count`** parity | §7.11's element table. Under the prototype's rule `instr_count` reached this element nowhere |
-//! | champ penwork | sprays counted off `cyclomatic`, again the height's number | **`branch_count`** | §7.11's element table, third quantity of three |
+//! | champ penwork | sprays counted off `cyclomatic` through `clamp(3, 14)`, which answers **exactly 3** on all four fast fixtures and **exactly 14** on all three dogfood subjects — and the same for either input, so the third quantity reached the page nowhere | **`branch_count`** through [`ornament::spray_count`] | §7.11's element table, third quantity of three |
 //! | border compartments | `sections.len().clamp(5, 12)`, then a step that produces a different count again | **one run per `container.sections` entry**, exactly | §7.11's element table. [`ornament::Bar::EndpointBox`] keeps the corner defect §7.11 names as a live control |
 //! | medallions | **8** | **24** | §12.3's row |
 //! | vine handedness | the stalk's *rank* (`slot % 2`) | the **callee's index** | §7.11: "the callee's index seeds its archetype, handedness and foliage" |
@@ -72,14 +72,20 @@
 //! **The replacement is a population, not a better subject** (§11.8.1 rule
 //! 1's replacement-claim clause, and PR 22's mistake was to answer a
 //! falsified claim with one subject's extremum). Elision fires on **0.0% of
-//! set verses on every one of the ten committed fixtures, 1.6% on `ls`, 1.2%
-//! on `kernel32.dll` and 47.7% on `bat`** — thirteen measurements of which
-//! `bat` is the extremum by a factor of thirty, which is the finding rather
-//! than an embarrassment: the rule is for one subject class and §7.11's own
-//! Sparse line already names it ("its weakest on `bat`, whose string table is
-//! crate paths"). §7.11 now carries the distribution.
-//! `the_elision_rate_is_a_distribution_and_not_one_subject` is the corpus
-//! measurement.
+//! set verses on every one of the thirteen committed inputs this plate
+//! renders** — eleven x86 plus the aarch64, ppc64 and packed subjects a
+//! `Tier::Bytes` plate does not decline — on **1.6% of `ls`**, **1.2% of
+//! `kernel32.dll`** and **47.7% of `bat`**. Sixteen subjects, of which `bat`
+//! is the extremum at **29.8×** the next highest at the rates as printed, and
+//! 30.6× on the unrounded counts (244/511 against 8/512). That is the finding
+//! rather than an embarrassment: the rule is for one subject class and
+//! §7.11's own Sparse line already names it. §7.11 now carries the
+//! distribution, and — since review — the part of `bat`'s weakness the
+//! **rule** is responsible for rather than the strings: its longest unbroken
+//! run of elided verses is **76 lines**, and 129 of its 244 elisions leave a
+//! **four-character** stub. A floor on the tail is v2 work with a
+//! `PLATE_VERSION` bump. `the_elision_rate_is_a_distribution_and_not_one_subject`
+//! is the corpus measurement.
 //!
 //! The other four claims of that shape hold and are asserted rather than
 //! quoted: the pen angle's three thicknesses
@@ -163,6 +169,33 @@
 //! path reads [`RenderOpts`] — so the 512² and 2048² reports agree by
 //! construction and this plate needs no `CAP_SIZE_WITNESSES` row
 //! (`the_cap_report_does_not_depend_on_the_canvas_size`).
+//!
+//! # The print proof, and its digests
+//!
+//! §7.2.5 asks for a 2048² proof signed off before the goldens are cut and
+//! §11.3 asks for its digest: *"hash the proof, re-render it from the
+//! committed tree, and quote both digests"*. `gallery/` is gitignored, so the
+//! only place a digest can be an **artefact** rather than a reviewer's note
+//! is here — and PR 20's failure is why it matters, a proof cut from a binary
+//! two commits stale and caught only by comparing digests.
+//!
+//! | proof | sha256 |
+//! |---|---|
+//! | `gallery/v2/23-manuscript-ls.png` | `70df331858e8aa6385cb75b10a8c2ac948cac3daedd0581bf082b8c8b7f2995f` |
+//! | `gallery/v2/23-manuscript-kernel32.png` | `c3cdc4fdff155a494563abd1807afe333265a57c7eebd21127f61bad02a4171b` |
+//! | `gallery/v2/23-manuscript-bat.png` | `b7ba700b3d07099e9511ccbd66d59d5e34e2fcd1c1a39f003d90dc990d665e5a` |
+//!
+//! Cut with `exeviz render <subject> --plate manuscript --size 2048`, from
+//! `/usr/bin/ls`, `/usr/lib/wine/x86_64-windows/kernel32.dll` and
+//! `/usr/bin/bat` (6,072,728 bytes). All three reproduce byte-identically
+//! from a `git archive HEAD` checkout built in a clean directory, which is
+//! the check §11.3 actually asks for; a proof whose digest does not reproduce
+//! is a proof of something that is not being merged.
+//!
+//! **These three lines go stale exactly when this plate's pixels move**,
+//! which is a `PLATE_VERSION` event under §11.9 — the proofs are re-cut and
+//! re-signed at the same time as the goldens, and a bump that leaves them
+//! alone is the same kind of lie §11.9 rule 3b already refuses.
 //!
 //! # Cost
 //!

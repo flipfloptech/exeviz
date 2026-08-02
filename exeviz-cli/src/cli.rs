@@ -114,6 +114,22 @@ pub(crate) struct RenderArgs {
     #[arg(long = "no-furniture")]
     pub(crate) no_furniture: bool,
 
+    /// How the binary is read as music: `literal`, `modal` (the default),
+    /// `ambient` or `rhythmic` (§13.3).
+    ///
+    /// Consumed by the `score` plate only, and ignored with a stderr note by
+    /// every other plate (§8.2). It is a *musical* choice rather than a
+    /// playback setting, so it changes the page.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) treatment: Option<String>,
+
+    /// Who plays it: `strings`, `winds`, `brass`, `bells`, `choir`, `early`,
+    /// `piano`, `tutti`, or `auto` for the treatment's own default (§13.4).
+    ///
+    /// Score plate only, as `--treatment`.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) orchestration: Option<String>,
+
     /// Disable discovery phase 2 — the prologue scan (§4.4.3).
     ///
     /// Coverage drops and the picture changes; identity does not (§4.4.2).

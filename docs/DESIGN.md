@@ -1375,7 +1375,7 @@ One caveat the tapestry rescue measured and every consumer should know: **the ma
 - **No `tIME` chunk, ever** (wall-clock hole; §2.4).
 - `tEXt` chunks in this fixed order:
   1. `exeviz:tool_version` 2. `exeviz:analysis_version` 3. `exeviz:normalization_version` 4. `exeviz:features_format_version` 5. `exeviz:foundation_version` 6. `exeviz:plate` 7. `exeviz:plate_version` 8. `exeviz:fingerprint` 9. `exeviz:fingerprint_kind` 10. `exeviz:input` 11. `exeviz:caps` (present only when a render cap bound; value is a comma-separated list of the cap names from §12.3, in that table's order)
-- The score plate appends **four** more: 12. `exeviz:score_version` 13. `exeviz:treatment` 14. `exeviz:orchestration` 15. `exeviz:score_digest`. `exeviz verify` compares **six** stamps (§13.8) — these four plus `exeviz:tool_version` and `exeviz:fingerprint`, which every plate already writes at slots 1 and 8 — and it compares and reports them **in this chunk order**, so there is one order for the six strings and not three. (The prototype's `Score::stamps()` uses a different order internally; that is an implementation detail of a function whose output is a set, and the writer sorts into chunk order.)
+- The score plate appends **four** more: 12. `exeviz:score_version` 13. `exeviz:treatment` 14. `exeviz:orchestration` 15. `exeviz:score_digest`. **All four land with PR 25 rather than with the plate** (PR plan: "the six stamps in both artifacts"), and the forward reference is marked here rather than left for a reader to discover: PR 24 ships a page whose `tEXt` stops at key 11. Three of the four are facts about the page alone and could have shipped with it; the fourth is a hash of a model form PR 25 introduces, and splitting the set would buy two provenance re-cuts and a `verify` that reads a key its counterpart does not write. `exeviz verify` compares **six** stamps (§13.8) — these four plus `exeviz:tool_version` and `exeviz:fingerprint`, which every plate already writes at slots 1 and 8 — and it compares and reports them **in this chunk order**, so there is one order for the six strings and not three. (The prototype's `Score::stamps()` uses a different order internally; that is an implementation detail of a function whose output is a set, and the writer sorts into chunk order.)
 - Producer mode adds one conditional key, 16. `exeviz:soundfont_sha256`, present only when an instrument was chosen by *name* rather than by number (§13.1); when present in either artifact it is compared too, making the comparison seven stamps for those renders.
 - `tEXt` is Latin-1 by specification. Filenames are **transliterated deterministically**: scalars in the **printable** Latin-1 repertoire — `U+0020..=U+007E` and `U+00A0..=U+00FF` — pass through; all others become `?` (§2.4.4). We chose transliteration over the `iTXt` (UTF-8) chunk deliberately: one text-encoding rule in the file instead of two, and every consumer handles `tEXt`. The same transliteration feeds every plate's caption text, so metadata and artwork always agree — true *by construction*, because the emitted repertoire and the stroke font's coverage are the same 191 scalars, asserted in both directions.
 
@@ -1827,13 +1827,15 @@ Everything is quoted in **staff spaces** at standard proportions — staff line 
 - **Spacing is proportional and justified.** Every stave of a system shares one x-axis built from the union of onsets across the system, spaced `2.35 · ticks^0.42` staff spaces plus room in front of an accidental; bar widths are then scaled to fill the system. That is why bars are all different widths and why a chord lines up with the note underneath it.
 - **Beams** group at the beat, break on a rest or a long note, take stem direction from the group's centre of gravity, and get a slope damped to 0.38 of the raw pitch difference and clamped to 1.5 sp; every stem is then lengthened to meet the beam. Secondary beams are drawn over maximal runs that carry them, with inward-pointing beamlets for isolated semiquavers.
 - **Rests** are chosen per duration; a bar of silence is always a centred semibreve rest whatever the metre; dotted values get their dot in a space.
-- **Furniture** (`Integral`): bracket and system barline, full instrument names on the first system and abbreviations after, clef and key signature on every system, time signature on the first only, bar numbers over every barline, boxed rehearsal letters at system starts, double and repeat barlines, a final barline, and — where an engraver puts them — the title, the treatment as a subtitle, the opus line and the **plate number**, which is `identity.fingerprint[..10]`.
+- **Furniture** (`Integral`): bracket and system barline, full instrument names on the first system and abbreviations after, clef and key signature on every system, time signature on the first only, bar numbers over every barline, boxed rehearsal letters at system starts, double and repeat barlines, a final barline, and — where an engraver puts them — the title, the treatment as a subtitle, the opus line and the **plate number**, which is `identity.fingerprint[..10]`. §7.4.5's five required fields are covered by four of those: the filename is the title, the fingerprint prefix is the plate number, and the format/arch/size line sits under the key with the engraver's imprint (`score v1 · exeviz <version>`) at the foot — because an `Integral` caption that carries four of five is the defect PR 23 shipped and review caught.
 - The page carries a faint two-octave mottle (±2 levels out of 255) so it reads as printed stock rather than a screen fill.
 
 **Engraving failures worth not repeating:** slurs belong outside the noteheads on the side away from the stems and clear of *every* note in the group, not just its ends; a trill 3 sp above a notehead and a dynamic 4.5 sp below the middle line are the same `y` at a 9 sp stave pitch, so both clamp; the stroke font's digits are the one piece of type a musician looks straight at and a plotter's `4` reads as fake instantly, so the time-signature numerals are drawn (heavy stem, diagonal, crossbar); and the treble clef took three attempts, because it is the glyph that decides whether the page is believed.
 
 **Authored:** the page format, the rastral solver's floor, the instrument naming convention, the closing held chord (§13.3).
-**Sparse subjects:** the bar count is chosen so the plate is full, so a small binary gets a shorter piece printed larger rather than a thin page. `kernel32`'s opening — three bars of basses alone, because the front of its `.text` is a field of leaf thunks — is truthful and does read at a glance as a blank band; it is kept.
+**Sparse subjects:** the bar count is chosen so the plate is full, so a small binary gets a shorter piece printed larger rather than a thin page. `kernel32`'s opening is thin — **four bars in which 3, 4, 5 and 4 of its six staves rest**, full from the fifth — because the front of its `.text` is a field of leaf thunks; that is truthful, it does read at a glance as a thinned band, and it is kept. Which staves rest is the interesting part, and it is nearly what this line said for two revisions: bar 1 is *Violini ripieni* over the two basses, **bar 2 is the two bass staves alone and bar 3 the contrabasses alone**, and bar 4 is the solo violin over the contrabasses. So the opening is four bars rather than three and **two** of them are the basses by themselves (§11.8.1 rule 4 — and the instrument clause beside rule 1, because the first correction of this sentence was made with a tool that counted resting staves and could not name one).
+
+A thin opening is common rather than exceptional — over the thirteen subjects this plate draws it runs from **0 to 20 bars**, and `ls` and `bat` have none. At the sparse end it does produce a nearly empty page: `pe32-i386.dll` is 2 canonical functions and **24 noteheads over 21 bars** of Adagio, so 20 of its 21 bars are half empty or worse and its lower systems are whole-bar rests almost throughout. That is §7.2.3 tier 3 — *a small program has less in it* — stated for this plate rather than hidden: the page is honest, and it is nearly blank.
 **Bandwidth:** a *summary* with one unusually literal dimension. Bar boundaries fall at equal **instruction counts** over the whole binary, so every piece covers its binary end to end and a shorter piece samples it more coarsely rather than truncating it; note *durations* are drawn from the exact `len_hist` of the function owning that window; note *order* is fingerprint-seeded (§13.10 states this limitation and what would fix it).
 **Caps:** staves 4–6; bars bounded by the page; see §13.5.
 **Seeds:** `"voices"` (in `score::build`, where the note ordering is drawn) and `"paper"` (in the engraver, for the mottle). The split is the §13.1 invariant expressed in seed names: the model's randomness and the page's are different layers because they are different decisions.
@@ -2357,11 +2359,12 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    **And the rule PR 21 added, which is rule 1 applied to this document rather
    than to a test: a sentence written to *replace* a falsified one is itself a
    claim, and gets the same treatment — measured at the shipped constants, and
-   its numbers carried into every place that repeats them.** **Nine design
+   its numbers carried into every place that repeats them.** **Eleven design
    claims have now been falsified by measurement**, and the number is a count
    of this document rather than the previous number plus one — PR 23 was
    asked to recount after incrementing five to six and omitting three, two of
-   them from the PR that wrote this clause:
+   them from the PR that wrote this clause, and PR 24 recounted the table
+   below before adding to it:
 
    | # | claim | where it was falsified |
    |---|---|---|
@@ -2374,10 +2377,34 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    | 7 | §12.1's "already bandwidth-bound", measured at 5.87× and 98% parallel efficiency | §12.1, PR 22 |
    | 8 | §7.2.5's palette provenance, **corrected twice** — murmuration's dusk sky (PR 18) and interference's transfer curves (PR 22) | §7.2.5 |
    | 9 | manuscript's "`bat`'s five hundred longest strings are all paths under one `.cargo/registry` stem" — 132 of 512 | §7.11, PR 23 |
+   | 10 | the score's "`kernel32`'s opening — three bars of basses alone" — four thinned bars, of which two are the basses alone | §7.13, PR 24 |
+   | 11 | §13.3's instruction clock, "the first seven bars … collapses that to three" — six bars against four at the shipped constants | §13.3, PR 24 |
+
+   **And the clause PR 24 added, which is about the *instrument* rather than
+   about the claim: before a sentence is written, the instrument that would
+   falsify it must be able to see what the sentence is about.** PR 24 replaced
+   row 10's falsified claim about *which staves rest* with another claim about
+   which staves rest — "no bar of that opening has the whole upper half
+   silent" — and measured it with a sweep that counts resting staves and never
+   names one. The replacement is false on its own subject (`kernel32`'s bar 2
+   is the two bass staves alone and its bar 3 the contrabasses alone), and it
+   was caught by a reviewer reading the merged 2048² proof, because nothing in
+   the tree could have caught it: the claim was about identity and the
+   instrument emitted a count. The tool was extended to print stave identity
+   before the third version of the sentence was written, and §7.13 now names
+   the staves. This is rule 1's replacement clause one level down — a
+   replacement claim is a claim, and **a claim is only as checkable as the
+   instrument standing beside it**. PR 24 is the third PR whose replacement
+   needed correcting in turn, after PR 21 (twice) and PR 23, and the first
+   where the reason was the instrument rather than the measurement.
 
    Rows 6 and 7 are the two the increment missed, and both were PR 22's own;
    row 8 is a *declaration* rather than a sentence, which is why it went
-   uncounted, and it has needed correcting on two different plates. PR 21 is
+   uncounted, and it has needed correcting on two different plates. Rows 10
+   and 11 are one *phenomenon* in two sections, counted twice because they are
+   two sentences with two sets of numbers and each was measured separately;
+   both are the prototype's regime promoted into a spec sentence, which is the
+   hazard rule 4 names. PR 21 is
    the first whose *replacements* needed correcting in turn, and twice; PR 23
    is the first to answer one with a **distribution** — sixteen subjects, of
    which the named one is the extremum by a factor of 29.8 — rather than with
@@ -2781,6 +2808,17 @@ Cartography is worth one line of its own: its ground's `M` is *higher* than its
 drawn freeze on all four rows (+5.0% to +28.5%), because the paper grain is
 noisier than the finished map. The `M` half of its gate therefore cannot be
 tripped by a blank sheet at all, and the whole of its distinction is `F`.
+
+**The score is worth two sentences of the same kind, and they are about the
+`M` half.** Its ground is the blank leaf — the most that can vanish from that
+page — and it moves `M` by **−6.56% to −16.56%** against §11.11.4's 25% rule,
+so **no render of this plate can fail the `M` half at all**; the whole of its
+4-of-4 verdict is `F`, +28.06 to +46.11 points from a ground sitting at the
+100.00 ceiling. That is murmuration's position reached from the other
+direction: there the ground is too smooth for `M` to fall, here the page is
+already too smooth for it to have fallen from — two thirds of a score page is
+blank stock, so the median block's σ is the paper's. The grip on the drawing
+is the ink pair's, and §7.13's plate documentation carries the measurement.
 
 **Murmuration is worth a paragraph, because its score and its grip are
 different numbers and only the second one matters.** It scores 1 of 4 like
@@ -3363,7 +3401,7 @@ Two of those rows are the result of a failed first attempt and should not be re-
 
 **Call depth, honestly.** "Depth below the entry point" is useless on real binaries: `_start` calls `__libc_start_main`, which is an *import*, so a descent from the entry point stops after one node, and one measured DLL has 2,621 functions with no local caller at all. What works is depth from *every* root balanced against height above *every* leaf — `d/(d+h)` — which puts top-level callers on top and the small leaf helpers everything calls in the bass. 909 functions in one subject and 2,333 in another have no local edge at all and no hierarchy position to speak of, which is why the blend is 0.64/0.36 rather than 1.0/0.0, and why the band boundaries are then cut at **equal instruction mass** — an orchestrator does not hand three quarters of the notes to the violas because that is where the ranking fell.
 
-**The instruction clock.** Using the address axis directly made one subject spend the first seven bars of the page nearly silent, because the front of its `.text` is a field of thin export thunks. Re-cutting bar boundaries at equal instruction counts collapses that to three bars: the piece still opens with the basses alone — it is true, those thunks are all leaves — but it *opens* rather than stalls.
+**The instruction clock.** Using the address axis directly made one subject spend the front of its page nearly silent, because the front of its `.text` is a field of thin export thunks. Re-cutting bar boundaries at equal instruction counts shortens that. Measured at the shipped constants on `kernel32.dll` (§11.8.1 rule 4), the thin opening — leading bars in which at least half the staves rest — is **six bars under the address axis and four under the instruction clock**, and the page is full from the fifth bar rather than the seventh; the silent-stave profiles are `3/6 4/6 5/6 4/6 4/6 3/6` against `3/6 4/6 5/6 4/6 0/6 0/6`. The "first seven bars … collapses that to three" this paragraph carried is the prototype's, at its own bar count and tempo: the mechanism and the direction survive re-measurement and the two numbers do not. The opening is thinned rather than bass-only — those thunks are leaves, so the weight is low — and it *opens* rather than stalls.
 
 ### 13.4 Orchestrations
 

@@ -48,6 +48,7 @@ use exeviz_core::features::{Features, WarningCode, FEATURES_FORMAT_VERSION};
 use exeviz_render::plate::{RenderOpts, Tier};
 use exeviz_render::plates::{self, PlateRef};
 use exeviz_render::png::{self, PngMetadata};
+use exeviz_render::score::{Orchestration, Treatment};
 
 use crate::analyze;
 use crate::cli::RenderArgs;
@@ -56,6 +57,13 @@ use crate::outfile;
 
 /// `--plate all` (§8.2).
 pub(crate) const PLATE_ALL: &str = "all";
+
+/// `--orchestration auto` (§13.4): the treatment's own default, which the
+/// model spells `None` rather than as a ninth edition.
+pub(crate) const ORCHESTRATION_AUTO: &str = "auto";
+
+/// The one plate §8.2's musical flags reach.
+const SCORE_PLATE: &str = exeviz_render::plates::score::ID;
 
 /// Run the subcommand.
 ///
@@ -73,7 +81,7 @@ pub(crate) fn run(args: &RenderArgs) -> Result<(), CliError> {
     // `select_plates`: a `Tier::Code` plate reached with an empty code tier is
     // an input error, and `--plate all` skips it with one stderr line.
     let selection = gate_by_tier(selection, &features, all)?;
-    let opts = RenderOpts::new(args.size, !args.no_furniture);
+    let opts = musical_opts(args, &selection)?;
 
     if let Some(path) = &args.emit_features {
         let mut text = features.to_canonical_json();
@@ -218,6 +226,66 @@ fn byte_tier_ids() -> Vec<&'static str> {
         .into_iter()
         .map(|plate| plate.id())
         .collect()
+}
+
+/// §8.2's two musical flags, resolved and reported.
+///
+/// > `--treatment`, `--orchestration` on `render`: consumed by the score plate
+/// > only, and **ignored with a stderr note by every other plate**. They are
+/// > *musical* choices, not playback settings, so they change the page.
+///
+/// The note is per invocation rather than per plate, because `--plate all`
+/// renders eleven plates that ignore them and one that does not, and eleven
+/// identical lines is not a note.
+///
+/// # Errors
+/// [`CliError::Usage`] (exit 2) for a name §13.3 or §13.4 does not define,
+/// listing the ones they do — the same shape as an unknown plate.
+fn musical_opts(args: &RenderArgs, selection: &[PlateRef]) -> Result<RenderOpts, CliError> {
+    let mut opts = RenderOpts::new(args.size, !args.no_furniture);
+    if let Some(name) = &args.treatment {
+        let treatment = Treatment::parse(name).ok_or_else(|| {
+            CliError::Usage(format!(
+                "unknown treatment `{name}`; §13.3's treatments are {}",
+                Treatment::ALL
+                    .iter()
+                    .map(|treatment| treatment.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })?;
+        opts = opts.with_treatment(treatment);
+    }
+    if let Some(name) = &args.orchestration {
+        let orchestration = if name == ORCHESTRATION_AUTO {
+            None
+        } else {
+            Some(Orchestration::parse(name).ok_or_else(|| {
+                CliError::Usage(format!(
+                    "unknown orchestration `{name}`; §13.4's editions are {}, or `{ORCHESTRATION_AUTO}`",
+                    Orchestration::ALL
+                        .iter()
+                        .map(|orchestration| orchestration.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?)
+        };
+        opts = opts.with_orchestration(orchestration);
+    }
+    let asked = args.treatment.is_some() || args.orchestration.is_some();
+    let ignoring: Vec<&str> = selection
+        .iter()
+        .map(|plate| plate.id())
+        .filter(|id| *id != SCORE_PLATE)
+        .collect();
+    if asked && !ignoring.is_empty() {
+        eprintln!(
+            "exeviz: --treatment/--orchestration are the score plate's; ignored by {} (§8.2)",
+            ignoring.join(", ")
+        );
+    }
+    Ok(opts)
 }
 
 /// Resolve `--plate` against the registry (§7.1, §8.2).
@@ -505,7 +573,58 @@ mod tests {
             emit_features: None,
             no_furniture: false,
             no_prologue_scan: false,
+            treatment: None,
+            orchestration: None,
         }
+    }
+
+    /// §8.2's musical flags: parsed into the model's own vocabulary, and a
+    /// name neither §13.3 nor §13.4 defines is a usage error (exit 2) rather
+    /// than a silent default.
+    ///
+    /// Mutation: `Treatment::parse` falling back to `Treatment::default()` on
+    /// an unknown name fails the third assertion with
+    /// `left: Ok(..), right: an unknown treatment is exit 2` — and would give
+    /// a user who typed `--treatment modl` a modal page with no warning.
+    #[test]
+    fn the_musical_flags_are_parsed_into_the_model_and_a_typo_is_exit_2() {
+        let score = plates::find("score").expect("the score plate is registered");
+        let mut asked = args();
+        asked.treatment = Some("ambient".to_owned());
+        asked.orchestration = Some("brass".to_owned());
+        let opts = musical_opts(&asked, &[score]).expect("both names are §13's");
+        assert_eq!(opts.treatment, Treatment::Ambient);
+        assert_eq!(opts.orchestration, Some(Orchestration::Brass));
+
+        // `auto` is the treatment's own default, spelled `None` (§13.4).
+        let mut auto = args();
+        auto.orchestration = Some(ORCHESTRATION_AUTO.to_owned());
+        assert_eq!(
+            musical_opts(&auto, &[score])
+                .expect("auto is a name")
+                .orchestration,
+            None
+        );
+
+        let mut typo = args();
+        typo.treatment = Some("modl".to_owned());
+        let error = musical_opts(&typo, &[score]);
+        assert!(
+            matches!(error, Err(CliError::Usage(_))),
+            "an unknown treatment is exit 2"
+        );
+        let mut wrong = args();
+        wrong.orchestration = Some("harpsichords".to_owned());
+        assert!(matches!(
+            musical_opts(&wrong, &[score]),
+            Err(CliError::Usage(_))
+        ));
+
+        // The defaults are the model's, so a render that asks for nothing gets
+        // §13.3's default treatment and §13.4's `auto`.
+        let plain = musical_opts(&args(), &[score]).expect("no flags");
+        assert_eq!(plain.treatment, Treatment::default());
+        assert_eq!(plain.orchestration, None);
     }
 
     #[test]

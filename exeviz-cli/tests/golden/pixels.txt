@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 141 digest 0c557528520b67ec2df475554cf271de903af8de40f4ffc8bdeb5b153e4f64e3
+# regenerated at analysis_version 6 normalization_version 1 rows 152 digest b84be90d06e3e516a59286d2efc3c8939bdad5226a9fabce2dfc9753bd5a2c79
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -139,6 +139,17 @@ marbling     full   512   elf/elf64-x86_64-pie-unstripped.elf          eae1b78ff
 marbling     full   512   elf/elf32-i386-dyn.elf                       c8d77381c0640ebe6e90f51c73cef3174de58483ab73ed15f4977cc68006d053
 marbling     full   512   pe/pe32-i386.dll                             8c64c9800a38fbaf978e30763bc1aa164659f01127470623c7ffc2abaf672455
 marbling     full   2048  elf/elf64-x86_64-pie-unstripped.elf          ae50d62b2ed4d19a46adc916058262ea446a7cdbfd2a7fe1cc9bc68143c9481a
+score        fast   512   elf/elf64-x86_64-dyn.elf                     42d9612855b8889278a5558fdd2193ce49259ba4c015ea4fd7ddff2d97cf0138
+score        fast   512   elf/elf64-x86_64-codegen.elf                 741eb85e0ddd838a8103c16621377a20f4005ae5e68949039e21de375f278240
+score        fast   512   elf/elf64-x86_64-sparse.elf                  51f8964a56c9be4c35f5ba46f533dcf15c63f5e016f2f737d4cbd704e0cd7fd2
+score        fast   512   pe/pe64-x86_64.exe                           35a787192d537ca68812e94e0fb5cd933a59ad6cee2b32c01c88338ee18da1fd
+score        full   512   elf/elf64-x86_64-so.elf                      2820bcc35e468714f054562bd7e378e8ace956a1d8e51d605f8fe71955db9632
+score        full   512   elf/elf64-x86_64-so-noentry.elf              ca805b45102a4c8a5580ad20a956fe57141f909b9a60ce1084d780f108661206
+score        full   512   elf/elf64-x86_64-static-stripped.elf         6004b0aa3ea28495440a56d8f9dec21d12d8d294542db33131578ff15182f9c5
+score        full   512   elf/elf64-x86_64-pie-unstripped.elf          6ccda5d9950164c5ab17d605654c1eaa769de41599ffde9ed3e1d6dab0d05175
+score        full   512   elf/elf32-i386-dyn.elf                       954da05dca499d69b8de2e4caac81009646a9745bda7236071ef49fa40f6a270
+score        full   512   pe/pe32-i386.dll                             a8210155ac0963a356b0609cfedd24211b46a894d133ebb18e3bbb24336cadf2
+score        full   2048  elf/elf64-x86_64-pie-unstripped.elf          42329930dbb363f46b12ae87ed8812613091bffa7fd024ab4516a6eac0febdac
 girih        fast   512   elf/elf64-x86_64-dyn.elf                     c3444d66595b22efd322f00853daa0388f2d8c783cfb783fdc7d5dcf4deb8747
 girih        fast   512   elf/elf64-x86_64-codegen.elf                 706f32420ea080a85cdfb5655af97799dbfacc6208cc69007d8ad94211520bfa
 girih        fast   512   elf/elf64-x86_64-sparse.elf                  72795b1cdc12f7ece7985785021c57e3215da1066c24eac8e91add6f6130293e

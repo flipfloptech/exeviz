@@ -17,14 +17,16 @@
 //! (its advisory wall-clock class at 2048², which is also what splits the
 //! golden set, §11.3).
 //!
-//! # What is deliberately *not* here
+//! # The two fields PR 24 added, and why they were not a version event
 //!
-//! `RenderOpts` does **not** carry `treatment` and `orchestration`. Those name
-//! types the score owns and the score lands in PR 24; adding a defaulted field
-//! that one plate reads moves no pixel in the other eleven, so extending this
-//! struct then is not a [`FOUNDATION_VERSION`](crate::FOUNDATION_VERSION)
-//! event even though the enum would live in a foundation file (PR plan,
-//! Phase A, item 3).
+//! `RenderOpts` carries [`Treatment`] and `Option<Orchestration>` (§7.1),
+//! which name types the score owns; PR 11 deliberately did not add them and
+//! PR 24 did. Adding a defaulted field that **one** plate reads moves no pixel
+//! in the other eleven, so it is not a
+//! [`FOUNDATION_VERSION`](crate::FOUNDATION_VERSION) event even though the
+//! enums live in a foundation-adjacent module (PR plan, Phase A, item 3) —
+//! and "provably" there means the golden set says so, which it does: every
+//! other plate's pixel golden came back byte-identical.
 //!
 //! `ArcWeighting` is **gone**, with the mandala it served (Resolved Question 4
 //! is void). Nothing else read it.
@@ -33,6 +35,8 @@ use core::fmt;
 
 use exeviz_core::features::Features;
 use tiny_skia::Pixmap;
+
+use crate::score::{Orchestration, Treatment};
 
 /// The canvas size every coordinate in §7.2 and §7.3 is quoted at.
 ///
@@ -186,6 +190,14 @@ pub struct RenderOpts {
     /// plate's [`FurnitureMode`]. Default on; `--no-furniture` is the
     /// full-bleed escape, and a documented no-op on `FurnitureMode::None`.
     pub furniture: bool,
+    /// How the binary is read as music (§13.3). **Consumed by the score plate
+    /// only**, and ignored with a stderr note by every other plate (§8.2) —
+    /// it is a *musical* choice rather than a playback setting, so it changes
+    /// the page.
+    pub treatment: Treatment,
+    /// Who plays it (§13.4); `None` takes the treatment's own default, which
+    /// is what `--orchestration auto` means. Score plate only, as above.
+    pub orchestration: Option<Orchestration>,
 }
 
 impl Default for RenderOpts {
@@ -193,6 +205,8 @@ impl Default for RenderOpts {
         RenderOpts {
             size: DEFAULT_SIZE,
             furniture: true,
+            treatment: Treatment::default(),
+            orchestration: None,
         }
     }
 }
@@ -204,6 +218,23 @@ impl RenderOpts {
         RenderOpts {
             size: size.clamp(MIN_SIZE, MAX_SIZE),
             furniture,
+            ..RenderOpts::default()
+        }
+    }
+
+    /// The same options reading the binary as `treatment` (§13.3).
+    #[must_use]
+    pub fn with_treatment(self, treatment: Treatment) -> Self {
+        RenderOpts { treatment, ..self }
+    }
+
+    /// The same options played by `orchestration`; `None` is
+    /// `--orchestration auto` (§13.4).
+    #[must_use]
+    pub fn with_orchestration(self, orchestration: Option<Orchestration>) -> Self {
+        RenderOpts {
+            orchestration,
+            ..self
         }
     }
 
@@ -606,11 +637,37 @@ mod tests {
         assert_eq!(REFERENCE_SIZE, 2_048);
     }
 
+    /// The defaults §8.2 documents, including the two PR 24 added.
+    ///
+    /// Mutation: `RenderOpts::new` building the struct literally again
+    /// (rather than `..RenderOpts::default()`) is the shape that silently
+    /// drops a later field; giving `orchestration` a `Some(..)` default fails
+    /// here with `left: Some(Strings), right: None` and would make
+    /// `--orchestration auto` unreachable, since `auto` *is* `None` (§13.4).
     #[test]
     fn defaults_are_the_documented_ones() {
         let opts = RenderOpts::default();
         assert_eq!(opts.size, 2048);
         assert!(opts.furniture, "furniture is on by default (RQ 6)");
+        assert_eq!(opts.treatment, Treatment::Modal, "§13.3's default");
+        assert_eq!(opts.orchestration, None, "§13.4's `auto`");
+        // …and every constructor carries them through.
+        assert_eq!(RenderOpts::new(1024, false).treatment, Treatment::Modal);
+        assert_eq!(
+            RenderOpts::new(1024, false)
+                .with_treatment(Treatment::Ambient)
+                .with_size(512)
+                .treatment,
+            Treatment::Ambient,
+            "`with_size` must not reset the musical fields"
+        );
+        assert_eq!(
+            RenderOpts::default()
+                .with_orchestration(Some(Orchestration::Brass))
+                .with_furniture(false)
+                .orchestration,
+            Some(Orchestration::Brass)
+        );
     }
 
     #[test]

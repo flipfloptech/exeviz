@@ -56,6 +56,7 @@ pub mod manuscript;
 pub mod marbling;
 pub mod murmuration;
 pub mod orrery;
+pub mod score;
 pub mod sediment;
 pub mod specimen;
 pub mod tapestry;
@@ -68,6 +69,7 @@ pub use manuscript::Manuscript;
 pub use marbling::Marbling;
 pub use murmuration::Murmuration;
 pub use orrery::Orrery;
+pub use score::ScorePlate;
 pub use sediment::Sediment;
 pub use specimen::Specimen;
 pub use tapestry::Tapestry;
@@ -118,6 +120,7 @@ static LOOM: Loom = Loom;
 static CARTOGRAPHY: Cartography = Cartography;
 static MANUSCRIPT: Manuscript = Manuscript;
 static MARBLING: Marbling = Marbling;
+static SCORE: ScorePlate = ScorePlate;
 static GIRIH: Girih = Girih;
 static MURMURATION: Murmuration = Murmuration;
 
@@ -135,6 +138,7 @@ static REGISTERED: &[PlateRef] = &[
     &CARTOGRAPHY,
     &MANUSCRIPT,
     &MARBLING,
+    &SCORE,
     &GIRIH,
     &MURMURATION,
 ];

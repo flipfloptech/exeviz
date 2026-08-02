@@ -99,11 +99,23 @@
 //! # What is not here
 //!
 //! The mandala — **dropped** with `ArcWeighting` and `--arc-weighting`
-//! (Resolved Question 4 is void) — the eleven plates of Phase B, the furniture
-//! band's contents, the score's `Treatment`/`Orchestration` on [`RenderOpts`]
-//! (PR 24, deliberately: PR plan Phase A item 3), and raw salvage. Nothing in
-//! this crate reads a file or writes one; encoding produces bytes and the
-//! caller decides where they go.
+//! (Resolved Question 4 is void) — and raw salvage. Nothing in this crate
+//! reads a file or writes one; encoding produces bytes and the caller decides
+//! where they go.
+//!
+//! # What PR 24 added — the score, the page only
+//!
+//! * [`score`] — §13's musical model: [`Score`] with its [`Treatment`]s and
+//!   [`Orchestration`]s, and `Features → Score`, which is **the single place
+//!   any musical decision is made** (§13.1).
+//! * [`plates::score`] — §7.13's engraver, which is the model's first
+//!   projection, and [`RenderOpts`]'s two new fields, which name the two
+//!   musical choices a render may make (§7.1, PR plan Phase A item 3).
+//!
+//! The second and third projections — the MIDI file, the two synthesisers,
+//! `exeviz verify` and producer mode — are Phase C (PRs 25–27). §13.1's
+//! promise is checkable only once there are two artifacts to compare, and the
+//! page has to be provably a projection first.
 
 pub mod address;
 pub mod canvas;
@@ -114,6 +126,7 @@ pub mod palette;
 pub mod plate;
 pub mod plates;
 pub mod png;
+pub mod score;
 pub mod seed;
 pub mod tone;
 pub mod version;
@@ -128,8 +141,9 @@ pub use palette::{Family, Oklch, Palette};
 pub use plate::{
     CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
 };
-pub use plates::{Orrery, PlateRef, Tapestry};
+pub use plates::{Orrery, PlateRef, ScorePlate, Tapestry};
 pub use png::{PngError, PngMetadata};
+pub use score::{Orchestration, Score, Treatment};
 pub use seed::{layer_seed, LayerNoise, PlateSeeds, SketchParams};
 pub use tiny_skia::Pixmap;
 pub use version::FOUNDATION_VERSION;

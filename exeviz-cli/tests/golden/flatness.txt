@@ -93,7 +93,7 @@
 # not a re-freeze — which is the false positive that rule met when `live` was
 # added.
 #
-# regenerated at rows 44 digest 1b5df3203d1b29ff1b2103892448bb3a5e1d23f17c5f9c9d9b42a8b083e4c2f1
+# regenerated at rows 48 digest 80bbcfed02c58f06a39ae36b878c569be07070200ec2c73f868d930901685d63
 #
 # plate        fixture                                             M       F%      ink%    depth  blocks  live
 tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64   98.3015   69.128  13225  MF
@@ -132,6 +132,10 @@ marbling     elf/elf64-x86_64-dyn.elf                       10.629   30.44   99.
 marbling     elf/elf64-x86_64-codegen.elf                   14.717   18.92   99.2809  162.328  15376  MF
 marbling     elf/elf64-x86_64-sparse.elf                     7.676   35.71   99.4090  175.723  15376  MF
 marbling     pe/pe64-x86_64.exe                             26.242   21.61   96.9022  108.125  15376  MF
+score        elf/elf64-x86_64-dyn.elf                        0.496   62.97   15.2555   86.518  15376  MF
+score        elf/elf64-x86_64-codegen.elf                    0.500   58.79   19.2683   64.475  15376  MF
+score        elf/elf64-x86_64-sparse.elf                     0.556   53.86   22.6908   69.740  15376  MF
+score        pe/pe64-x86_64.exe                              0.496   71.92   11.4858   84.707  15376  MF
 girih        elf/elf64-x86_64-dyn.elf                       41.988   31.86   82.1243   97.228  15376  MF
 girih        elf/elf64-x86_64-codegen.elf                   35.784   36.45   81.4854   93.817  15376  MF
 girih        elf/elf64-x86_64-sparse.elf                    53.615   30.08   80.6220   44.815  15376  MF

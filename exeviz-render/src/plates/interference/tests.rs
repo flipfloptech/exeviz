@@ -964,15 +964,31 @@ fn the_compression_chain_is_monotone_and_reaches_neither_end() {
 }
 
 /// **The transfer curves are three monotone-in-luminance ramps through
-/// §7.6's four colours**, evaluated in linear light.
+/// §7.6's four colours, and every anchor is inside sRGB** (§7.4.2).
 ///
 /// Near-black indigo → teal → pale gold → white. Monotone in luminance is what
 /// makes the plate's palette legible as *intensity*: the colour says where on
-/// the tone curve a pixel sits, and never says two things at once.
+/// the tone curve a pixel sits, and never says two things at once. It is also
+/// what puts this plate **outside** §11.11.5's third class of ink-instrument
+/// limitation: `ink%` and `depth` are differences of luminance, and a change
+/// to this picture is a change to its luminance by construction.
+///
+/// **The gamut half is §7.4.2's obligation on an authored palette**, which
+/// this plate acquired in PR 22 when its provenance was corrected from
+/// *computed*. It is satisfied by construction and this is what says so: the
+/// anchors are display sRGB triples inside `[0, 1]`, so no gamut mapping is
+/// reachable, and §7.4.2's "all 25 hue nudges lane 1 can produce and the
+/// chroma perturbation's bound" cannot reach them either, because
+/// [`Ramp::new`](tone::Ramp::new) takes **no arguments** — the plate reads no
+/// sketch lane, constructs no `PlateSeeds` and draws no `LayerNoise`
+/// ([`a_featureless_input_draws_the_grounds_own_circle`] is the behavioural
+/// form of the same fact).
 ///
 /// Mutation: swapping the 0.62 and 0.92 anchors — a plausible "more gold in
 /// the midtones" edit — fails with *"the ramp's luminance dips at t = 0.62:
-/// 0.7603 after 0.7620"*.
+/// 0.7603 after 0.7620"*. Mutation for the gamut half: pushing the top
+/// anchor's red to 1.040 fails with *"the coded ramp's r leaves sRGB at
+/// t = 0.955: 1.0006249999999999"*.
 #[test]
 fn the_transfer_curves_are_monotone_in_luminance() {
     let ramp = tone::Ramp::new();
@@ -1007,6 +1023,26 @@ fn the_transfer_curves_are_monotone_in_luminance() {
         [158, 184, 168],
         "the 0.80 anchor"
     );
+
+    // §7.4.2's gamut obligation on an authored palette: every colour the ramp
+    // can emit, at either reading of the anchors, is inside sRGB with the
+    // 1e-9 tolerance that section fixes — so the normative gamut mapper is
+    // never reached and there is nothing for it to do.
+    for (label, ramp) in [
+        ("linear", tone::Ramp::new()),
+        ("coded", tone::Ramp::coded()),
+    ] {
+        for step in 0..=1_000 {
+            let t = f64::from(step) / 1_000.0;
+            let colour = ramp.at(t);
+            for (channel, value) in [("r", colour.r), ("g", colour.g), ("b", colour.b)] {
+                assert!(
+                    (-1e-9..=1.0 + 1e-9).contains(&value),
+                    "the {label} ramp's {channel} leaves sRGB at t = {t:.3}: {value}"
+                );
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

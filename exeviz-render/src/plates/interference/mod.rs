@@ -13,11 +13,21 @@
 //! **Emitters are address samples, not functions** ([`source`]). The virtual
 //! address range is sampled uniformly at [`source::EMITTERS`] = 3,000 points,
 //! each sample inherits the properties of the function owning that address,
-//! and samples in the gaps are dropped. Measured on the three dogfood
-//! subjects, that keeps 2,949 / 2,403 / 2,629 of the 3,000 on `ls`,
-//! `kernel32.dll` and `bat`, at a mean neighbour spacing of **0.4329 / 0.3366
-//! / 0.4042 wavelengths** — a *continuous* source curve, and only a
-//! continuous wavefront can fold.
+//! and samples in the gaps are dropped.
+//!
+//! **The argument for it is stability, and the measurement is over the
+//! population rather than over a subject.** One emitter per function makes the
+//! array's density the *subject's*: across the ten committed fixtures the
+//! per-function spacing runs **2.7891 to 134.2285 wavelengths, a factor of
+//! 48.1**, and across the three dogfood binaries **0.2895 to 3.5987** — so
+//! §7.6's "tens of wavelengths apart" is true of 9 of the 10 fixtures and of
+//! none of the three subjects the plate is quoted on, and it is the *range*
+//! that is the finding. Uniform address sampling is what removes it: the
+//! plate's own spacing sits inside **0.2987–0.6927 λ** on every committed
+//! fixture and **0.3366–0.4329** on the three dogfood subjects, keeping
+//! 2,949 / 2,403 / 2,629 of the 3,000 on `ls`, `kernel32.dll` and `bat`. A
+//! *continuous* source curve on every input, and only a continuous wavefront
+//! can fold.
 //!
 //! # The three modules
 //!
@@ -65,6 +75,22 @@
 //! The port is faithful, and the departures below are therefore departures
 //! rather than drift. Reproduce with
 //! `cargo run --release --example interference_sweep`.
+//!
+//! **`bat`'s residual is the largest on both statistics and in the same
+//! direction — the reconstruction is slightly flatter than the published row —
+//! and it is unexplained.** What can be said is what the switch set *cannot*
+//! hold, since [`Port`] restores four **parameters** and not the foundation:
+//! the pivot is `tone::pivot`'s `f64` histogram where the prototype's was
+//! `f32`, the compression is `tone`'s shared `asinh`/`gamma`/`shoulder`, and
+//! the encode is `field::light`'s 65,536-entry LUT where the prototype
+//! quantised a coded value directly — three numerics that move every pixel a
+//! little and none of which a switch can put back. §11.11.2's row is also a
+//! single measurement of a render this tree cannot re-derive. One candidate
+//! was checked and points the wrong way: the entropy departure might have been
+//! expected to matter least on the subject with more functions than samples,
+//! but at 512² it moves `bat`'s `M` by −10.1% against `ls`'s −1.3%, so
+//! "the reconstruction is least prototype-like on `bat`" is not the
+//! explanation.
 //!
 //! # Flatness, and §11.11.2's proximity clause
 //!
@@ -120,15 +146,31 @@
 //! | `elf64-x86_64-sparse.elf` | 15.495 / 29.32 | 4.049 / 49.79 | **both** (`M` −73.87%, `F` +20.47) |
 //! | `pe64-x86_64.exe` | 4.427 / 48.32 | 4.049 / 49.79 | neither half |
 //!
-//! Three of the four fixtures are 4 KB synthetic ELFs with **4 to 11
-//! functions** whose whole address span fits inside one entropy window, so
-//! there is no shape signal, no wobble, and the plate draws a bullseye with
-//! holes in it — which is *flatter* than the ground's clean bullseye, so the
-//! ground's `M` is the higher of the two and the `M` half cannot fire. That is
-//! cartography's position (§11.11.5) reached from the other direction. The one
-//! live row is the **sparse fixture**, 312 functions, which is the only
-//! committed input with a function population and is also §11.3's stated
-//! primary input for this gate.
+//! **Why**, measured rather than asserted — and the first version of this
+//! paragraph got it wrong in three ways, so here are the numbers. The four
+//! fixtures are a 3,584-byte **PE** and three ELFs of 4,200, 4,560 and 26,184
+//! bytes, and what decides the picture is **how many 256-byte entropy windows
+//! the sampled address span touches**, because that is the undulation count
+//! `n` in §7.6's `R·e·n²`:
+//!
+//! | fixture | functions | windows touched | radius excursion | plate `M` |
+//! |---|---|---|---|---|
+//! | `pe64-x86_64.exe` | 4 | **1** | **0.0000** | 4.427 |
+//! | `elf64-x86_64-dyn.elf` | 6 | 2 | 0.6161 | 1.555 |
+//! | `elf64-x86_64-codegen.elf` | 11 | 2 | 0.6152 | 1.921 |
+//! | `elf64-x86_64-sparse.elf` | 312 | **40** | 0.7113 | 15.495 |
+//!
+//! Only the **PE** has no shape signal at all: one window, a radius that never
+//! leaves 0.6600 of the half-canvas, so the plate draws the ground's own
+//! circle with holes in it and measures 4.427 against the ground's 4.049. The
+//! two small ELFs *do* wobble — 0.62 of the half-canvas, comparable to the
+//! sparse fixture's 0.71 — but over **one** undulation, which deforms the
+//! bullseye's concentric rings without folding them into a web: the
+//! caustic's spread goes as `n²` and `n` here is 1. That destroys structure
+//! without replacing it, which is why those two rows sit *below* the ground.
+//! The sparse fixture's 40 windows are what the plate is for. It is
+//! cartography's position (§11.11.5) reached from the other direction, and the
+//! one live row is also §11.3's stated primary input for this gate.
 //!
 //! **The ground this plate rejected** is the physically prior object: the
 //! unexposed frame, no emitters at all ([`render_dark`]). It measures `M`
@@ -186,6 +228,16 @@
 //! *computed* is about: there is no colour constant in its module tree at all,
 //! only a spectrum and the CIE observer.
 //!
+//! Reclassifying the palette puts it under §7.4.2's gamut sweep — "every
+//! anchor of every family and every authored palette in `plates/*/` stays
+//! inside sRGB at all 25 hue nudges lane 1 can produce and at the chroma
+//! perturbation's bound" — and it is **satisfied by construction, which
+//! `the_transfer_curves_are_monotone_in_luminance` now says rather than leaves
+//! implied**: the anchors are display sRGB triples inside `[0, 1]`, asserted
+//! at 1,001 points on both readings of them, and the 25 nudges cannot reach
+//! them because [`tone::Ramp::new`] takes no arguments — this plate reads no
+//! sketch lane, builds no `PlateSeeds` and draws no `LayerNoise`.
+//!
 //! # Seeds
 //!
 //! **None.** §7.6: "the shipped parameters use no RNG at all", and this module
@@ -242,8 +294,17 @@ pub const DESCRIPTION: &str =
 /// picture depends on which binary is in front of it (§7.2.2). The four fields
 /// are the four places §7.6 or §7.2.6 forced a change, kept as a render rather
 /// than as a sentence so the comparison is re-measured on every run rather
-/// than remembered. `interference_corpus`'s
-/// `the_prototypes_parameters_reconstruct_its_published_figures` is the check.
+/// than remembered.
+///
+/// **Two checks, and only one of them is in CI.**
+/// `interference_corpus`'s `the_prototypes_parameters_reconstruct_a_different_plate`
+/// runs on a committed fixture at 512² and asserts the *attribution* — that
+/// the reconstruction is not the shipped plate, and which of the four
+/// departures dominates. Asserting §11.11.2's **published figures** needs
+/// `/usr/bin/ls`, `kernel32.dll` and `bat` at 2048², which the corpus does not
+/// carry and §11.11.6 prices at three 2048² renders per plate per run; that
+/// measurement is in this module's documentation, reproduced by
+/// `cargo run --release --example interference_sweep`.
 ///
 /// One thing the prototype did that is *not* a switch here: it renormalised
 /// the emitter amplitudes so their mean was exactly 1. The exposure pivot is a

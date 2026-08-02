@@ -205,41 +205,64 @@ fn the_sampling_count_is_fixed_and_nothing_is_reported() {
 // ---------------------------------------------------------------------------
 
 /// **§7.6's "one emitter per function is laser speckle" does not survive
-/// measurement at the shipped constants** (§11.8.1 rule 4), and this is what
-/// re-measures the sentence that replaced it.
+/// measurement at the shipped constants, and neither did PR 22's first
+/// replacement for it** (§11.8.1 rule 4, and rule 1's clause about
+/// replacements).
 ///
 /// The sentence said: "One emitter per function is a *sparse* array —
 /// neighbours **tens of wavelengths** apart, phases scrambled, the sum a
-/// Gaussian random field, which is to say laser speckle." Three of those are
-/// measurable and none of them holds on a subject with a real function
-/// population:
+/// Gaussian random field, which is to say laser speckle."
 ///
-/// * **The spacing is the subject's, not the plate's**, which is the finding
-///   the sentence was reaching for and got the sign of. Across the committed
-///   corpus the per-function count runs 2 to 312 and the spacing spans
-///   **2.79 to 134.23 wavelengths, a factor of 48.1** — while the plate's own
-///   sampling stays inside 0.2987–0.6927 on every one of them. On the
-///   three subjects §7.6 quotes its other numbers on it is **3.60 λ** on `ls`
-///   (327 functions), **0.40** on `kernel32` (2,796) and **0.29** on `bat`
-///   (4,265): tens of wavelengths on none of them, and on `bat` *denser* than
-///   the 3,000 samples the plate takes.
-/// * **The phases are not scrambled**, because §7.6 fixes `φ_i` at zero. What
-///   varies between neighbours is the path-length term alone.
-/// * **The sum is not a Gaussian random field.** Fully developed speckle has
-///   an exponentially distributed intensity, so its brightest 1% of pixels
-///   carry exactly 5.605% of the light and its block contrast `σ(I)/⟨I⟩` is
-///   exactly 1. The per-function field is *further* from that than the plate,
-///   not nearer: it carries **13.84%** of the light in its top 1% on the
-///   sparse fixture against the plate's **6.63%**, and **27.21%** against
-///   **10.07%** on `kernel32`, because a clumped ring throws individual rays
-///   and one hot arc — which is §7.6's *other* named failure, the one the
-///   amplitude low-pass exists for. On `kernel32` that arc costs **80.8% of
-///   the plate's median block σ** (10.287 → 1.976 at 512²).
+/// # What the population says, rather than what one subject says
 ///
-/// What survives is the direction and the reason: the per-function
-/// arrangement is measurably worse, and it is worse by **clumping** rather
-/// than by sparsity. §7.6 now says that, and this test is where its numbers
-/// are re-measured.
+/// **The per-function spacing is not a property of the arrangement at all; it
+/// is a property of the subject, and it varies by a factor of 48.** Over the
+/// ten committed fixtures it runs **2.7891 to 134.2285 wavelengths** (2 to 312
+/// emitters), and over the three dogfood binaries **0.2895 to 3.5987** (4,265
+/// to 327). So §7.6's "tens of wavelengths" is true of **9 of the 10
+/// committed fixtures** and of **none of the three subjects §7.6 quotes its
+/// other numbers on** — and PR 22's first replacement, which quoted only the
+/// three dogfood figures, was as one-sided in the other direction. What is
+/// invariant is the *plate*: its own spacing sits inside **0.2987–0.6927 λ**
+/// on every committed fixture and 0.3366–0.4329 on the three dogfood
+/// subjects, because the count is the plate's and the sampling is uniform in
+/// address. **That stability is the argument for uniform address sampling**,
+/// and it is a stronger one than either version of the sentence.
+///
+/// # The two speckle criteria disagree, and that is reported rather than
+/// resolved
+///
+/// [`field::Speckle`] carries two statistics with exact predictions for
+/// "fully developed speckle", and a criterion chosen after seeing which way
+/// it points is not evidence, so both are asserted here:
+///
+/// * **the brightest 1% of pixels carry 5.605% of the light** — by this the
+///   per-function field is *further* from speckle on every subject with a
+///   real function population: 13.844% against the plate's 6.631% on the
+///   sparse fixture, and 27.214% against 10.065% on `kernel32`, 12.542%
+///   against 10.878% on `ls`, 9.806% against 8.373% on `bat`;
+/// * **the block contrast `σ(I)/⟨I⟩` is 1** — by this it is *nearer* on the
+///   sparse fixture (0.9320 against 0.9018) and on `ls` (0.9054 against
+///   0.8487), and further on `kernel32` (0.8713 against 0.8962) and `bat`
+///   (0.8871 against 0.8976).
+///
+/// Neither reaches the speckle limit on any subject. The honest reading is
+/// that the per-function field is **not** a Gaussian random field and is not
+/// approaching one; what it is, is *clumped* — the tail statistic is picking
+/// up the individual rays and the one hot arc that a ring of unevenly spaced
+/// sources throws, which is §7.6's *other* named failure and the one the
+/// amplitude low-pass exists for.
+///
+/// # And the cost on the picture is subject-dependent too
+///
+/// `M` under the per-function arrangement moves by **−80.79% to +182.91%**
+/// across seven subjects — `kernel32` −80.79%, `pe64-x86_64` −41.80%, `bat`
+/// −9.96%, `ls` −6.77%, the sparse fixture **+31.48%**, `elf64-x86_64-dyn`
+/// +84.94%, `elf64-x86_64-codegen` +182.91% (the last four are printed by
+/// [`the_ink_pair_has_grip_on_this_plate`] on every run). **On the sparse
+/// fixture — the only committed input whose function population is comparable
+/// to `ls`'s, 312 against 327 — the sign reverses.** §7.6 quotes the range and
+/// not `kernel32`'s figure, which is its extremum.
 ///
 /// Rule 4's tell is satisfied: the control needs no parameter the plate does
 /// not ship — only a different rule for *which* addresses carry an emitter —
@@ -248,7 +271,14 @@ fn the_sampling_count_is_fixed_and_nothing_is_reported() {
 /// Mutation: pointing [`Shape::PerFunction`] at the uniform sampler (so the
 /// "control" is the plate) fails with *"elf/elf64-x86_64-dyn.elf: the control
 /// samples 1166 addresses and the plate samples 1166: this is not a
-/// control"*.
+/// control"*. Pointing it at the uniform sampler at a *quarter* of the count
+/// — so the control is still a control but its density is the plate's rather
+/// than the subject's — fails the population half instead, with *"0 of 10
+/// committed fixtures put neighbours ten or more wavelengths apart"*.
+/// Compressing the per-function slot grid eightfold, so the function list
+/// lands in an eighth of the ring, fails the criteria half with *"by block
+/// contrast the control is 0.2450 from the speckle limit and the plate
+/// 0.0982, so the two criteria no longer disagree and §7.6 says they do"*.
 #[test]
 fn one_emitter_per_function_is_not_the_speckle_the_note_describes() {
     let mut control_spacings: Vec<f64> = Vec::new();
@@ -281,13 +311,27 @@ fn one_emitter_per_function_is_not_the_speckle_the_note_describes() {
         .copied()
         .fold(f64::INFINITY, f64::min);
     let plate_widest = plate_spacings.iter().copied().fold(0.0_f64, f64::max);
+    let plate_narrowest = plate_spacings.iter().copied().fold(f64::INFINITY, f64::min);
+    let tens = control_spacings.iter().filter(|s| **s >= 10.0).count();
     eprintln!(
         "interference: one emitter per function puts neighbours {narrowest:.4} to {widest:.4} \
-         wavelengths apart over {} committed subjects ({} to {} emitters); the plate's own \
-         sampling stays under {plate_widest:.4} on every one of them",
+         wavelengths apart over {} committed subjects ({} to {} emitters), a factor of {:.1}, \
+         and {tens} of them are the \"tens of wavelengths\" §7.6 claimed; the plate's own \
+         sampling stays inside {plate_narrowest:.4}-{plate_widest:.4} on every one of them",
         control_spacings.len(),
         counts.iter().copied().min().unwrap_or(0),
         counts.iter().copied().max().unwrap_or(0),
+        widest / narrowest,
+    );
+    // §7.6 quotes both halves of that, so both are pinned: "tens of
+    // wavelengths" is true of most of this corpus and of none of the three
+    // subjects the plate is quoted on, and the plate's own spacing is the
+    // thing that does not move.
+    assert_eq!(
+        tens,
+        9,
+        "{tens} of {} committed fixtures put neighbours ten or more wavelengths apart",
+        control_spacings.len()
     );
     // The invariant that *is* the argument: the plate's array is continuous on
     // every subject, and the per-function one is whatever the subject makes it.
@@ -352,11 +396,34 @@ fn one_emitter_per_function_is_not_the_speckle_the_note_describes() {
             control.top_share,
             plate.top_share
         );
+        // **The second criterion, asserted rather than printed, and it points
+        // the other way on this subject.** A criterion chosen after seeing
+        // which way it points is not evidence, so the disagreement is pinned:
+        // by block contrast the control is *nearer* the speckle limit here
+        // (and on `ls`), while by the tail it is further (here and on all
+        // three dogfood subjects). Neither reaches the limit.
+        let plate_gap = (plate.contrast - field::SPECKLE_CONTRAST).abs();
+        let control_gap = (control.contrast - field::SPECKLE_CONTRAST).abs();
+        assert!(
+            control_gap < plate_gap,
+            "{relative}: by block contrast the control is {control_gap:.4} \
+             from the speckle limit and the plate {plate_gap:.4}, so the two \
+             criteria no longer disagree and §7.6 says they do"
+        );
+        assert!(
+            plate_gap > 0.05 && control_gap > 0.05,
+            "{relative}: a block contrast within 0.05 of 1.000 would be \
+             speckle, and the two read {:.4} and {:.4}",
+            plate.contrast,
+            control.contrast
+        );
         shares.push((plate.top_share, control.top_share));
     }
     eprintln!(
         "interference: the brightest 1% carries {:.2}% (plate) and {:.2}% (per-function) on the \
-         sparse fixture, against {:.3}% for fully developed speckle",
+         sparse fixture, against {:.3}% for fully developed speckle — while by block contrast \
+         the control is the NEARER of the two. The two criteria disagree; neither reaches the \
+         limit; the per-function field is clumped rather than Gaussian.",
         shares[0].0,
         shares[0].1,
         field::SPECKLE_TOP_SHARE,

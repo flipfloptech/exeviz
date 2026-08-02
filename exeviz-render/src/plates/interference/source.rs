@@ -223,8 +223,10 @@ pub enum Shape {
     /// rather than repeated, and rule 4's tell is satisfied — the control
     /// needs no parameter the plate does not ship, only a different rule for
     /// *which* addresses are sampled. `interference_corpus`'s
-    /// `one_emitter_per_function_is_not_the_speckle_field_the_note_describes`
-    /// re-measures it on every run.
+    /// `one_emitter_per_function_is_not_the_speckle_the_note_describes`
+    /// re-measures it on every run, over the whole committed corpus, because
+    /// the answer is **subject-dependent by a factor of 48** and any single
+    /// subject's figure is a number about that subject.
     PerFunction,
 }
 

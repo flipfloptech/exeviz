@@ -93,7 +93,7 @@
 # not a re-freeze — which is the false positive that rule met when `live` was
 # added.
 #
-# regenerated at rows 40 digest d631ed4ce0a711e704c09a0f7eeea6c3b2c65e84f84ed248669a5379f2a671a7
+# regenerated at rows 44 digest 1b5df3203d1b29ff1b2103892448bb3a5e1d23f17c5f9c9d9b42a8b083e4c2f1
 #
 # plate        fixture                                             M       F%      ink%    depth  blocks  live
 tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64   98.3015   69.128  13225  MF
@@ -124,6 +124,10 @@ cartography  elf/elf64-x86_64-dyn.elf                        1.652   60.72   90.
 cartography  elf/elf64-x86_64-codegen.elf                    1.640   60.30   90.2413   44.867  15376  MF
 cartography  elf/elf64-x86_64-sparse.elf                     1.405   61.40   91.1197   45.364  15376  MF
 cartography  pe/pe64-x86_64.exe                              1.343   64.52   90.4986   45.306  15376  MF
+manuscript   elf/elf64-x86_64-dyn.elf                        1.924   76.48   13.9849   56.469  15376  MF
+manuscript   elf/elf64-x86_64-codegen.elf                    1.918   76.48   13.9462   53.965  15376  MF
+manuscript   elf/elf64-x86_64-sparse.elf                    10.648   43.39   35.1201   57.456  15376  MF
+manuscript   pe/pe64-x86_64.exe                              1.828   81.02   11.4029   56.780  15376  MF
 marbling     elf/elf64-x86_64-dyn.elf                       10.629   30.44   99.3151  158.959  15376  MF
 marbling     elf/elf64-x86_64-codegen.elf                   14.717   18.92   99.2809  162.328  15376  MF
 marbling     elf/elf64-x86_64-sparse.elf                     7.676   35.71   99.4090  175.723  15376  MF

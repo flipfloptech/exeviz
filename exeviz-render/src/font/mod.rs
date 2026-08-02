@@ -359,7 +359,18 @@ pub fn middle_truncate(text: &str, max_chars: usize) -> String {
 /// every size and every origin.
 /// `a_full_turn_is_a_ring_at_every_size_and_nothing_else_is` re-measures both
 /// numbers on every run.
-fn is_full_turn(start_deg: i16, end_deg: i16) -> bool {
+///
+/// **Public since PR 23**, and additive: the manuscript plate flattens the
+/// same [`Stroke::Arc`]s at its own facet count (§7.11: "arcs faceted at 7
+/// segments per turn"), so it cannot use [`text_polylines`] and would
+/// otherwise need a second copy of this predicate — which §7.2.6 calls a
+/// second answer. Exposing it moves no pixel in any plate, so it is not a
+/// [`FOUNDATION_VERSION`](crate::FOUNDATION_VERSION) event (§2.5: a shared
+/// change "that **can move a pixel** in more than one plate"), and §11.9
+/// rule 3b would fail a bump with every pixel golden untouched. PR 14c set
+/// the precedent with `CapReport`.
+#[must_use]
+pub fn is_full_turn(start_deg: i16, end_deg: i16) -> bool {
     (i32::from(end_deg) - i32::from(start_deg)).abs() == 360
 }
 

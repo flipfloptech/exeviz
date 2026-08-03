@@ -1,6 +1,6 @@
 # exeviz — Design Document
 
-**Status:** accepted for implementation. §§1–6 and §§8–12 are implemented and merged through PR 9, with PR 10 reviewed. §7 and §13 were rewritten after the twelve-plate prototype round; the PR plan at the end of this document is the current one.
+**Status:** accepted for implementation. §§1–6 and §§8–12 are implemented and merged through PR 9, with PR 10 reviewed. §7 and §13 were rewritten after the twelve-plate prototype round, and §7.16 was added afterwards as the one plate specified from measurement rather than from a prototype; the PR plan at the end of this document is the current one.
 **Targets:** Linux-first CLI; ELF and PE inputs; x86/x86_64 Tier 2 analysis
 **Audience:** experienced developers implementing the tool
 
@@ -26,8 +26,8 @@ Analysis is organized in two tiers. Tier 1 works on any file; Tier 2 requires a 
 **Tier 1 — byte-level (ISA-independent):**
 
 - Byteplot with byte-class coloring, laid out on a Hilbert curve.
-- Digram density field: each byte pair `(b[i], b[i+1])` accumulates into a 256×256 counter grid. x86 code produces characteristic vertical/horizontal ridges, ASCII text produces block structure, packed/encrypted data fills the field uniformly.
-- Trigram point cloud: `(b[i], b[i+1], b[i+2])` points in 256³, stride-sampled. Its v1 consumer is the ByteOnly identity lanes (§5.6); no v1 plate draws it. It is carried in the sidecar for future plates — the planned digram-nebula/trigram treatments project it through a fixed rotation — and for a future viewer.
+- Digram density field: each byte pair `(b[i], b[i+1])` accumulates into a 256×256 counter grid. x86 code produces characteristic vertical/horizontal ridges, ASCII text produces block structure, packed/encrypted data fills the field uniformly. It is exact — every pair in the file, no sampling — and **no v1 plate draws it**: the plate that would have, and which §1.3 used to list as a future candidate, is recorded as measured-out in the trigram bullet below and in §11.8.1 rule 1.
+- Trigram point cloud: `(b[i], b[i+1], b[i+2])` points in 256³, stride-sampled. **Its only consumer is the ByteOnly identity lanes (§5.6), and this line no longer promises a second one.** It used to say that a future plate would "project it through a fixed rotation"; that plan was measured before it was built and does not survive, twice over. *The cloud is a stack of axis-aligned planes:* per-axis marginal entropy is 5.3–7.1 bits of 8, the busiest single byte value per axis holds 26–44% of all points and the busiest **eight** hold **73.0% / 76.2% / 58.5%** on `ls` / `kernel32` / `bat` (`0x00 0xff 0x48 0x0f 0x89 0x20 0x02 0x8b` on `ls` — padding, the REX prefix, the two-byte escape, the `mov` opcode). A populated plane has straight boundaries and a hard density step under any linear projection, and three families of them at right angles is an orthogonal scaffold, so every rotation renders a wireframe box whose shape belongs to byte-value space rather than to the program. It is not a treatment problem: an emission/absorption volume integral moves the frame-ink lift from 2.00 to 1.96, a density falloff `ρ^0.35` to 1.71, and masking the faces *and* the diagonal *and* the eight busiest planes per axis leaves 26.5% / 23.6% / 40.8% of the points still reading 1.17–1.24. *And the sample is coarse:* a quarter of a million points is a median of one per occupied 256³ voxel and supports a **16³** volume. Third-order structure in it is nonetheless real — a surrogate preserving `p(b0,b1)` and `p(b2|b1)` renders 1.57–1.93× further from the true cloud than a surrogate-vs-surrogate null — so the honest statement is *the third byte carries measurable structure that no projection of it renders legibly*, and the field stays in the sidecar for identity and for a future viewer on that basis rather than on a promise of a plate.
 - Sliding-window Shannon entropy curve.
 - Sliding-window **byte-value curve**: per-window mean byte value and mean absolute deviation, on a window an order of magnitude finer than the entropy curve for every input below 4 GiB (§3.4.1); above that both curves are at their own limits and the value curve becomes the coarser of the two. This is the finest measured signal in the sidecar and it exists for one reason: the tapestry's finest visible frequency band was otherwise carrying decoration rather than data (§7.3.5).
 
@@ -45,7 +45,7 @@ For ISAs outside x86/x86_64, exeviz degrades to Tier 1 *as a first-class mode*, 
 
 ### 1.3 Plates
 
-Renderers are pluggable behind a `Plate` trait (§7.1). v1 ships **twelve** plates, each a different process driven by the same `Features` value:
+Renderers are pluggable behind a `Plate` trait (§7.1). v1 ships **thirteen** plates, each a different process driven by the same `Features` value:
 
 | id | § | What it is |
 |---|---|---|
@@ -61,10 +61,13 @@ Renderers are pluggable behind a `Plate` trait (§7.1). v1 ships **twelve** plat
 | `score` | §7.13 | Engraved orchestral music — and the same model plays (§13) |
 | `girih` | §7.14 | Quasiperiodic Islamic strapwork built by a de Bruijn multigrid |
 | `murmuration` | §7.15 | A starling flock whose coupling is the call graph, frozen mid-flight |
+| `astrograph` | §7.16 | The orrery's sky photographed instead of engraved: the same projection, in light, on a black ground |
 
 The circular **mandala** of the original design is dropped. It was the second half of a two-plate v1 whose first half was rejected, and it fails the §7.2 rule by construction: rings, chords and hatching are a data-to-pixel mapping with a circular frame around it. Nothing in it is unrecoverable — the VA→angle mapping, the bundled-chord geometry and the digram rose are all in this document's history — but nothing in it is missed either.
 
-Named future candidates (not designed here): instruction-turtle, digram nebula, strata, CodeCity.
+Twelve of the thirteen came out of the prototype round and were rendered before they were specified. The thirteenth did not: `astrograph` is the orrery's own projection in a different medium, designed against the shipped plate rather than against a prototype of its own, and §7.16 is written to keep that visible — including the condition under which it should be withdrawn rather than shipped.
+
+Named future candidates (not designed here): instruction-turtle, strata, CodeCity. The **digram nebula leaves this list without becoming a plate**: it was designed as §7.16 and measured out of existence in the same round (§1.2, §3.4, §11.8.1 rule 1 rows 12–15). `archive/proto-nebula` renders and is worth looking at; it is a chart of byte pairs with a glow on it, and the reasons that is not fixable are recorded in §1.2 so that nobody proposes it a third time.
 
 ### 1.4 Goals
 
@@ -108,7 +111,7 @@ exeviz/
 ```
 
 - **`exeviz-core`** owns container parsing (`object`), disassembly (`iced-x86`), the analysis pipeline (§4), the `Features` schema (§3), and the fingerprint/sketch (§5). Its output is a fully quantized, float-free, canonically ordered `Features` value plus its canonical JSON form.
-- **`exeviz-render`** owns the `Plate` trait, seeding (§6), the shared plate foundation and the twelve plates (§7), PNG encoding, and — because a `Score` is a projection of `Features` and not an analysis of a binary — the musical model, the engraver, the MIDI exporter and the two synthesisers (§13). It consumes `Features` and nothing else.
+- **`exeviz-render`** owns the `Plate` trait, seeding (§6), the shared plate foundation and the thirteen plates (§7), PNG encoding, and — because a `Score` is a projection of `Features` and not an analysis of a binary — the musical model, the engraver, the MIDI exporter and the two synthesisers (§13). It consumes `Features` and nothing else.
 - **`exeviz-cli`** owns argument parsing, subcommand wiring, exit codes (§8), soundfont path resolution and hash checking, and stderr reporting. It contains no analysis, rendering or musical logic.
 
 The score work lives in `exeviz-render` rather than in a fourth crate deliberately. It is bound by exactly the invariants the render crate already carries — B1 (consume `Features`, never the file), no ambient entropy, no host-libc transcendentals — and splitting it out would mean either duplicating those walls or weakening them. `exeviz-render` grows two feature gates instead: `sampled` (SoundFont rendering, pulling in the vendored synthesiser and `sha2`) and the existing types-only check that proves the crate never reaches for an analysis item.
@@ -185,8 +188,8 @@ is recorded for two reasons that outlive the choice:
 1. A rendered label is **not evidence about Hershey's tables**. Nobody should compare an exeviz
    poster against a Hershey reference and conclude anything about either.
 2. Swapping in the original data later **moves every pixel of every label**, which is now a
-   `FOUNDATION_VERSION` event regenerating all 132 pixel goldens (§2.5, §11.9) —
-   the font is shared foundation, and eleven of the twelve plates set type. It is therefore a
+   `FOUNDATION_VERSION` event regenerating all 143 pixel goldens (§2.5, §11.9) —
+   the font is shared foundation, and eleven of the thirteen plates set type. It is therefore a
    *pre-golden* decision with the same shape as the palette freeze (§7.4.2, Resolved Question 2):
    cheap before the first goldens are cut, expensive afterwards, and the cost has grown by an order
    of magnitude since the sentence was first written. Reviewed on the merits during PR 9 — specimen
@@ -249,11 +252,11 @@ Six version constants govern compatibility and golden tests (see §10.8, §11.9)
 | `ANALYSIS_VERSION` | `exeviz-core` | any analysis output changes for the same input (classifier tweaks, budget changes, window rules…) |
 | `NORMALIZATION_VERSION` | `exeviz-core` | fingerprint token rules **or canonical discovery behavior** change (§5.5) |
 | `FOUNDATION_VERSION` | `exeviz-render` | any **shared** render-side change that can move a pixel in more than one plate: the stroke font, the palette/gamut machinery, the PNG encoder settings, the seeding helpers, the address map, the furniture band, canvas setup (§7.2.6) |
-| `PLATE_VERSION` (per plate, twelve of them) | `exeviz-render` | that plate's own output changes for the same `Features` |
+| `PLATE_VERSION` (per plate, thirteen of them) | `exeviz-render` | that plate's own output changes for the same `Features` |
 | `SCORE_VERSION` | `exeviz-render` | the musical model changes for the same `Features` — new dimensions, new treatments, changed note generation (§13.3) |
 
-`FOUNDATION_VERSION` exists because twelve plates make the alternative untenable. Before it, a
-one-glyph change to the stroke font would have required twelve `PLATE_VERSION` bumps in one commit,
+`FOUNDATION_VERSION` exists because thirteen plates make the alternative untenable. Before it, a
+one-glyph change to the stroke font would have required thirteen `PLATE_VERSION` bumps in one commit,
 each of them a lie about what changed. With it, a shared change bumps one number, licenses the
 regeneration of *every* pixel golden (§11.9) and touches no plate's own version; a plate change
 bumps that plate and regenerates only its goldens. Both numbers are stamped into every PNG (§7.4.4),
@@ -526,6 +529,8 @@ pub struct TrigramCloud {
 ```
 
 Both fields use packed base64 codecs rather than JSON integer arrays: a full trigram cloud is 768 KiB raw ≈ 1 MiB encoded, which as a JSON array would exceed 5 MiB and dominate parse time. Honest sidecar sizing is given in §12.4.
+
+**The stride is the field's sharpest limitation and it is anisotropic, which is not obvious from the rule.** Point `i` is `(b[i·s], b[i·s+1], b[i·s+2])`, so the three axes sample file offsets congruent to 0, 1 and 2 modulo the stride: above 256 KiB the cube stops being symmetric in a way that belongs to the sampling grid rather than to the input. Measured on `kernel32.dll` at stride 2, the sampled axis means are (77.36, 69.51, 77.36) where the whole trigram set gives (73.43, 73.43, 73.43) — a parity artefact — and on a 6 MB Rust binary at stride 24, where each axis is locked to a fixed phase of an 8-byte-aligned word, they are (102.04, 96.11, 87.21) against (88.87, 88.87, 88.87). In Jensen–Shannon distance over a 32³ histogram the shipped sample sits **3.00×** and **1.59×** further from the whole set than a uniform random subsample of the same size does. This is a property of the schema and no plate reads the field, so nothing in §7 has to claim around it today. It is recorded here because the anisotropy is invisible in §3.4's rule as written — nothing in `max(1, ceil((file_size − 2) / 262_144))` says the axes stop being comparable — and because the next person to propose a plate over this field will not measure it before proposing (§1.2).
 
 **Class map.** Gap-free run-length encoding over the whole file — the sum of run lengths MUST equal `file_size` (test-enforced):
 
@@ -841,7 +846,7 @@ Single scan for ASCII runs (≥ 6 printable bytes, NUL- or boundary-terminated) 
 
 Entropy windows (and value-curve windows, by the same rule) live in file-offset space. VA-space consumers — the interference plate's placement law, the sediment plate's fracture depths, the specimen's capsule rosette — map them as follows: for each section in §3.9 order, the file interval `[file_off, file_off + file_size)` maps linearly to VA interval `[va, va + min(vsize, file_size))`. A window's file interval is intersected with each section's file interval; each non-empty intersection yields one VA interval carrying the window's `values_q`. A window may map to zero (unmapped bytes), one, or several VA intervals; overlapping section claims resolve first-claim in §3.9 order. File-space consumers (tapestry, cartography, marbling, sediment's column) use windows directly with no mapping. The symmetric VA→file-offset rule (used wherever a function, thunk or entry point must be placed in file space) inverts the same tables: `off = sec.file_off + (va − sec.va)`, valid for `va ∈ [sec.va, sec.va + min(vsize, file_size))`; VAs backed by no file bytes (BSS) translate to nothing.
 
-This rule is implemented once, in `exeviz-render/src/address.rs` (`AddressMap`), and is shared foundation rather than plate code (§7.2.6): six plates need it, every one of them needs it to agree with every other, and a second implementation would be a second answer to "where does this function live in the file".
+This rule is implemented once, in `exeviz-render/src/address.rs` (`AddressMap`), and is shared foundation rather than plate code (§7.2.6): seven plates need it, every one of them needs it to agree with every other, and a second implementation would be a second answer to "where does this function live in the file".
 
 ### 4.9 Packer heuristic
 
@@ -855,7 +860,7 @@ Under `--raw-salvage` (§8.2), the pipeline treats the input as a bag of bytes �
 - **The fused byte pass runs in full** (§4.2): entropy curve, value curve, digram field, trigram cloud, run detection — Tier 1 needs no container. The **string scanner** (§4.7) also runs: it operates on raw bytes.
 - **Classification** uses a reduced precedence (no container-derived classes): `AsciiString`/`Utf16String` → `ZeroRun`/`PadRun` → `HighEntropy` → `Data`. The map is still gap-free over the whole file.
 - **No discovery, no code tier:** `code` is present-but-empty. **Identity is ByteOnly** (§5.6) — this falls out of the existing trigger ("no executable sections") rather than being a special case, and remains flag-independent in the §5.6 sense: `--raw-salvage` selects *which* pipeline runs, and the ByteOnly construction within it depends on no other flag.
-- **Rendering: byte-tier plates only** (§7.1, §8.2) — the six plates whose `Plate::requires()` is `Tier::Bytes` (`tapestry`, `sediment`, `cartography`, `manuscript`, `marbling`, `girih`) render; naming a code-tier plate together with `--raw-salvage` is a usage error (exit 2), because salvage is an explicit choice and refusing it explicitly beats drawing an empty organism. Within those six, code-derived layers are naturally absent (empty collections) and each plate's documented degraded form applies. The entry marker is omitted wherever a plate draws one (rule: only when `format != Raw` **and** `entry_va != 0`, §7.3.7). Furniture degrades per §7.4.5.
+- **Rendering: byte-tier plates only** (§7.1, §8.2) — the six plates whose `Plate::requires()` is `Tier::Bytes` (`tapestry`, `sediment`, `cartography`, `manuscript`, `marbling`, `girih`) render; naming a code-tier plate together with `--raw-salvage` is a usage error (exit 2), because salvage is an explicit choice and refusing it explicitly beats drawing an empty organism. Within those six plates, code-derived layers are naturally absent (empty collections) and each plate's documented degraded form applies. The entry marker is omitted wherever a plate draws one (rule: only when `format != Raw` **and** `entry_va != 0`, §7.3.7). Furniture degrades per §7.4.5.
 
 The salvage sidecar is a valid `Features` value: `render --features`, `fingerprint`, and `diff` all work on it unchanged.
 
@@ -973,6 +978,7 @@ Each `(plate, layer)` pair gets an independent 256-bit seed. **Contexts delibera
 | score | `"voices"` (the model, §13.2), `"paper"` (the page, §7.13) |
 | girih | `"grid"` |
 | murmuration | `"flock"`, `"grain"`, `"sky"` |
+| astrograph | `"warp"`, `"grain"`, `"jitter"` — the `"warp"` layer has the orrery's name and, by the rule above, **not** its field: a seed is keyed to `(plate, layer)`, so the two plates draw independent flows and their sheets are not registered (§7.16.1) |
 
 Renaming any of them later is legitimate and is a `PLATE_VERSION` event, for the reason stated above.
 
@@ -995,8 +1001,8 @@ fn noise(layer_seed64: u64, index: u64) -> u64 { splitmix64(layer_seed64 ^ index
 
 ### 6.4 Sketch-lane → parameter table (normative)
 
-Two plates would have been enough to give all eight lanes one fixed global meaning. Twelve are not: a
-"chord bundling" lane is meaningless to eleven of them, and a lane whose meaning is invented per
+Two plates would have been enough to give all eight lanes one fixed global meaning. Thirteen are not: a
+"chord bundling" lane is meaningless to twelve of them, and a lane whose meaning is invented per
 plate anyway is better declared that way. The table therefore splits.
 
 **Lanes 0–3 have fixed global meanings**, and any plate that has the corresponding degree of freedom
@@ -1015,7 +1021,7 @@ consume a lane must not read it "just in case", because the point of a lane is t
 stable across releases for the plate that owns it. Current uses, which is also how a future plate
 author avoids a collision: **girih takes lane 2** for its symmetry order — the second kind of choice
 the widened meaning above names — and **lanes 4–7** as the coarse half of its four to six grid offsets
-`γ_j` (§7.14); **tapestry takes lane 5** as grain intensity (§7.3.5); lanes 6 and 7 are unclaimed. Loom's dye lot and girih's colour scheme are palette selections and so take lane 0, not a
+`γ_j` (§7.14); **tapestry takes lane 5** as grain intensity (§7.3.5); lanes 6 and 7 are unclaimed. **`astrograph` (§7.16) reads none**, and the register says so rather than leaving it to be inferred: its palette is one authored ramp with no scheme to select, its composition is fixed, and its geometry is the orrery's — so the fingerprint reaches it through its three layer seeds and nothing else. Loom's dye lot and girih's colour scheme are palette selections and so take lane 0, not a
 private lane — that is what the fixed meanings are for.
 
 Coarse look = sketch (stable under small change); fine detail = full-fingerprint layer seeds
@@ -1098,17 +1104,19 @@ A plate PR touches exactly four lines, each at the same relative position in its
 
 ```
 tapestry, specimen, interference, sediment, orrery, loom,
-cartography, manuscript, marbling, score, girih, murmuration
+cartography, manuscript, marbling, score, girih, murmuration, astrograph
 ```
+
+`astrograph` is appended rather than inserted, and the reason is the one this paragraph is about: the declared order is what a user sees and what `--plate all` iterates, and the twelve ahead of it were fixed before twelve worktrees merged against them. A thirteenth plate that inserted itself into the middle would move a line every one of those branches owns, for no reading benefit.
 
 Merge order (§ PR Plan) is deliberately *different*, because it is optimised for shared machinery landing early rather than for reading. A plate PR inserts its line at its declared position, not at the end.
 
-**`--plate all`** renders every registered plate whose `requires()` the input satisfies, in registry order, and prints one stderr line naming any plate it skipped and why. It is not cheap — the twelve at 2048² are a few minutes of work, dominated by `marbling`, `sediment` and `interference` (§12.1) — and the CLI says so on stderr before it starts.
+**`--plate all`** renders every registered plate whose `requires()` the input satisfies, in registry order, and prints one stderr line naming any plate it skipped and why. It is not cheap — the thirteen at 2048² are a few minutes of work, dominated by `marbling`, `sediment` and `interference` (§12.1) — and the CLI says so on stderr before it starts.
 
 **`Tier` gating** is the generalisation of what used to be "raw salvage renders the tapestry only" (§4.10):
 
 - `Tier::Bytes` — `tapestry`, `sediment`, `cartography`, `manuscript`, `marbling`, `girih`. These render from the byte tier alone; each declares in its own subsection what its code-derived layers degrade to. They are exactly the plates available under `--raw-salvage`.
-- `Tier::Code` — `specimen`, `interference`, `orrery`, `loom`, `score`, `murmuration`. Each of these *is* a construction over functions or call edges; with `code.functions` empty there is no organism, no flock and no music, only an empty frame with a caption. Naming one with `--raw-salvage` is a usage error (exit 2). Reaching one with an empty code tier for a reason the user did not choose — an unsupported ISA, a container whose executable sections did not decode — is an input error (exit 3) whose message names the plate, the reason, and the byte-tier plates that would work. This is a deliberate amendment to §9.2's blanket "exit 0 for unsupported ISAs": with two plates, both could draw Tier 1; with twelve, refusing to draw an empty flock is more honest than drawing one.
+- `Tier::Code` — `specimen`, `interference`, `orrery`, `loom`, `score`, `murmuration`, `astrograph`. Each of these *is* a construction over functions or call edges; with `code.functions` empty there is no organism, no flock and no music, only an empty frame with a caption. Naming one with `--raw-salvage` is a usage error (exit 2). Reaching one with an empty code tier for a reason the user did not choose — an unsupported ISA, a container whose executable sections did not decode — is an input error (exit 3) whose message names the plate, the reason, and the byte-tier plates that would work. This is a deliberate amendment to §9.2's blanket "exit 0 for unsupported ISAs": with two plates, both could draw Tier 1; with thirteen, refusing to draw an empty flock is more honest than drawing one.
 
 ### 7.2 The house rule, and the three problems it did not solve
 
@@ -1164,6 +1172,7 @@ An earlier draft stated this as "no plate may quote a mark's size in absolute pi
 | score | staff space (**by rastral solve**), bar width | staff line, stem, beam, notehead |
 | girih | tiles across the panel (by function count) | strap width, border repeat |
 | murmuration | every radius, streak length and stroke width (by mean spacing) | sky gradient, glow, dither |
+| astrograph | glow radius and spike length (by mean on-screen star separation) | emission-field resolution, ground grain, vignette |
 
 **Tier 2 — spend the surplus on second-tier data, never on invention.** A sparse subject leaves canvas unfilled; the fill must come from `Features` fields the plate was not yet reading. Orrery's three fixes are the model: unclaimed executable bytes drawn as a faint veil, instruction packing from `CodeTexture` drawn as tone over the code region, and an adaptive magnitude gauge — *three more fields on the page, not three fudges*. Two plates needed this and both say so in their subsections (orrery §7.8, cartography §7.10); the others were not sparse-limited, and a plate that becomes so records what it reached for when it does.
 
@@ -1179,22 +1188,22 @@ So the gate ships as a **per-plate regression test with frozen values**, not as 
 
 The third self-reported weakness is that some processes are narrow pipes: marbling summarises 4,265 functions in nineteen gestures and 2,000 drops, girih's whole call graph reaches the panel as a rosette count and three scalars, loom's 210 pattern picks are ~20 functions each, interference low-passes everything before it reaches the field. This is a real cost of the §7.2.1 rule — a process has parameters, and parameters are few — and pretending otherwise would be the dishonest move.
 
-So every plate's subsection ends with a **Bandwidth** line stating, in the plate's own units, how much of the binary reaches the page: how many `Features` elements are drawn individually, how many are aggregated, and what is dropped. §7.16 tabulates them. Two consequences:
+So every plate's subsection ends with a **Bandwidth** line stating, in the plate's own units, how much of the binary reaches the page: how many `Features` elements are drawn individually, how many are aggregated, and what is dropped. §7.17 tabulates them. Two consequences:
 
 - A plate's `description()` — what `exeviz plates` prints — says whether it is a *map* (per-element) or a *summary* (aggregated), so a user choosing a plate knows what they are getting.
 - Where a parameter was chosen by the author after seeing that it separated the three demo subjects, that is overfitting and is fixed rather than documented. Girih's symmetry order is the named case: the prototype took it from a single fingerprint byte chosen after the fact. §7.14 replaces it with a measured derivation.
 
 #### 7.2.5 Palette is per plate
 
-The original design specified eight hand-tuned Oklch families shared by every plate, selected by sketch lane 0. **Every one of the twelve prototypes abandoned or partly abandoned them**, and not by carelessness: sediment's colour is *computed* from the Michel-Lévy chart and cannot be authored at all; marbling needs four boxes of six deeply saturated traditional dyes because thirteen equal pastels is precisely the failure the first tapestry was rejected for; manuscript needs lapis, vermilion, gold, iron gall, vellum and lead white and nothing else (five pigments and the white its penwork is drawn in — §7.16's row has said six since it was written, and §7.11's element table requires the sixth); murmuration needs an authored dusk sky through a 512-entry LUT; orrery needs one ink on one paper; girih needs four historical schemes; score needs black on cream; interference needs three per-channel transfer curves over a self-tuning exposure; even the tapestry rescue, the one plate that kept the families, replaced their thirteen scattered anchors with designed offsets from the family's own `Code` hue after finding v1 had put code at 47°, strings at 316° and import stubs at 166° — three unrelated hues, none of them chosen.
+The original design specified eight hand-tuned Oklch families shared by every plate, selected by sketch lane 0. **Every one of the twelve prototypes abandoned or partly abandoned them**, and not by carelessness: sediment's colour is *computed* from the Michel-Lévy chart and cannot be authored at all; marbling needs four boxes of six deeply saturated traditional dyes because thirteen equal pastels is precisely the failure the first tapestry was rejected for; manuscript needs lapis, vermilion, gold, iron gall, vellum and lead white and nothing else (five pigments and the white its penwork is drawn in — §7.17's row has said six since it was written, and §7.11's element table requires the sixth); murmuration needs an authored dusk sky through a 512-entry LUT; orrery needs one ink on one paper; girih needs four historical schemes; score needs black on cream; interference needs three per-channel transfer curves over a self-tuning exposure; even the tapestry rescue, the one plate that kept the families, replaced their thirteen scattered anchors with designed offsets from the family's own `Code` hue after finding v1 had put code at 47°, strings at 316° and import stubs at 166° — three unrelated hues, none of them chosen.
 
 **Decision: palette is per plate.** The eight families remain in the foundation as the tapestry's palette and as the default offer to any future plate that wants a family choice; they are no longer a cross-plate identity mechanism. What stays shared is the *machinery*, which is where the determinism lives (§7.4.2): Oklch↔sRGB conversion through `palette` built `default-features = false, features = ["libm"]`, the normative gamut mapper (reduce chroma by fixed 12-step bisection, never clip channels), the ±6° hue nudge, and the bounded chroma perturbation. Every plate's palette, however authored, goes through that machinery and is held to the same gamut test.
 
 What is lost is a real thing and worth naming: two plates of the same binary no longer share a colour family, so the "related binaries look related" resemblance is now within a plate rather than across the set. That resemblance was never the promise — §5's promise is per plate anyway, since each plate seeds independently — and the alternative was twelve compromised palettes.
 
-Each plate declares its **palette provenance**: *computed* (sediment), *authored* (interference, marbling, girih, manuscript, orrery, score, loom, specimen, cartography, murmuration), or *shared families* (tapestry). Murmuration's dusk sky was listed as computed until PR 18 and is **authored**: three chosen Oklch stops read through a 512-entry LUT is a fixed gradient, identical on every binary, and the only thing the fingerprint decides about it is where the glow sits — §7.15's own Authored list said so ("the dusk palette") while this line said otherwise. What the LUT computes is the *conversion*, which every plate's palette does through the same machinery; that is not what this declaration is about.
+Each plate declares its **palette provenance**: *computed* (sediment), *authored* (interference, marbling, girih, manuscript, orrery, score, loom, specimen, cartography, murmuration, astrograph), or *shared families* (tapestry). Murmuration's dusk sky was listed as computed until PR 18 and is **authored**: three chosen Oklch stops read through a 512-entry LUT is a fixed gradient, identical on every binary, and the only thing the fingerprint decides about it is where the glow sits — §7.15's own Authored list said so ("the dusk palette") while this line said otherwise. What the LUT computes is the *conversion*, which every plate's palette does through the same machinery; that is not what this declaration is about.
 
-**Interference moved the same way in PR 22, by the same argument, and it is the second time this declaration has needed correcting rather than a coincidence.** §7.6's three per-channel transfer curves are seven chosen anchors read as a piecewise-linear ramp: a fixed gradient, identical on every binary, and the only thing the binary decides is where a pixel lands on it. What *is* computed on that plate is the **tone** — a 99.9th-percentile pivot taken from the render's own log-magnitude histogram, so the exposure self-tunes per binary with no per-binary constant — and a self-tuning exposure is not a palette. That leaves **sediment alone** in the computed column, which is the column §7.2.1 is about: "sediment's colour is *computed* from the Michel-Lévy chart and cannot be authored at all", and there is no colour constant in its module tree. The general form, since two of twelve got this wrong: *a palette is computed when the set of colours it can emit is the output of a physical model, and authored when a person chose them, however the plate then indexes into them.* Authored palettes are held to the same print-proof discipline the families were: proofed at 2048² and signed off before that plate's goldens are cut (Resolved Question 2, restated per plate).
+**Interference moved the same way in PR 22, by the same argument, and it is the second time this declaration has needed correcting rather than a coincidence.** §7.6's three per-channel transfer curves are seven chosen anchors read as a piecewise-linear ramp: a fixed gradient, identical on every binary, and the only thing the binary decides is where a pixel lands on it. What *is* computed on that plate is the **tone** — a 99.9th-percentile pivot taken from the render's own log-magnitude histogram, so the exposure self-tunes per binary with no per-binary constant — and a self-tuning exposure is not a palette. That leaves **sediment alone** in the computed column, and it stays alone: the thirteenth plate argued its way in on exactly sediment's terms and was ruled against (§7.16.5), which is the third time this declaration has had to be corrected and the first time it was corrected *before* the plate shipped. It is the column §7.2.1 is about: "sediment's colour is *computed* from the Michel-Lévy chart and cannot be authored at all". **The checkable form of that — "there is no colour constant in its module tree" — is false as written, and is recorded as debt in §7.16.5 rather than repaired here**: `plates/sediment/mod.rs` carries three, the fracture and vein stroke colours. The declaration is very probably still right, because those are ink drawn *over* the mineral rather than the mineral's own colour, but until §7.7 restates the test **no plate may cite it as precedent**. The general form, since two of twelve got this wrong: *a palette is computed when the set of colours it can emit is the output of a physical model, and authored when a person chose them, however the plate then indexes into them.* Authored palettes are held to the same print-proof discipline the families were: proofed at 2048² and signed off before that plate's goldens are cut (Resolved Question 2, restated per plate).
 
 #### 7.2.6 What is foundation and what is plate
 
@@ -1206,7 +1215,8 @@ The line, stated once. **Foundation** (`exeviz-render`, outside `plates/`, cover
 | `seed.rs` | `layer_seed`, `ChaCha8Rng` construction, `LayerNoise` (indexed `splitmix64`, §6.3) | one RNG discipline or none |
 | `palette/` | Oklch↔sRGB through libm, the gamut mapper, hue nudge, chroma perturbation, the eight families | determinism lives here; a second converter is a second answer |
 | `font/` | the 191-glyph stroke font as paths, metrics, arc flattening, the nib sweep (§7.11 needs a broad-nib variant of the same skeletons) | one text repertoire, one transliteration (§2.4.3, §2.4.4) |
-| `address.rs` | `AddressMap`: §4.8's VA↔offset rule over the sidecar's section table | six plates need it to agree |
+| `address.rs` | `AddressMap`: §4.8's VA↔offset rule over the sidecar's section table | seven plates need it to agree |
+| `field/sky.rs` **(planned, §7.16.1)** | the planisphere coordinate system: the weighted offset axis and its inverse, the code-class predicate, the Shirley–Chiu square→disc, and the composer that applies the fold and the flow | two plates place marks in one sky; a second implementation would put one byte at two points. The two weights and the fold order stay **plate-local** — numerics move, art stays — and the equality that matters is asserted on the resulting coordinates, not on the constants |
 | `png.rs` | encoder settings, ordered `tEXt`, no `tIME`, transliteration | one provenance format |
 | `canvas.rs` | pixmap allocation, content-region geometry against the furniture band | one geometry rule |
 | `furniture.rs` | the shared band (§7.4.5) | plates that use it must agree |
@@ -1379,19 +1389,19 @@ One caveat the tapestry rescue measured and every consumer should know: **the ma
 - Producer mode adds one conditional key, 16. `exeviz:soundfont_sha256`, present only when an instrument was chosen by *name* rather than by number (§13.1); when present in either artifact it is compared too, making the comparison seven stamps for those renders.
 - `tEXt` is Latin-1 by specification. Filenames are **transliterated deterministically**: scalars in the **printable** Latin-1 repertoire — `U+0020..=U+007E` and `U+00A0..=U+00FF` — pass through; all others become `?` (§2.4.4). We chose transliteration over the `iTXt` (UTF-8) chunk deliberately: one text-encoding rule in the file instead of two, and every consumer handles `tEXt`. The same transliteration feeds every plate's caption text, so metadata and artwork always agree — true *by construction*, because the emitted repertoire and the stroke font's coverage are the same 191 scalars, asserted in both directions.
 
-The per-plate `exeviz:caps` key replaces v1's `exeviz:chords_capped` and `exeviz:sections_merged`: with twelve plates, a key per cap per plate would be unmanageable, and a single ordered list is both smaller and easier to assert in a golden.
+The per-plate `exeviz:caps` key replaces v1's `exeviz:chords_capped` and `exeviz:sections_merged`: with thirteen plates, a key per cap per plate would be unmanageable, and a single ordered list is both smaller and easier to assert in a golden.
 
 tiny-skia note: compositing uses premultiplied alpha; its `demultiply` conversion is IEEE-754 f64 arithmetic, which is exactly specified and bit-reproducible, with no transcendental involved. The one compositing choice that is *not* free: `BlendMode::ColorDodge` and `BlendMode::ColorBurn` are the only tiny-skia paths that touch the approximate `recip_fast`, which differs between SSE, NEON and scalar builds, so **plates must not use them** (§2.3, §10.11); a source scan in `scripts/lint-wall.sh` enforces it. Every other mode is bit-identical across the three triples. Several plates sidestep the question entirely by writing RGB bytes straight into the pixmap (loom, marbling, murmuration, interference), which is permitted and is the reason those plates' shading is specified in linear light with one sRGB encode at the end.
 
 #### 7.4.5 Poster furniture
 
-`FurnitureMode` (§7.1) decides what `--no-furniture` means for a given plate, because twelve plates do not agree about captions and pretending they do would mean either a band over a full-bleed marbled sheet or a flag that silently does nothing.
+`FurnitureMode` (§7.1) decides what `--no-furniture` means for a given plate, because thirteen plates do not agree about captions and pretending they do would mean either a band over a full-bleed marbled sheet or a flag that silently does nothing.
 
 **`Band`** — the shared band, unchanged from v1 and used by `tapestry` alone. Plate content occupies the top `0.90·size`; the band occupies exactly `[0.90·size, size]`, separated by a hairline rule; the 0.90 constant is normative because the plate's content geometry is derived from it (§7.3.1). Contents, left to right, all stroke-font paths: transliterated filename; format/arch/size line (`ELF64 x86_64 · 5,242,880 bytes`); mini section table (top 8 by vsize: name, kind glyph, perms, vsize); fingerprint (first 32 hex chars, `S`/`B` kind tag, normalization version); plate id + version; tool version. For raw-salvage renders the format/arch line reads `RAW · <size> bytes` and the section table is replaced by `raw salvage — no container`. Default **on**; `--no-furniture` is the full-bleed escape.
 
 **`Integral`** — the plate draws its own caption inside its own idiom, because a poster band under an engraved sky is a caption under a caption: `orrery` and `cartography` set a cartouche in open water/sky, `manuscript` sets a colophon in the lower margin, `score` sets a title block, opus line and plate number where an engraver puts them, `girih` carries an inscription band in the border, and `specimen` sets a caption and hairline rule at the foot of the sheet, as its prototype already does (§7.5). Contents must cover at least what the shared band carries — filename, format/arch/size, fingerprint prefix, plate id and version, tool version — in the plate's own typography. Default **on**; `--no-furniture` suppresses it.
 
-**`None`** — `interference`, `sediment`, `loom`, `marbling`, `murmuration`. These are full-bleed objects: a starling photograph does not have a caption band, and a marbled sheet with one is a marbled sheet someone printed a receipt on. `--no-furniture` is a documented no-op, and `exeviz plates` marks these plates so that the no-op is discoverable rather than surprising. Their provenance lives in the PNG `tEXt` chunks, which is where a program looks anyway.
+**`None`** — `interference`, `sediment`, `loom`, `marbling`, `murmuration`, `astrograph`. These are full-bleed objects: a starling photograph does not have a caption band, and a marbled sheet with one is a marbled sheet someone printed a receipt on. `--no-furniture` is a documented no-op, and `exeviz plates` marks these plates so that the no-op is discoverable rather than surprising. Their provenance lives in the PNG `tEXt` chunks, which is where a program looks anyway.
 
 ### 7.5 Plate — specimen (`PLATE_VERSION` 1)
 
@@ -1548,6 +1558,8 @@ Both are real and both move every pixel golden; neither is the "oil slick" or th
 
 **6. Host rock.** Outside the wall and inside every island, a fine-grained aggregate at low retardation (105–315 nm) with its own grain boundaries — dark enough to frame the cavity, textured enough not to read as a hole punched in it.
 
+**Palette debt (opened by §7.16.5, unpaid).** This plate's *computed* declaration rests, in §7.2.5 and in §7.16.5's ruling against the thirteenth plate, on the sentence "there is no colour constant in its module tree", and there are three: `exeviz-render/src/plates/sediment/mod.rs:952` `multiply: Rgb::new(0.16, 0.17, 0.20)`, `:999` `multiply: Rgb::new(0.35, 0.35, 0.38)` and `:1000` `add: Rgb::new(pale * 0.42, pale * 0.44, pale * 0.46)` — the cool-grey and blue-tinted strokes of the fractures and the veins, chosen by a person. Stage 4's colour is still the Michel-Lévy integral and nothing else, so the *declaration* is very likely sound; the *test* is not, and a test that the plate it certifies would fail is worth nothing to the next plate that cites it. Two repairs, either acceptable, neither costing a pixel: restate the test as **no colour constant on the retardation path**, naming these three as off it, or split the declaration — computed mineral, authored ink — and say the plate carries both. This is a §7.7 and §7.2.5 change and it belongs to whoever next touches this plate.
+
 **Authored:** the full-bleed slab crop and the wall's position mostly off-frame. Bulge and island counts are data; the *style* of composition is a constant, so two structurally very different binaries still produce the same kind of picture. Letting an overlay-heavy PE produce a brecciated slab rather than a banded one is the v2 idea and is not v1.
 **Sparse subjects:** unaffected — nucleation density is per-area, not per-function. `ls`'s weakness is the opposite one: 68% of the file is one section, so 60% of the frame is one mineral.
 **Bandwidth:** a *summary*, and the code tier does not reach it at all: sections → ≤ 11 zones, entropy → per-level tone and nucleation density, class map → per-level mineral, relocation count → fracture count, string count → vein count. No function is on the page.
@@ -1556,7 +1568,7 @@ Both are real and both move every pixel golden; neither is the "oil slick" or th
 
 ### 7.8 Plate — orrery (`PLATE_VERSION` 1)
 
-An engraved planisphere of an executable: aged paper, one accent, no gradients. `Tier::Code`, `FurnitureMode::Integral`, `CostClass::Medium`.
+An engraved planisphere of an executable: aged paper, one accent, no gradients. `Tier::Code`, `FurnitureMode::Integral`, `CostClass::Medium` — **measured at 2.8–3.1 s at 2048² from a sidecar (§7.16.7), which is `Fast`.** The declared class is left alone here rather than corrected, because `cost()` is code and this is a documentation change; it is recorded so that the next person to touch this plate moves it, and so that §7.16's estimate can be built on a number rather than on a budget.
 
 **Projection — one coordinate system, four stages, and every mark passes through all four**, which is what makes the picture internally consistent.
 
@@ -1618,6 +1630,8 @@ An engraved planisphere of an executable: aged paper, one accent, no gradients. 
 **Clustering** is weighted **label propagation** on the undirected call graph (`CallTarget::Function` edges, weight `count`), and every part of it is fixed rather than converged: **14 sweeps**, nodes visited in ascending index order, neighbour-label tallies in a label-sorted `Vec` (never a hash map), argmax weight with ties to the **lower label**. Each community keeps its brighter half (3–26 stars — real charts join the visible stars, not every dwarf) and its figure is a Euclidean **minimum spanning tree** over those positions (Prim, `O(n²)`, strictly-less comparison so the lowest index wins a tie) with every edge longer than `0.14 R` cut. Cutting is what turns a sprawling community into two or three compact figures instead of one spider; fragments of fewer than three stars are dropped. A figure is named after the import its members call most, first name not already used on the plate (otherwise every constellation is called `MALLOC`), ten labels maximum, each with an 80%-opacity cleared patch of ground and a ground-coloured stroke under the glyph skeleton — the engraver left that patch of the plate uncut — and rejected if its box collides with a placed label or crosses the limb.
 
 **Engraving technique**, all of it normative because it is the difference between a plate and a screenshot: stipple is **written to the pixmap directly**, 1.1 M candidate points per 2048² frame rejection-sampled against the tone field and splatted with bilinear sub-pixel coverage at 26–66% ink (a stroked 0.5 px circle is a grey smudge and a 1×1 write aliases into rows); every line is a **hairline**, 0.5–0.9 px at 2048², with nothing above 1.5 px but the border rule and the plate mark; **no gradients anywhere** — tone is dot density and hatch pitch; stars have **reserves**, a ground-coloured disc beneath, so a star in the Milky Way stays crisp; type is the stroke font, letter-tracked and set on arcs glyph-by-glyph for the rim, flipped on the lower half so names read upright from outside; paper is two octaves of **smoothstep-interpolated** value noise (nearest-neighbour hash noise prints a visible checkerboard) plus a cubic vignette, with a **plate mark** — the debossed impression of the copper — just outside the border.
+
+**Figure debt (opened by §7.16.3, unpaid).** The clustering above is sound and the figures drawn from it are compact by construction — but *by construction* is the problem. Measured over the shipped pipeline, the `0.14 R` cut and the three-star floor tighten the drawn figure **4.59× on `ls`, 6.78× on `kernel32` and 2.26× on `bat`** over the community it was cut from, and the median drawn figure is **three stars** on all three subjects. The cut does most work exactly where the communities are weakest: against a permutation null over community labels, `bat`'s communities are 6.07× tighter than chance while `ls`'s are 1.05× (null interval 0.93–1.12×) and `kernel32`'s are unsettled — 0.88× here, 1.20–1.56× under an independent implementation. So on a subject whose call graph has no community structure to speak of, this plate **names a triangle it selected for proximity**, and the name asserts a grouping the graph does not support. Nothing on the sheet is false; the label is doing more work than its evidence. Two repairs, neither taken here: gate a figure on its community beating the permutation null, or restate a figure in this section as a proximity fragment rather than as a community. Whoever next touches this plate owns it.
 
 **Authored:** the disc, the limb graduation, the ten-label maximum, the paper ground (the indigo variant is arguably the better *image* and the paper the better *engraving*; one ground per plate, §7.2.5).
 **Sparse subjects:** this plate is the model for §7.2.3. 327 marks cannot fill a 1.4 Mpx disc, and three things fixed it — an adaptive rank-based magnitude gauge, unclaimed executable bytes as a faint veil, and instruction-packing tone over the code region. It remains the thinnest of the three subjects at thumbnail size, and that thinness is true.
@@ -1743,7 +1757,7 @@ A leaf from a codex whose scripture is the binary's own string table. `Tier::Byt
 
 **Degradation with no code tier** (raw salvage, or an ISA with no Tier 2 — this is a `Tier::Bytes` plate because the string scanner runs regardless): the great initial is taken from the first book's first verse with its panel height from the book's line count; champs likewise; the marginal vine grows from the import table if there is one and from the section table otherwise; the drollery takes the whole file as unclaimed, which it is.
 
-**Authored:** the grid, the four-sided even border (real Gothic pages break the frame — the initial sprouts a bar down one margin only and the outer border is heavier; ours is even and slightly certificate-like as a result), the three leaf archetypes, the medallions' van der Corput placement around the border, the palette (lapis, vermilion, gold, iron gall, vellum and the lead white the champ initials' penwork is drawn in — §7.16's "6 pigments" — and nothing else; the plummet ruling and the prickings are iron gall at low opacity rather than a seventh).
+**Authored:** the grid, the four-sided even border (real Gothic pages break the frame — the initial sprouts a bar down one margin only and the outer border is heavier; ours is even and slightly certificate-like as a result), the three leaf archetypes, the medallions' van der Corput placement around the border, the palette (lapis, vermilion, gold, iron gall, vellum and the lead white the champ initials' penwork is drawn in — §7.17's "6 pigments" — and nothing else; the plummet ruling and the prickings are iron gall at low opacity rather than a seventh).
 **Sparse subjects:** a small binary has a short string table and gets a shorter page; the ruling, border and margins hold the composition. The real subject-dependence is different and worth naming: this plate is at its best when the strings are *human* — GNU's help text rubricated reads as scripture — and at its weakest on `bat`, whose string table is crate paths. **And the elision rule above is part of why, which is worth saying because an earlier draft of this line blamed the strings alone.** Measured on `bat`: 244 of its 512 verses elide, the longest unbroken run of them is **76 consecutive lines**, and **129 of the 244 — 52.9% — reduce to a four-character stub** (`clap · unic · rege · synt · memc · aho`), the median stub being four characters. The rule trades a page of near-identical long lines for a page of near-identical short ones, which is a better page and not a good one. A floor on the elided tail is the obvious repair and is **v2 work with a `PLATE_VERSION` bump**, not a v1 blocker: v1 ships what has been proofed.
 **Bandwidth:** a *map* of the string sample (≤ 512 strings, set verbatim, which is the highest-fidelity text reproduction of any plate) and a *summary* of everything else (46 call edges, one initial per book, one medallion per library).
 **Caps:** verses bounded by the schema's 512-string sample; vine stalks 46; medallions ≤ 24. Reported as `manuscript_verses`, `manuscript_stalks` and `manuscript_medallions`, in that order (§7.4.4). Of the three, only the stalks bind on a committed fixture — the sparse one offers 128 function-target edges — and the other two reach 62% and 13% of their limits on the densest subject the corpus has.
@@ -1810,7 +1824,7 @@ The **call-graph walk** is depth-first from the entry function, heaviest edge fi
 
 **Authored:** the nineteen-gesture working order and the four dye boxes.
 **Sparse subjects:** unaffected — the drop budget and gesture count are constants, so a 195 KB utility gets a full sheet. (`ls` is the deep Dutch blue one.)
-**Bandwidth:** a *summary*, and the thinnest of the twelve. 2,000 drops over 6 MB of `bat` is 3 KB per drop, and a class-map majority over 3 KB throws away almost everything; nineteen gestures from a 64-node walk of a 4,265-function call graph is thinner still — the call graph contributes texture and direction, not structure that could be read back. This is stated in the plate's `description()`.
+**Bandwidth:** a *summary*, and the thinnest of the thirteen. 2,000 drops over 6 MB of `bat` is 3 KB per drop, and a class-map majority over 3 KB throws away almost everything; nineteen gestures from a 64-node walk of a 4,265-function call graph is thinner still — the call graph contributes texture and direction, not structure that could be read back. This is stated in the plate's `description()`.
 **Caps:** 2,000 drops, 19 gestures, 64 walk nodes, 512-point quadrature. Fixed counts, not data caps; nothing is reported. The drop budget is spent *exactly*, by largest-remainder apportionment over the regions with a floor of one drop per region — the prototype rounded each region's share up independently and threw 1,996–2,017 ground drops on the three subjects (`PROTO-8`'s 2,038 / 2,032 / 2,053 totals less the flowers' 36 petals), which is a target rather than a fixed count. Two shapes spend less than the whole budget and both are the file's own bound rather than a cap: a file with fewer bytes inside its sections than drops in the budget (a drop is a slice, and a slice is at least one byte — several committed fixtures are in this class), and a file with more than 2,000 regions, where the largest 2,000 get one drop each in `(weight desc, offset asc)` order.
 **Seeds:** `"throw"`, `"dye"`, `"gesture"`, `"bouquet"`, `"grain"`.
 
@@ -1984,7 +1998,206 @@ which resolves to 99 steps for `ls`, 202 for `kernel32` and 233 for `bat` — st
 **Caps:** birds ≤ 20,000 by (`instr_count` desc, `entry_va` asc); springs ≤ 65,536 by (`count` desc, `from` asc, `to` asc); trail 14 positions, a **fixed count** rather than a cap on data — annotated as such in §12.3's row, beside interference's 3,000 emitters and marbling's 2,000 drops. Reported as `murmuration_birds`, `murmuration_springs`, and the trail is not reported: the freeze clock's floor is 24 steps, so a flight always discards earlier positions, an empty code tier exits 3 before a render happens, and a third name would therefore appear in `exeviz:caps` on every PNG a user can produce — the always-reporting channel §11.8.1 rule 3 calls vacuous.
 **Seeds:** `"flock"`, `"grain"`, `"sky"` — the prototype's own three (§6.1). The wind, shear and swirl fields are all drawn from `"sky"`; they are one seeded air, not three.
 
-### 7.16 The twelve at a glance
+### 7.16 Plate — astrograph (`PLATE_VERSION` 1)
+
+The orrery's sky, photographed instead of engraved: the same weighted axis, fold and disc, the same star population, its own flow, on a black ground, in light. `Tier::Code`, `FurnitureMode::None`, `CostClass::Medium`.
+
+The premise is already in this document. Open Question 1 records that the orrery was prototyped on two grounds and §7.8's *Authored* list carries its author's verdict — "the indigo ground is arguably the better *image*, and the paper ground is the better *engraving*" — and the question was closed for a process reason, that variants double the golden set, rather than an aesthetic one. **This is not that variant.** A variant would be the orrery with its ink changed; this drops four of the orrery's nine mark families outright (the line figures and their names, the limb and its graduation, the entropy comb, the cartouche), converts a fifth from a one-ink halftone into a two-channel emission field, and takes the brightness of a sixth off a seven-step ladder. What it keeps is the *coordinate system*, which is not a plate.
+
+**This section replaces a wholly different §7.16.** The first draft specified a nebula in byte-value space: the digram field as a medium, the trigram cloud as its provenance, an iso-entropy flow, and a computed emission spectrum. Its four cuts were confirmed by review and are recorded where they belong — §1.2 and §3.4 for the trigram cloud, §11.8.1 rule 1 rows 13–17 for the five of its own claims that measurement and review then falsified. What is left of it here is §7.16.5, because the ruling against its palette declaration governs this plate too — and because that ruling turned up a defect in the plate it cited as precedent, which is now recorded as debt against sediment rather than routed around.
+
+**`astrograph`** — a telescope built for photographing the sky, and the instrument that replaced the engraved planisphere for exactly this purpose. The set names things: a tapestry, an orrery, a loom, a manuscript, a score. This one names the *other instrument*, which is the whole relationship: **an orrery is a machine that models the sky and an astrograph is a machine that photographs it**, and a reader who sees the two ids together learns the relationship before reading either section. It is also unambiguous in a way the alternatives are not — it says both "sky" and "photograph" in one word.
+
+Three rejected, because the reasons are short and the next person will propose them. **`plate`** is the right word and is unusable: every renderer in this project is a plate. **`nocturne`** and **`aurora`** are the two best evocative candidates and both are names of §7.4.2's eight palette families, so either would make "the aurora family on the nocturne plate" a sentence someone eventually writes. **`emulsion`** names the medium precisely and is the runner-up; it lost because the medium is the half that is *new* and the sky is the half that is *shared*, and a plate id should say what the picture is, not what changed about it — `exeviz plates` would print a line about an emulsion and not tell a user it is a sky.
+
+#### 7.16.1 What it shares, and the promotion that makes sharing legal
+
+Both plates need §7.8's projection entire: **the weighted offset axis → the Hilbert fold at order 12 → the advected divergence-free flow → the Shirley–Chiu concentric square→disc**. §7.2.6 forbids the second copy — "a plate may not reach into another plate's module; shared code moves to the foundation with a `FOUNDATION_VERSION` bump or it does not move" — and a second *implementation* would be worse than a reach: the two plates would place the same byte at two points and the sibling relationship, which is the only reason this plate exists, would be false.
+
+Half of it is already foundation. `plates/orrery/project.rs`'s own header says so: stage 2 is `field::hilbert` and stage 3 is `field::noise`'s `Curl` and `fold_unit`, "two of the four are foundation and two are the plate's". What moves is the other two plus the composer:
+
+| item | today | after |
+|---|---|---|
+| `Axis` — the monotone piecewise-linear offset→sky map, both directions | `plates/orrery/project.rs` | `field::sky` |
+| `is_code_class` — which of §3.6's thirteen classes weigh as code | same | `field::sky` |
+| `to_disc` — Shirley–Chiu concentric square→disc | same | `field::sky` |
+| `Projection` — the composer, and the fold order it applies | same | `field::sky`, with the order a **parameter** rather than a constant |
+| the two weights, 1.0 and 0.34 | same | **stays plate-local, in both plates** |
+
+**The weights stay plate-local, and that is the load-bearing part of the plan.** `project.rs` calls the 0.34 art in as many words — "it decides how much of the sky a relocation table earns" — and §7.2.6's line is numerics that are *right*, not art that is *tuned*. Promoting the constant would move a tuned number into the layer §11.9 prices at 143 goldens instead of 11, which is precisely the trade that section warns against. So the *mechanism* is promoted and the *numbers* are declared by each plate. The fold order is handled the same way: a parameter of the shared `Projection`, declared as 12 by both. **One test covers both, and it is not an equality of constants**: project the same set of file offsets through both plates' *unwarped* placement — stages 1, 2 and 4, which is everything the promotion shares — and assert the coordinates are bit-identical. That is strictly stronger than asserting `0.34 == 0.34`, because it fails for any divergence in the axis, the class predicate, the order or the disc map and not only for the two numbers a reader would think to check. It is also the only registration claim this plate makes, the warp being its own (below).
+
+**The promotion is its own commit and must be proved pixel-neutral for the orrery.** The precedent is exact and there are two of it: `PR 15a: promote the Hilbert curve into field/, moving no pixel` and `PR 16a: promote the chamfer distance transform and the curve's inverse`, each landing the foundation half of a plate before the plate, each asserting that every committed pixel row stayed green with no table regenerated. The same three conditions apply here: the arithmetic is unchanged, the orrery's **11 pixel goldens, 2 provenance goldens and 4 flatness rows** come back byte-identical, and the ignored full leg is run rather than assumed. It is **not** a `FOUNDATION_VERSION` event, by the PR plan's Phase A item 3 — a shared change that provably cannot move a pixel is not one, and "provably" means the golden set says so.
+
+**Do not redesign the flow** — inherit the *construction* and draw your own field. Stage 3 took three attempts and two review rounds (§7.8), and its guarantee — `det J < 0` on 0.00% of the square, verified by `the_warp_never_folds_the_square_over_itself` with both rejected maps kept as live controls — is the reason "position from address" is true. The construction, the ladder, the integrator and the guarantee are inherited unchanged. **The field is not, and R1 said it was, which was false of §6.1 rather than merely optimistic.** `layer_seed` is `derive_key("exeviz seed v1 {plate} {layer}", fingerprint)` and §6.1's whole point is that "each `(plate, layer)` pair gets an independent 256-bit seed", so `astrograph`/`warp` is not `orrery`/`warp` and never was: the two plates draw different flows from the same fingerprint, and R1's promise of bit-identical disc coordinates was unbuildable.
+
+Three repairs were considered and two were rejected on price. Deriving the warp from a foundation-owned context — `field::sky` rather than a plate name — is the principled one and it **moves every orrery pixel**, costing a `PLATE_VERSION` bump, eleven re-cut goldens and a re-proof on a shipped and reviewed plate, in exchange for a property nobody has asked for. Having the astrograph pass the orrery's own context string buys the same registration for free and leaves a trap: renaming a plate would silently change another plate's picture. So:
+
+> **The astrograph draws its own warp, from its own `"warp"` layer, and the plates are not registered.** An orrery is a machine that models the sky and an astrograph is a machine that photographs it; two instruments have two optical distortions, which is what instruments have. §6.1 is untouched, and the promotion stays pixel-neutral.
+
+**What that costs, measured.** §7.8's flow has a realised peak displacement of 0.0554 of the square, 114 px at 2048². Reimplementing the ladder — four octaves at frequency 2.30, lacunarity 3, persistence 0.62, eight midpoint steps, rescaled to that peak; the lattice hash is not the tree's, so these are the statistics of the difference and not the tree's own numbers — two independent draws put the same point **63.6 px apart at the median, 116 px at the 90th percentile and 218 px at the worst**, with only 7.5% of the square landing within 20 px and 35.1% within 50 px. Against a star-field radius of about 880 px that is **7% of the radius at the median**: the two sheets are recognisably the same sky at the scale of a region and are *not* comparable mark for mark. A reader may say "that bright arc is the same arc"; a reader may not say "that is the same star".
+
+**Nothing in the document forbids it, and one thing that sounds as though it might does not.** Key Decision 15's "six plates cannot disagree about where a function is" is about **address translation** — one shared `AddressMap` so that VA→offset has one answer — and not about canvas position, which already differs between every pair of plates in the set. What the two plates must agree about is the *offset*, and that is `AddressMap`'s, untouched by this promotion.
+
+**And the promotion covers offset→disc only.** `field::sky` owns the axis, the fold, the flow construction and the disc. It does **not** own function→offset: that is `AddressMap` plus each plate's own choice of which functions to place and where in their range to place them, and it stays plate-private. A plate that wanted the orrery's star *selection* as well as its coordinates would be asking for something this promotion does not give.
+
+#### 7.16.2 What the photograph adds, each as a measurement, and the estimator that says so
+
+Three things. All three exist because **an engraving has one ink**: §7.8's technique paragraph is normative that there are "no gradients anywhere — tone is dot density and hatch pitch", so the orrery has exactly one channel at any point of the sky and must multiply everything it knows into it. Measured on the three dogfooding subjects over an axis-uniform sample of 400,000 offsets, which is a disc-uniform sample because stages 2–4 are area-preserving end to end.
+
+**The estimator, stated first, because getting it wrong is what R1 got wrong and getting the *split* wrong is what R2 got wrong.** The question is not "does a straight line through the engraved tone predict entropy" — a straight line is the wrong family, and the section's own description of the tone field says why: it is *branched*, entropy over data bytes and packing over code, and no line fits two branches. The question is how much of `Var(entropy)` **any** map from the engraved tone can explain, which is the correlation ratio `η² = Var(E[Y|X]) / Var(Y)`. It is estimated **out of sample**, and the held-out unit is the load-bearing part: bin the tone into equal-count bins on one half, take the bin means there, predict the other half, score the explained variance there. The figure quoted is the **largest** the sweep over 8…512 bins reaches, which is the most any map achieves without fitting noise.
+
+**The split is by *block*, not by sample, and R2's was by sample.** Over claimed code the engraved tone is a function of the 256-byte packing span and over data bytes it is a function of the entropy window, so a random split of *offsets* puts the same span and the same window in both halves and holds nothing out. The tell was unambiguous once looked for: the sample split reproduced the in-sample figure to within 0.2 points at every bin count on every subject. The leak-free unit is a contiguous file block of `max(entropy_window, 256)` bytes — 256 divides every entropy-window size §3.4's rule can produce, so a block contains whole spans and whole windows — assigned to halves whole. In-sample binning remains unusable and is what the leak was reproducing: it rises from 49.2% to 86.7% on `ls` between 16 and 1,024 bins, because a fine binning of a span statistic memorises the sample.
+
+| 1 − η², block-split | `ls` | `kernel32` | `bat` |
+|---|---|---|---|
+| whole sky | **35.5%** | **24.7%** | **24.0%** |
+| claimed code (55–80% of the sky) | **85.0%** | **42.1%** | **57.0%** |
+| data bytes (12–25% of the sky) | **0.3%** | **0.1%** | **0.2%** |
+| *for comparison*, R2's leaking sample split | 18.0% | 20.1% | 19.3% |
+| *for comparison*, the linear `1 − r²` R1 published | 98.6% | 94.7% | 69.6% |
+
+**R1's 69.6–98.6% was inflated by a factor of 3.6 to 5.5, by exactly the branching this section describes.** R2's replacement was too small for the opposite reason, and by less: with the leak removed the whole-sky figure is **a quarter to a third** rather than a fifth, and over claimed code — 55–80% of the sky, and where a viewer looks for functions — it is **42.1% to 85.0%**. Essentially none of it is over data bytes. That is the case for a second channel and it is the only one this plate has (§7.16.6). *The correction runs in this plate's favour, which is the reason to state where it came from: it was found by a reviewer asking what the split held out, not by the author noticing that the plate's own case was understated.*
+
+Two caveats belong with the number rather than under it, and the leak-free split changes both. **Convergence, in η² and not in `1 − η²`** — the sweep is over the explained share, so a *rising* sweep means a *falling* claim. `bat`'s code figure runs η² 42.6% → 39.6% across 8…512 bins with a peak of 43.0%, flat within three and a half points, so `1 − η²` there is 57.0–60.4% and converged. `kernel32`'s rises 38.3% → 57.9% and has not settled, so it is the subject whose answer still depends on how finely a reader can resolve a halftone. `ls`'s *falls* — it peaks at 15.0% at sixteen bins and reaches **−51.1%** at 512, worse than predicting the test mean, which is no generalisation at all — so its quoted 85.0% comes from the coarse end and the fine end of its sweep is not a measurement of anything. Under R2's leaking split the picture was the reverse of this and the case appeared to rest on `bat` alone; under the corrected split **all three subjects are strong over code** and the weak one is `kernel32`. The second caveat is what the first is made of: η² against a *span* statistic flatters itself at fine binning, because a tone value nearly identifies the span it came from, and only a **block-wise** split stops that being scored as prediction — a sample-wise one does not, which is rule 1's row 18.
+
+**1. Entropy over claimed code, which one ink cannot hold.** The orrery's tone field (`plates/orrery/tone.rs`) is entropy over *data* bytes, a flat veil over unclaimed executable bytes, instruction packing over *claimed code*, and two constants for stubs and padding. So over data bytes it already **is** an entropy map — `1 − η² = 0.1–0.3%`, entropy recoverable from the tone essentially exactly, and the figure does not move under the block split because there is nothing there to leak — while over claimed code, which is 79.5% / 55.0% / 61.7% of the sky, entropy is simply not on the sheet.
+
+**2. And what is missing over code is structure, not window noise.** R1 asserted this with a statistic whose null could not fail: the between-patch variance share of the *residual* came out within a point of the same statistic on the *raw* entropy field, so it was measuring that entropy is spatially autocorrelated and not that the residual is. Re-measured on the held-out half, on the any-map residual, against a permutation null that destroys spatial order, and with the patch size quoted in **entropy windows** so the window geometry is visible:
+
+| patches | windows per patch (`ls` / `k32` / `bat`) | any-map residual, between-patch share | permuted null |
+|---|---|---|---|
+| 16 | 47.7 / 109.9 / 185.3 | 5.8% / 18.6% / 17.5% | 0.0% |
+| 32 | 23.8 / 54.9 / 92.7 | 9.8% / 25.8% / 22.3% | 0.0% |
+| 64 | 11.9 / 27.5 / 46.3 | 11.5% / 30.2% / 26.6% | 0.0% |
+| 128 | 6.0 / 13.7 / 23.2 | 16.0% / 33.2% / 31.3% | 0.1% |
+| 1,024 | 0.75 / 1.7 / 2.9 | 54.7% / 50.0% / 49.8% | 0.5% |
+
+The 1,024-patch row is **not evidence and is printed to say so**: a patch there is under two entropy windows, so most of what it scores is that neighbouring samples share a window. At 64 patches — a region about 220 px across, spanning 12–46 windows — the residual carries **11.5% / 30.2% / 26.6%** of its variance between patches against a null of 0.0%. Restricted to the code region alone, where the channel is going, the same statistic reads **34.5% / 85.7% / 48.4%** at 64 patches. It is a field, not a speckle, and it is the field the shipped plate cannot draw.
+
+**3. Star brightness, unquantised.** §7.8's magnitude ladder is seven ranks, because an engraver cuts seven dot sizes. The statistic is continuous — `log2(1 + instr_count) + 0.55·log2(1 + callers_in)`, the orrery's own — and **26.9% (`ls`), 14.2% (`kernel32`) and 21.8% (`bat`) of its variance survives inside a magnitude bin**, invisible; **180 of 327, 1,538 of 2,796 and 2,346 of 4,265 stars are magnitude VII**, one indistinguishable dot. This is a refinement of a mark the orrery already draws rather than a new channel, and it is stated at that weight.
+
+*(A fourth thing was claimed in R1 and is withdrawn: "a tonal range a plate on paper does not have". Ink runs from paper to ink and light runs from black to clipping, but nothing about the binary is added by the difference and the plate should not list a property of its medium among its measurements.)*
+
+**What hue is, given all that: one monotone map of window entropy over the whole sky, stretched against the *claimed-code* region's own 2nd–98th percentiles.** Three measurements fix each part of that sentence, and the obvious alternative — colour the code and leave the data neutral, which is where the honest number points — is the one they rule out:
+
+* **Not a class switch.** The code/non-code partition is not two regions, it is confetti: **3,480 code arcs on `kernel32` and 5,102 on `bat`**, median code arc **116–219 px of disc area** (a blob twelve to sixteen pixels across), 32–37% of the code area in arcs under 400 px, and **65–73% of the sky within one 55 px patch of a class boundary**. A hue that switched by byte class would put a hard edge through two thirds of the disc at the finest structural band, which is §7.2.1 corollary 2 exactly. So hue stays one continuous map of one measured field.
+* **Stretched against the code region, because that is where the ramp has work to do.** Globally stretched, claimed code occupies **20.1% / 25.6% / 19.8%** of the ramp between its own 5th and 95th percentiles, and clips at the top on **3.0% / 3.7% / 0.0%** of it. Stretched against the code region's own 2nd–98th percentiles it occupies **69.4% / 55.0% / 81.1%**. **It does not stop clipping and this document should not say it does**: a 2nd-to-98th-percentile stretch clips **4% of the region it is fitted to by construction**, measured at 3.9% / 3.8% / 3.9% of the code region, against a global stretch that clipped 3.0% / 3.7% / 0.0% and at one end only. What the code stretch buys is the three-to-four-fold gain in ramp *occupancy*, not the absence of clipping, and outside the code region it clips a great deal more — 12.1% / 19.3% / 23.6% of the whole sky — which is the next bullet rather than a defect.
+* **Which costs nothing over data bytes, because brightness already carries entropy there at `r = +0.99`.** Under the code stretch, **12.1% / 19.3% / 23.6% of the sky** falls outside the code region's range and clips to the ends of the ramp — low-entropy tables to one end, packed blobs to the other. That is a loss of hue resolution in exactly the places where hue was measured to add **0.1–0.3%**, and where the *other* channel is a faithful entropy map. **The two channels are complementary where each is needed**, and that is the design rather than a compromise between two.
+* **And stretching a 0.32–0.62 bit spread does not amplify noise, because there is structure in it.** Over the code region alone, between-patch variance share against a permutation null runs 18.8% / 65.2% / 18.1% at 16 patches and 34.5% / 85.7% / 48.4% at 64, against nulls of 0.0%.
+
+#### 7.16.3 What it cuts
+
+**Extinction — cut, and this is the element the brief asked to be hardest on.** "Dense low-entropy regions dim what is behind them" needs a depth order, and the projection is a disc rather than a volume: **there is nothing behind anything**. That is not an inconvenience of the composition, it is §7.8's central guarantee restated — the map is injective (`det J < 0` on 0.00% of the square; preimage counts of the composite reach an interior maximum of 1.266 against an expected 1.0, with the only many-to-one region the rim the boundary fold exists to create), so every point of the disc has exactly one file offset under it and no two data are ever stacked. Three candidate depths were considered and all three fail:
+
+* **File offset as depth.** Every point already *has* one offset, so an ordering by offset orders nothing: there is no second thing at that point to be behind the first.
+* **Resolution stacking.** At 2048² the disc holds ≈2.44 M pixels, and the three subjects put **0.08 / 0.18 / 2.49 bytes** on each of them, so on a large binary several offsets do share a pixel. But they share it because the canvas is finite, not because one is in front of another; rendering that as occlusion would be rendering the resampling, and it would vanish at 4096².
+* **The rim.** The boundary fold *is* two-to-one, over the outer 4.5% of the radius. Occlusion there would draw the fold rather than the binary.
+
+So the plate has no depth, no absorption and no occlusion. What the brief wanted from dust lanes it gets without any of them: a low-entropy region is **dark, because it emits nothing**, which is what the measurement says about it and what a dark nebula looks like anyway. The difference matters for what a viewer may conclude — see §7.16.4.
+
+**The line figures and their names — cut, and the measurement is not flattering to the cut.** A photograph cannot draw a constellation figure; an open cluster is not drawn, it is *there*. Whether one is there is a fact about the binary, and measured — §7.8's own clustering, 14 sweeps of weighted label propagation, members placed through stages 1, 2 and 4 — the answer differs by subject by more than an order of magnitude. Median community rms radius on the unit disc, against a null that **permutes community labels among the placed functions**, preserving the size distribution exactly and destroying the graph, over 40 replicates:
+
+| | communities (≥ 3 members) | median rms radius | null median | tighter than chance | null p5–p95 |
+|---|---|---|---|---|---|
+| `ls` | 14 of 157 | 0.400 (353 px at 2048²) | 0.420 | **1.05×** | 0.93–1.12× |
+| `kernel32` | 38 of 2,385 | 0.441 (389 px) | 0.389 | **0.88×** | 0.81–0.93× |
+| `bat` | 117 of 1,070 | 0.088 (**78 px**) | 0.534 | **6.07×** | 5.84–6.27× |
+
+**On `bat` the clusters are real by a factor of six and no plausible variation in method changes that; on `ls` they are chance, with the null interval straddling 1.0.** `kernel32` is the one figure whose *sign* is not settled: this measurement puts it at 0.88× with a null interval of 0.81–0.93× that excludes 1.0, and an independent implementation of the same statistic in review put it at **1.20–1.56×**. Two implementations disagreeing about the direction of a 20–50% effect is itself the finding — a structure whose sign depends on how it is measured is not a structure a viewer will see — so the claim this plate makes is the weak one that both agree on: **on `kernel32` the communities are within about half a factor of chance in one direction or the other**, and only `bat` has clusters worth photographing.
+
+So this plate shows compact groups of stars on one of its three subjects and a smooth field on the other two, where the orrery draws named figures on all three. That is a cost and not a boast: **the engraving asserts the community structure and the photograph only reports it, and on two of three subjects there is less to report than the engraving shows.**
+
+> **Orrery debt, opened here because this measurement found it.** §7.8 draws a figure by keeping a community's brighter half, building an MST over it, cutting every edge longer than `0.14 R` and dropping fragments under three stars. Run on the shipped pipeline, **that cut tightens the drawn figure 4.59× on `ls`, 6.78× on `kernel32` and 2.26× on `bat` over the community it came from** — most on the two subjects where the communities are at chance, least on the one where they are real — and 14 communities become 11 figures on `ls`, 38 become 11 on `kernel32`, 117 become 92 on `bat`, with a **median drawn figure of three stars** on all three. (An independent implementation in review gets 4.72× / 6.25× / 1.69× and 14→7 / 38→11; the shape is the same and the details depend on how the brighter half is taken.) The plain reading is uncomfortable and belongs in §7.8 rather than here: **on a subject whose call-graph communities are indistinguishable from chance, the plate is naming triangles it selected for proximity.** The figures are not false — three stars within `0.14 R` of each other *are* in one community — but the *name* on them asserts a grouping the graph does not support, and a reader is entitled to know which subjects those are. Two repairs suggest themselves and neither is this plate's to choose: gate a figure on its community beating the permutation null, or say in §7.8 that a figure is a proximity fragment and not a community. This plate needs neither, because it draws no figures.
+
+**The limb, the graduation, the entropy comb and the cartouche — cut**, and with them the ability to answer "where in the file is this". `FurnitureMode::None`; provenance lives in the PNG `tEXt` chunks. A photograph of the sky has no scale bar on it.
+
+#### 7.16.4 Honesty, mark by mark
+
+Every mark, its measurement, the inference a viewer could wrongly draw, and the test that separates a correct render from a plausible wrong one. Proposed test names are given as prose rather than as citations, because none of them exists yet.
+
+| mark | measurement | wrong inference | what a test can tell |
+|---|---|---|---|
+| **star** | one per function with file-backed bytes; luminance continuous in `log2(1+instr_count) + 0.55·log2(1+callers_in)`; position from the shared projection | that a bright star is a *large* function — it is a function weighted by instruction count **and** by how often it is called, and the second term is 0.55 of the first | assert luminance is strictly monotone in the statistic and agrees with the orrery's magnitude *ordering* on every fixture — same ordering, no ladder — and that the two plates' disc coordinates for one offset are bit-identical |
+| **diffraction spikes** | four vanes on the brightest stars, length monotone in the same statistic | that a spike is a second datum, or that a spiked star is a different *kind* of object | assert spike length is a monotone function of the star's own luminance and of nothing else, and that removing every spike changes no pixel outside the vanes' own footprint |
+| **glow** | a halo per star, radius growing with the same statistic | that the halo is the function's *extent* — it is not, `claimed_len` is not on this plate at all | render with the glow at zero and assert the star positions and luminances are unchanged; assert the halo radius is a function of luminance alone, so it cannot smuggle in a second variable |
+| **emission field: brightness** | the orrery's tone field, unchanged and shared | that brightness is entropy — over 55–80% of the sky it is instruction packing | assert the brightness field equals the orrery's tone field bin for bin, which is the strongest available statement that the two plates agree about where the sky is bright |
+| **emission field: hue** | window entropy, stretched against the subject's own distribution (§7.4.3) | that hue is a *material* — it is disorder, and a high-entropy string table and a high-entropy compressed blob get the same colour | rebuild from a sidecar whose entropy curve is constant and assert the hue channel goes uniform while brightness is untouched; assert the residual-entropy structure of §7.16.2 survives into the rendered hue at the 1,024-neighbourhood scale |
+| **thunk points** | one per `Thunk`, as the orrery draws them | that they are functions | assert the population equals `code.thunks` and that none is drawn where a function is |
+| **entry accent** | `input.entry_va`, suppressed for `Raw` or `entry_va == 0` | — | the orrery's own gate, asserted the same way (§7.3.7's two conditions) |
+| **the dark** | absence of emission | **that something is hidden behind it** — the plate has no depth and §7.16.3 says why | assert that no pixel's value depends on the order marks were drawn in: render with the mark list reversed and byte-compare |
+
+The last row is the one to keep. Having cut extinction, the plate must not *look* as though it has it: a dark lane that reads as a foreground object is the same false claim arrived at by rendering rather than by design, and the reverse-order byte-compare is what makes "nothing occludes anything" a property of the code instead of a sentence.
+
+#### 7.16.5 Palette provenance: **authored**
+
+The hue ramp runs from a deep red to a teal, in the manner of an emission nebula, and it is **authored**. Two chosen colours and a stretch between them, identical on every binary, with the binary deciding only where on the ramp a pixel lands — which is, word for word, the case §7.2.5 has already ruled on twice: murmuration's dusk sky in PR 18 and interference's transfer curves in PR 22. This plate does not get a third exception, and the general form §7.2.5 states applies without argument: *a palette is computed when the set of colours it can emit is the output of a physical model, and authored when a person chose them, however the plate then indexes into them.*
+
+The first draft of this section argued the other way — a spectrum of five real emission lines integrated against the CIE 1931 observer, declared computed on sediment's precedent — and **that argument was ruled against, on two measurements that are worth keeping because they generalise**:
+
+* Its central factual claim was that five lines and a continuum "cannot reach any hue". They can: over 200,000 Dirichlet-sampled mixtures the emissible set covers **100% of the 5° hue bins** around the observer's white at chroma up to 0.395, against sediment's whole Michel-Lévy chart covering the same 100% at chroma up to 0.294. And the line list *is* the gamut — substituting [O I] 630.03 nm for [O III] 500.70 nm drops hue coverage to 44.4%, and five red lines give 2.8%. Choosing five wavelengths is choosing the reachable colour set.
+* Its checkable form — "there is no colour constant in the plate's module tree" — **is false of the plate it cited as precedent**, and would have been false of this one four paragraphs later, where its own *Authored* list named the ground colour.
+
+The general rule that falls out, and which the next plate to reach for *computed* should be held to: **a provenance test is only evidence if the plate it is modelled on passes it and the plates already ruled *authored* fail it.** The current test satisfies neither half.
+
+**Debt against sediment, recorded here rather than relied on.** §7.2.5 and §7.7 both rest sediment's *computed* declaration on "there is no colour constant in its module tree", and there are at least three: `exeviz-render/src/plates/sediment/mod.rs:952` `multiply: Rgb::new(0.16, 0.17, 0.20)` and `:999` `multiply: Rgb::new(0.35, 0.35, 0.38)` and `:1000` `add: Rgb::new(pale * 0.42, pale * 0.44, pale * 0.46)` — the cool-grey and blue-tinted stroke colours of the fractures and the veins, chosen by a person. Sediment's declaration is very likely still right: the *mineral* colour, which is what the declaration is about, is the Michel-Lévy integral and nothing else, and the fractures and veins are post-crystallisation ink drawn over it. But the sentence that makes it checkable is false as written, and the repair is sediment's to make, not this plate's to route around. **Two candidate repairs, for whoever takes it:** restate the test as *no colour constant on the retardation path* and name the three that are not on it, or reclassify the fracture-and-vein ink as an authored sub-palette and say the plate carries both kinds. Either is a §7.7 and §7.2.5 change with no pixel behind it; both are cheap; neither is this section's to choose. Until it is done, **no plate may cite that test as precedent**, which is why this one does not.
+
+#### 7.16.6 How a viewer tells them apart, and whether both earn their place
+
+The difference is checkable rather than stylistic, and the shortest form of it is that **the orrery is a map and the astrograph is a photograph of the same sky**.
+
+- **The orrery answers "where".** Its limb is graduated in file offsets with hex at the quarters and section names at their own axis positions; its entropy comb resamples the axis to 512 even teeth; its cartouche prints the counts. Every one of those is cut here. A reader with the orrery can find a byte; a reader with the astrograph cannot.
+- **The astrograph answers "how disordered, and how bright".** It carries the entropy field over the code region, which is where the engraving's one ink has none of it — **42.1–85.0%** of the variance there is unreachable through the tone, against 0.1–0.3% over data bytes where the engraving already is an entropy map — and the unquantised star statistic, of which the seven-rank ladder loses 14.2–26.9%.
+- **They agree about the layout and not about the marks.** The axis, the fold and the disc are shared and asserted bit-identical; the flow is each plate's own, because §6.1 keys a seed to `(plate, layer)` (§7.16.1), so the same function lands a median of 64 px apart at 2048² — 7% of the disc radius. The same sky through two instruments, which is what the two names say.
+- **And they disagree about the community structure in a way a reader can see.** The orrery names figures on all three subjects; the astrograph shows clusters only where the stars are actually clustered, which is one of the three.
+
+**Do both earn their place?** On **one** of §7.16.2's three measurements: the entropy channel. The second is a refinement of a mark the orrery already draws and the third was withdrawn. R1 said "join, narrowly" and stopped, which is a sentiment; what follows is the mechanism, because a condition without a threshold, a decider and a moment is not one. R2 supplied one that **could not fail** and is replaced below; the case itself is no longer narrow, the leak-free split having put the code-region figure at 42.1–85.0%.
+
+> **The join test — two conditions, and the one that decides is an amplitude.** R2's gate measured the between-patch *variance share* of the rendered hue channel against a flattened-entropy control. It could not fail, three times over: it was calibrated on the any-map *residual* (11.5–30.2%) while measuring the hue channel, which is stretched entropy and reads **67.1 / 86.7 / 60.2%**; variance share is **scale-invariant**, so a wash — the exact failure the gate exists to catch — passes it unchanged; and the flattened control scores zero by construction. It is replaced by a pair, each catching what the other cannot.
+>
+> **A — the decider, and it fails on a wash.** On the finished 2048² render, partition the disc into the same 64 equal-area patches, take each patch's mean colour over its inked pixels, **renormalise every patch to a common luminance** so the statistic is chromatic rather than a restatement of brightness, and report the **median pairwise distance between those patch colours in sRGB code values**. The plate joins if that median is at least **6 code values** on at least three of the four subjects. This is absolute rather than scale-invariant: halve the chroma and it halves. Measured on the hue driver this design specifies, over an Oklch ramp from a deep red to a teal at lightness 0.62, the statistic runs
+>
+> | Oklch chroma | 0.00 | 0.01 | 0.02 | 0.04 | 0.08 | 0.12 |
+> |---|---|---|---|---|---|---|
+> | `ls` / `kernel32` / `bat`, in codes | 0.00 | 3.3 / 7.0 / 3.7 | 6.6 / 13.9 / 7.4 | 13.8 / 28.1 / 15.3 | 30.6 / 58.2 / 34.0 | 55.3 / 96.1 / 63.4 |
+>
+> so the bar is cleared from about chroma 0.02 and **failed by any ramp under roughly chroma 0.01** — and by a flattened entropy curve, which scores **0.00 at every chroma**. Six codes is three times the two-code floor this document already uses as the boundary of what a reader can see (§11.11.1's ink definition; §7.7's optics comparison counts pixels moved "≥ 2 codes"), the factor of three being the difference between *detecting* a difference and *reading a field* of them.
+>
+> **Why the implementer cannot simply raise the chroma to pass.** Because the chroma is not theirs to choose by then: Resolved Question 2 requires the palette to be **print-proofed and signed off before the goldens are cut**, and the proof happens first. The gate therefore measures what the *accepted* palette achieves, and the case it exists to catch is the real one for a plate whose ground is black — that the print proof, or the gamut mapper on a saturated emission ramp, forces chroma down to where the second channel stops reading. If that happens the plate is the orrery with its ink changed, which is the variant Open Question 1 declined.
+>
+> **B — a wiring assertion, which A cannot make.** Condition A is blind to *where* the colours are: permuting the patches leaves the median pairwise distance identically unchanged, measured. So B is the structural half — the between-patch variance share of the hue channel at 64 patches must exceed, by 25 points, the same statistic on a render whose entropy field has been **spatially permuted before rendering** at the same chroma. That control collapses the patch means onto the global mean and scores near zero, where a correct render scores 60–87%. B is expected to pass by a wide margin and is not the decision; it fails only if the hue channel has come unwired from position, which is a defect no golden would catch on a plate nobody has seen.
+>
+> **Who decides, and what happens on a fail.** The PR author reports A's four numbers and B's four pairs in the PR notes with the renders and the two controls attached; the reviewer of PR 33a decides on A. A fail is a **withdrawal**, not a re-tune: §7.16 is deleted rather than weakened. One re-tune is permitted and only one — the hue stretch may be re-derived from the code region's measured distribution if the first render clips more than the 4% that stretch clips by construction — because that is a stated design decision (§7.16.2) and not a search for a passing number.
+
+The evidence for the join is weaker than R1 claimed and stronger than R2 measured — a quarter to a third of the entropy field over the whole sky and 42.1–85.0% of it over code, against R1's "most of it" — and the mechanism above exists because a claim of that size deserves a decision procedure rather than a sentence.
+
+There is a real cost to the pair that is not paid by any other two plates in the set, and it should be visible when the count is read: the registry gains a seventh `Tier::Code` plate and no new ISA coverage, so a user with an aarch64 binary still has six plates and a user with an x86 binary now has two pictures of one sky. The set was twelve honest processes; it is now twelve plus one honest *re-exposure*, and that is a different kind of entry.
+
+#### 7.16.7 Sparse subjects, caps, cost, and what it does not claim
+
+**Sparse subjects (§7.2.3).** This plate inherits the orrery's answer and improves one part of it. The orrery is the design's model for the sparse-subject rule and its three fixes were an adaptive rank-based magnitude gauge, a veil over unclaimed executable bytes, and instruction-packing tone over the code region — "*three more fields on the page, not three fudges*". All three are inherited. What changes is the first: with luminance continuous, a sparse sky does not need a rank ladder to keep its stars legible, so the gauge is the star's own glow radius, quoted in units of the mean on-screen star separation the way §7.15 quotes every radius in units of the flock's mean spacing. Subject-gauged families: glow radius and spike length (by mean star separation, `N^(−1/2)` in the plane). Fixed-population families: the emission field's own resolution, the ground grain, the vignette. `ls` remains the thinnest subject, as it is on the orrery, and for the same reason — 327 marks — but the emission field is continuous where the stipple is a halftone, so the surplus canvas is filled by a field rather than by dots.
+
+**Caps** (§12.3): **none reported, and the star cap is the reason to say so explicitly.** R1 gave this plate an astrograph_stars cap at 65,536 "which can bind" — spelled here without backticks, as §11.8.1's convention requires of a name that is meant not to exist — and it cannot bind. `MAX_FUNCTIONS` is 65,536 (`exeviz-core`'s own limit), so `functions.len() > 65_536` is unreachable and the orrery's identical `MAX_STARS` guard is dead code in the same way — which is §11.8.1 rule 3's vacuous channel approached from the other side, a cap that never reports rather than one that always does. So this plate reports nothing and owes rule 3's other half: the test that drives its densest reachable parameters and asserts every limit stays clear. The limits themselves: stars bounded by `MAX_FUNCTIONS` and therefore by the schema rather than by the plate; emission-field light samples a fixed count per 2048² scaled by area, like the orrery's 1.1 M stipple candidates; spikes 256 by (luminance desc, function index asc), a fixed count. **And the same finding is debt against §7.8 and §12.3**, whose orrery row advertises "stars ≤ 65,536 (the function cap)" as a cap: it is a bound that the analysis cap makes unreachable, and the row should say so or drop it.
+
+**Cost, measured on the plate this one shares its work with.** §7.8 declares `CostClass::Medium` as a budget and has never been measured; it is measured here, because measuring it is now cheap and because this plate's estimate is built on it. Rendering **from a sidecar** at 2048² on the documented eight cores, fastest of several runs on a machine that had a concurrent build on it — so an upper bound with a wide spread rather than a clean figure — the orrery takes **2.8 s (`ls`), 3.0 s (`kernel32`) and 3.1 s (`bat`)**, with individual contended runs as slow as 9.9 s; at 512² it is **0.24 s and 0.28 s**. So §7.8's `Medium` is conservative by a factor of about four, and §7.17's table now carries the measurement.
+
+The astrograph's own arithmetic starts there. It keeps the axis, the fold, the flow, the tone field and the star placement — the bulk of that 3 s — drops the type, the limb, the comb, the figures and the cartouche, and adds two things: a per-pixel composite over the 2.44 Mpx disc through a hue LUT (murmuration's 512-entry sky LUT is the precedent, and a LUT is what keeps the gamut mapper's twelve-step bisection off the inner loop), and the glow.
+
+**The glow is the only line that can go wrong, and R1 priced the wrong algorithm for it.** A halo whose radius varies per star is not one blur: blurring a canvas of impulses once gives every star the same halo. It is therefore drawn as a **fixed four-bucket ladder** — stars sorted into four radius classes by luminance, each bucket accumulated into its own quarter-resolution plane and blurred once — which is a fixed count rather than a per-star cost, is deterministic, and prices honestly. Measured blur kernels at 2048², single-threaded: 1.134 s at σ = 9 px, 4.920 s at σ = 24 px, 13.941 s at σ = 60 px; at quarter resolution a blur is 1/16 the pixels and 1/4 the kernel, so the four buckets together are under 0.2 s even with the widest at a σ = 48 px equivalent. Budgeting the composite at ~0.3 s and the four-bucket glow at ~0.4 s gives **≈ 3.7 s at 2048²**, comfortably inside `Fast`. The alternative — an analytic radial falloff evaluated per star into an additive buffer, which is what the orrery already does for 1.1 M stipple dots — is cheaper still and is the implementer's call; the bucket ladder is the one priced here because it is the one that bounds the cost from above. The declared class is nevertheless **`Medium`**, matching the orrery's, because a class is a budget and this plate has not been built. Peak render RSS is the orrery's plus two `f32` canvas planes for the emission field and its halo, ≈ 20 MiB over the orrery's, far inside §12.1's 457 MiB.
+
+**What the plate does not claim.**
+
+1. **No depth, no occlusion, nothing behind anything** (§7.16.3). The dark is empty, not veiled.
+2. **No new information about the call graph.** It draws no edge, no figure and no community boundary; where clusters appear it is because the stars are clustered, which measured is true of one of the three subjects.
+3. **Hue is disorder, not material.** A string table and a compressed blob at the same entropy get the same colour, and §7.16.4's row says so.
+4. **It is not registered with the orrery, and does not claim to be.** The two plates share the axis, the fold and the disc — the same layout, asserted bit-identical before the warp — and draw independent flows, so the same function lands a median of 64 px apart at 2048² (§7.16.1). The sheets are the same sky at the scale of a region and are not comparable mark for mark; a reader who lines them up and finds a star moved has found the second instrument, not a bug.
+5. **It does not widen the portfolio.** `Tier::Code`, like the plate it is paired with, so it declines exactly the inputs the orrery declines.
+
+**Authored:** the black ground; the hue ramp's two ends; the glow and spike ladders; the decision to photograph the disc broadside and full-bleed. Not authored: every position (the orrery's, by construction), every luminance, and the field the hue is stretched against.
+**Bandwidth:** a *map*, and the same map the orrery draws — one star per function with file-backed bytes, one point per thunk — plus a *two-channel* field where the orrery has one. Nothing is aggregated that the orrery does not aggregate, and one thing is disaggregated: the seven-rank ladder becomes a continuous luminance.
+**Seeds:** `"warp"`, `"grain"`, `"jitter"`. The `"warp"` layer has the same *name* as the orrery's and is deliberately **not** the same field: §6.1 keys a seed to `(plate, layer)`, so the two plates draw independent flows and the sheets are not registered (§7.16.1). The name is kept because the layer does the same job, and §6.1's inventory says the two are different fields so that nobody re-derives R1's mistake from the shared spelling. Not `"stipple"` or `"churn"` unless the emission field turns out to need the orrery's plane-space modulation, which is a prototype question and not a design one.
+**Unvalidated:** **all of it**, and unlike the first draft this is now cheap to fix rather than expensive. The orrery renders in 3 s from a committed sidecar, so the prototype round is: take the shipped plate, replace its ink with light, and look. **PR 33 begins with that**, before the promotion and before any golden, and §7.16.6's condition is what the prototype is for — if the entropy channel does not read, the plate does not ship.
+
+### 7.17 The thirteen at a glance
 
 | plate | tier | furniture | cost @2048² | palette | bandwidth | authored composition |
 |---|---|---|---|---|---|---|
@@ -1992,18 +2205,21 @@ which resolves to 99 steps for `ls`, 202 for `kernel32` and 233 for `bat` — st
 | `specimen` | Code | Integral | Medium | authored (sepia) | map: functions, imports, sections | bilateral mirror, 11 limbs |
 | `interference` | Code | None | Slow (19–23 s) | authored (7-anchor transfer curves), computed exposure | summary: 3 low-passed signals | centred form, one framing |
 | `sediment` | Bytes | None | Slow (17–21 s) | computed (Michel-Lévy) | summary: ≤11 zones, no functions | slab crop, wall off-frame |
-| `orrery` | Code | Integral | Medium | authored (ink on paper) | map: functions, thunks, communities | disc, limb, 10 labels |
+| `orrery` | Code | Integral | Medium (**2.8–3.1 s** measured, §7.16.7) | authored (ink on paper) | map: functions, thunks, communities | disc, limb, 10 labels |
 | `loom` | Code | None | Fast (~11 s) | authored (6 dye lots) | summary: ~20 functions per pick | four-fold point draft, border |
 | `cartography` | Bytes | Integral | Fast (~4 s) | authored (hypsometric) | map structure, summary bytes | DOMAIN, superellipse, tonal plan |
 | `manuscript` | Bytes | Integral | Medium | authored (6 pigments) | map: 512 strings verbatim | strict grid, even border |
-| `marbling` | Bytes | None | Slow (~85 s) | authored (4 dye boxes) | summary: thinnest of the twelve | 19-gesture working order |
+| `marbling` | Bytes | None | Slow (~85 s) | authored (4 dye boxes) | summary: thinnest of the thirteen | 19-gesture working order |
 | `score` | Code | Integral | Medium | authored (ink on cream) | summary + literal durations | page format, closing chord |
 | `girih` | Bytes | Integral | Medium | authored (4 schemes) | thin: ~8 scalars + offsets | centring on the largest polygon |
 | `murmuration` | Code | None | Medium | authored (dusk sky) | map: functions and edges | skew rule, dusk palette |
+| `astrograph` | Code | None | Medium (≈ 3.7 s budgeted) | authored (red→teal emission ramp) | map: the orrery's, plus a second field channel | black ground, full bleed |
 
-A parenthesised time is measured at 2048² — on the **merged** plate where one exists (tapestry, sediment, interference, and see those sections for the hardware each was taken on), on the prototype otherwise; a bare class is a *budget* the plate must meet, confirmed by the benchmark PR and by nothing else until then — the six unmeasured plates are all vector or particle work of a kind that finishes in seconds, but "of a kind that" is not a measurement and is not written as one.
+A parenthesised time is measured at 2048² — on the **merged** plate where one exists (tapestry, sediment, interference, and see those sections for the hardware each was taken on), on the prototype otherwise; a bare class is a *budget* the plate must meet, confirmed by the benchmark PR and by nothing else until then — the five still-unmeasured plates of the twelve are all vector or particle work of a kind that finishes in seconds, but "of a kind that" is not a measurement and is not written as one — the orrery has now come off that list, at 2.8–3.1 s from a sidecar at 2048² (§7.16.7), which is `Fast` against its declared `Medium`. `astrograph`'s class is a budget of a third kind: not a prototype's time and not a guess, but the measured cost of the plate it shares its work with plus a priced estimate of the two things it adds.
 
-Six `Tier::Bytes` plates and six `Tier::Code`; **seven** carry a caption (one shared band, six integral cartouches) and **five** are full-bleed; three are `Slow`. The distribution is not designed — it is what twelve honest processes turned out to need — but it is worth reading as a portfolio: a user with an unsupported ISA still has six plates, a user in a hurry has **three** measured in single-digit seconds (with six more budgeted under thirty), and a user who wants every mark to be a function has four.
+Six `Tier::Bytes` plates and seven `Tier::Code`; **seven** carry a caption (one shared band, six integral cartouches) and **six** are full-bleed; three are `Slow`. The distribution is not designed — it is what thirteen processes turned out to need — but it is worth reading as a portfolio, and the thirteenth is the first entry that does not widen it: a user with an unsupported ISA still has **six** plates, exactly as before, while a user with an x86 binary now has two exposures of one sky (§7.16.6). A user in a hurry has **three** measured in single-digit seconds — tapestry, cartography and, since §7.16.7 measured it, the orrery — and a user who wants every mark to be a function has five.
+
+Twelve of the thirteen were prototyped and rendered before they were specified. The thirteenth was specified against the *shipped* plate it is paired with — measured on the orrery's projection, tone field and star statistic rather than on a prototype of its own — and its own subsection is written to make that visible, including the one measurement the case rests on and the condition under which the plate should be withdrawn (§7.16.6).
 
 ---
 
@@ -2080,9 +2296,9 @@ Clamp, warn, continue (§4.1). Absent/hostile tables produce empty collections p
 
 ### 9.2 Unsupported ISAs (Tier 2)
 
-`Warning::UnsupportedIsaTier2`; `code` tier present-but-empty; identity = ByteOnly (§5.6). **The six `Tier::Bytes` plates render and exit 0** — first-class degradation (G4), each falling back to the degraded form its own subsection specifies: sediment is the one plate that genuinely never reads the code tier (§7.7); manuscript takes its initials from the string table (§7.11); cartography draws a country with contours, coast and provinces but no towns or roads (§7.10); the tapestry loses its function seams (§7.3.8); **marbling re-parameterises its nineteen gestures from the section table and class-run statistics** (§7.12); and **girih substitutes a byte-tier statistic for each of its six code-tier parameters** (§7.14). An earlier revision of this paragraph asserted that marbling never reads the code tier, which its own parameter table contradicts — all nineteen gestures come from a 64-node walk of the call graph — and that error is what prompted both plates to be given explicit degraded forms rather than an assumption. **The six `Tier::Code` plates exit 3** with a message naming the plate, the reason and the byte-tier alternatives (§7.1).
+`Warning::UnsupportedIsaTier2`; `code` tier present-but-empty; identity = ByteOnly (§5.6). **The six `Tier::Bytes` plates render and exit 0** — first-class degradation (G4), each falling back to the degraded form its own subsection specifies: sediment is the one plate that genuinely never reads the code tier (§7.7); manuscript takes its initials from the string table (§7.11); cartography draws a country with contours, coast and provinces but no towns or roads (§7.10); the tapestry loses its function seams (§7.3.8); **marbling re-parameterises its nineteen gestures from the section table and class-run statistics** (§7.12); and **girih substitutes a byte-tier statistic for each of its six code-tier parameters** (§7.14). An earlier revision of this paragraph asserted that marbling never reads the code tier, which its own parameter table contradicts — all nineteen gestures come from a 64-node walk of the call graph — and that error is what prompted both plates to be given explicit degraded forms rather than an assumption. **The seven `Tier::Code` plates exit 3** with a message naming the plate, the reason and the byte-tier alternatives (§7.1).
 
-This is a deliberate amendment to the two-plate design, where both plates could draw Tier 1 and "always exit 0" cost nothing. With twelve, an empty flock, an organism with no body and a page of rests are not degraded pictures; they are empty frames with captions, and shipping one under a promise of graceful degradation would make the promise the misleading part. The exit code is 3 rather than 0-with-a-warning because the user asked for a specific plate and did not get it.
+This is a deliberate amendment to the two-plate design, where both plates could draw Tier 1 and "always exit 0" cost nothing. With thirteen, an empty flock, an organism with no body and a page of rests are not degraded pictures; they are empty frames with captions, and shipping one under a promise of graceful degradation would make the promise the misleading part. The exit code is 3 rather than 0-with-a-warning because the user asked for a specific plate and did not get it.
 
 ### 9.3 Packed inputs
 
@@ -2144,7 +2360,7 @@ Two gaps this document previously papered over, both of which the new testing po
 
 For each fixture: byte-comparison of the canonical compact sidecar against a committed golden, with `tool_version` **normalized** (replaced by a fixed token before comparison) and `analysis_version` asserted to equal `ANALYSIS_VERSION` — so releases don't churn feature goldens, and analysis changes can't hide without a version bump.
 
-### 11.3 Golden images, at twelve plates
+### 11.3 Golden images, at thirteen plates
 
 **A golden is two artifacts, not one**, and separating them is what keeps the coupling rule of §11.9
 from deadlocking (Issue: a `tEXt` key that records `FEATURES_FORMAT_VERSION` changes every encoded
@@ -2165,32 +2381,32 @@ Pixel goldens are asserted as **one shared set on all three pinned triples**
 (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`; divergence
 policy in §10.9).
 
-Twelve plates make the v1 policy — every fixture at 512² plus one 2048², per plate — cost more than
+Thirteen plates make the v1 policy — every fixture at 512² plus one 2048², per plate — cost more than
 it is worth, so the set is split by *what a golden is for*, keyed off `Plate::cost()`:
 
 - **Fast set, every PR, every triple.** Every plate × **four fixtures** at **512²**:
   `elf64-x86_64-dyn.elf`, `pe64-x86_64.exe`, `elf64-x86_64-codegen.elf` and the sparse fixture
   `elf64-x86_64-sparse.elf` (§11.1) — the last being both the flatness gate's primary input (§11.11)
-  and the only fixture in the regime §7.2.3 is about. **48 pixel goldens per triple.** `Fast` and
+  and the only fixture in the regime §7.2.3 is about. **52 pixel goldens per triple.** `Fast` and
   `Medium` plates finish in seconds at 512²; the three `Slow` ones are what set this set's cost and
   are why it is 512² rather than 2048² (measured: marbling 7.4 s at 512²).
 - **Full set, nightly and on every release tag.** Every plate × the **ten x86 fixtures every plate can
   render** at 512² — the four fast-set fixtures plus `elf64-x86_64-so.elf`,
   `elf64-x86_64-static-stripped.elf`, `elf64-x86_64-pie-unstripped.elf`, `elf32-i386-dyn.elf`,
-  `pe32-i386.dll`, `pe64-x86_64-packed.exe` — which is 120, **plus** every plate × one fixture at
-  2048² (12), because encoder behaviour, label layout, rastral solving and cap interactions all differ
-  with scale and the default size must be covered by exactly what users run: **132 pixel goldens**, 11
-  per plate. Provenance goldens are one per plate per size, so 24.
+  `pe32-i386.dll`, `pe64-x86_64-packed.exe` — which is 130, **plus** every plate × one fixture at
+  2048² (13), because encoder behaviour, label layout, rastral solving and cap interactions all differ
+  with scale and the default size must be covered by exactly what users run: **143 pixel goldens**, 11
+  per plate. Provenance goldens are one per plate per size, so 26.
   The non-x86 fixtures (`elf64-aarch64-dyn.elf`, `elf64be-ppc64-exec.elf`) and the malformed set are
-  **the tapestry's own sweep**, not the twelve-plate set, for a reason that falls out of §7.1 rather
-  than out of convenience: they carry no decodable code, so the six `Tier::Code` plates decline them
-  with exit 3 and there is no golden to cut. That sweep is cheap and the tapestry is the plate most
+  **the tapestry's own sweep**, not the thirteen-plate set, for a reason that falls out of §7.1 rather
+  than out of convenience: they carry no decodable code, so the seven `Tier::Code` plates decline them
+  with exit 3 and there is no golden to cut — and at thirteen plates that is seven declining rather than six. That sweep is cheap and the tapestry is the plate most
   likely to expose a schema change.
 - **Score artifacts** are golden-tested as data before they are golden-tested as pixels (§11.12),
   which is both cheaper and more informative: a `Score` JSON diff says *which note moved*.
 
 **A full-set regeneration is ~10 minutes of wall clock** at 2048²-dominated cost (measured: marbling
-62 s, interference 28 s, everything else well under; the 120 renders at 512² are a few minutes
+62 s, interference 28 s, everything else well under; the 130 renders at 512² are a few minutes
 together). That is short enough that the answer to "who runs the full set for a PR that bumps
 `FOUNDATION_VERSION`" is: **that PR does, on demand.** The CI workflow runs the full set
 automatically on exactly the changes that need it — `scripts/golden-version-rule.sh needs-full-set`
@@ -2305,9 +2521,9 @@ Each fixture rendered **at 512²** twice in separate processes, plus once with d
 
 The property this section states is a property of the **shipped** binary: that two processes, two locales and two thread counts produce the same bytes. A debug build of the renderer was never the artifact the promise is about; it was only cargo's default. The root manifest therefore sets `opt-level = 3` for `exeviz-core`, `exeviz-render` and their dependencies in the `dev` and `test` profiles. `debug-assertions` stay **on** — they are not a speed knob and the tree relies on them (§11.3.1's mirror assertions) — so what changes is arithmetic throughput and nothing else.
 
-The measurement that forced it, one 512² render per plate: tapestry 0.93 s, orrery 1.15 s, girih 1.22 s, **cartography 11.76 s** in a debug build against 2.1 s in a release one, a **5.6× debug factor**. This section's sweep is every fixture × every plate × twice — 2 × 22 × 12 = 528 renders at twelve plates — and with marbling's 7.4 s per 512² release render still to come, the unoptimised form is one to two hours per run. It is the plates whose cost is dominated by a *field* rather than by rasterising (cartography's 768² height field, marbling's advected dye) that make the debug factor bite, and there are more of them coming, so this is not a cartography-specific fix.
+The measurement that forced it, one 512² render per plate: tapestry 0.93 s, orrery 1.15 s, girih 1.22 s, **cartography 11.76 s** in a debug build against 2.1 s in a release one, a **5.6× debug factor**. This section's sweep is every fixture × every plate × twice — 2 × 22 × 13 = 572 renders at thirteen plates — and with marbling's 7.4 s per 512² release render still to come, the unoptimised form is one to two hours per run. It is the plates whose cost is dominated by a *field* rather than by rasterising (cartography's 768² height field, marbling's advected dye) that make the debug factor bite, and there are more of them coming, so this is not a cartography-specific fix.
 
-Optimisation alone is not enough at twelve plates, so the sweep is split the way §11.3's goldens already are:
+Optimisation alone is not enough at thirteen plates, so the sweep is split the way §11.3's goldens already are:
 
 - **Fast leg, every PR, every triple.** §11.3's four fast fixtures × every registered plate × two processes. The same material the pixel goldens use, so "did the picture change" and "did the process matter" are asked of the same inputs.
 - **Full leg**, every fixture × every plate × two processes — the form above, unchanged, `#[ignore]`d by default rather than deleted, and run **on the nightly schedule, on a release tag, on a manual `workflow_dispatch`, and on any change that already needs §11.3's full golden set** (an `ANALYSIS_VERSION`, `NORMALIZATION_VERSION` or `FOUNDATION_VERSION` bump). Those four are one condition in `ci.yml` — the `needs-full-set` output — and every ignored-but-required leg hangs off it, including this one, §11.3's full pixel set and cartography's corpus-wide legibility rates.
@@ -2359,7 +2575,7 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    **And the rule PR 21 added, which is rule 1 applied to this document rather
    than to a test: a sentence written to *replace* a falsified one is itself a
    claim, and gets the same treatment — measured at the shipped constants, and
-   its numbers carried into every place that repeats them.** **Eleven design
+   its numbers carried into every place that repeats them.** **Nineteen design
    claims have now been falsified by measurement**, and the number is a count
    of this document rather than the previous number plus one — PR 23 was
    asked to recount after incrementing five to six and omitting three, two of
@@ -2379,6 +2595,14 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    | 9 | manuscript's "`bat`'s five hundred longest strings are all paths under one `.cargo/registry` stem" — 132 of 512 | §7.11, PR 23 |
    | 10 | the score's "`kernel32`'s opening — three bars of basses alone" — four thinned bars, of which two are the basses alone | §7.13, PR 24 |
    | 11 | §13.3's instruction clock, "the first seven bars … collapses that to three" — six bars against four at the shipped constants | §13.3, PR 24 |
+   | 12 | §3's own plan for the trigram cloud — "the planned digram-nebula/trigram treatments project it through a fixed rotation" | §1.2, §3.4 |
+   | 13 | the first §7.16's "a rotation genuinely buys about 5× the local texture" — scored under the tone chain that same section declared wrong; re-scored with a whole-field pivot over five chains, a rotation **costs** 30–60% | §1.2, and withdrawn with the section |
+   | 14 | the first §7.16's iso-entropy flow, claimed to un-rectify a rectilinear medium — measured with §7.8's own straight-run instrument on the archived prototype's render it made it **7–12% worse** at three amplitudes, while looking better, which is §11.8.1 rule 6 with the signs swapped | withdrawn with the section |
+   | 15 | the first §7.16's flow table — `det J` min 0.786–0.899 was not reproducible from the construction the section described (0.038–0.529 measured, with one subject folding at an amplitude the section said folds nowhere), because the ψ that produced it was smoothed and the section did not say so | withdrawn with the section |
+   | 16 | §7.16's "69.6–98.6% of the entropy variance is unrecoverable from one ink" — the number reproduces and **the estimator was the wrong one**: `1 − r²` fits a straight line to a field the same section describes as two branches. Under the correlation ratio it is **18.0 / 20.1 / 19.3%** | §7.16.2 |
+   | 17 | §7.16's shared `"warp"` seed, and with it the promise that the two plates place a byte at the same point — false of §6.1, which keys every seed to `(plate, layer)`; the two flows were never the same and the same offset lands a median of 64 px apart | §7.16.1, §6.1 |
+   | 18 | §7.16's "the out-of-sample split is what stops that being scored as prediction" — the split was by *sample* and the tone is a function of a 256-byte span, so the same span sat in both halves and the held-out figure reproduced the in-sample one to within 0.2 points. Block-split, the code figure is 42.1–85.0% and not 13.0–54.6% | §7.16.2 |
+   | 19 | §7.16's first join gate, which **could not fail**: scale-invariant, calibrated against a different quantity than it measured, and given a control that scores zero by construction | §7.16.6 |
 
    **And the clause PR 24 added, which is about the *instrument* rather than
    about the claim: before a sentence is written, the instrument that would
@@ -2397,6 +2621,48 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    instrument standing beside it**. PR 24 is the third PR whose replacement
    needed correcting in turn, after PR 21 (twice) and PR 23, and the first
    where the reason was the instrument rather than the measurement.
+
+   Rows 12–19 are three design rounds' work on one plate, which is a record
+   nobody should want, and the lesson in them is not the one their author
+   expected. Row 12 is the first claim
+   falsified **before** the thing it described was built — a sentence in §3
+   about a plate nobody had written, measured out of existence for the price
+   of a throwaway script — and it is the cheapest of the nineteen for exactly
+   that reason. Rows 13–15 are the expensive kind and they are all the same
+   mistake: **a design specified without a prototype measured its own
+   substitute for one, and every substitute was scored by an instrument the
+   design itself had already ruled against, or by a construction it had not
+   fully written down.** Row 13 was scored under a tone chain the same section
+   declared wrong two sub-sections later; row 14 never applied the document's
+   own straight-run instrument to the claim the process existed to support;
+   row 15 quoted a table from a ψ the prose does not describe. None of the
+   three would have survived one render, and the plate they belonged to had a
+   renderable ancestor in `archive/proto-nebula` that builds in 14 seconds.
+   That is why §7.16.7 makes a prototype round the *first* item of PR 33
+   rather than the acceptance at the end of it, and why the *Unvalidated*
+   table's entry for that plate is a condition on shipping and not a caveat.
+   **Rows 16 and 17 are the second round's and they are a different failure**:
+   both survived a round because they were *checkable and nobody checked the
+   right thing*. Row 16's number was correct and answered a question nobody
+   had asked — the estimator was never named, so no reader could see that a
+   linear fit had been applied to a branched field — which is why §7.16.2 now
+   states its estimator, its out-of-sample construction and its bin sweep
+   before it states a result. Row 17 was a claim about **this repository**,
+   contradicted by §6.1 four hundred lines above it, and no measurement was
+   needed to catch it, only reading. The rule that covers both, and it is
+   cheaper than either: **name the estimator, and check a claim about the tree
+   against the tree.**
+   **Rows 18 and 19 are the third round's and they add the clause that has now
+   earned its place**, because in three consecutive rounds the thing that
+   failed was not the claim but the apparatus guarding it — a control measured
+   with an instrument that could not see what it guarded (row 14), a split
+   that held nothing out (row 18), and a gate that could not fail (row 19). So
+   the extracted lesson is three clauses and not two: **name the estimator,
+   check a claim about the tree against the tree, and check that the control
+   you built actually controls.** The cheapest form of the third is to run the
+   control on an input for which it *must* fire — a wash, a flattened field, a
+   shuffled one — and confirm that it does, before quoting what it says about
+   the real one.
 
    Rows 6 and 7 are the two the increment missed, and both were PR 22's own;
    row 8 is a *declaration* rather than a sentence, which is why it went
@@ -2457,8 +2723,14 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    carries the `ls` measurement). The port was faithful, the formula was the design's own, and the
    port's control test could only reproduce the sentence's failure by driving cohesion **11× past
    its shipped weight**. That is the tell: **a control that needs a parameter the plate does not
-   ship is measuring the note's regime rather than the plate's.** All twelve plates are ports of
-   prototypes and six are still to come, each with a report full of notes like this one. A note that
+   ship is measuring the note's regime rather than the plate's.** Twelve of the thirteen plates are
+   ports of prototypes and six are still to come, each with a report full of notes like this one.
+   The thirteenth (§7.16) is the one exception and it trades this hazard for a
+   different one: with no prototype of its own there is no note to promote, but also no rendered
+   picture to check a claim against — and a design round that tried to substitute for the missing
+   picture produced rows 13–15 of rule 1's table. Its answer is not to substitute better; it is to
+   measure against the *shipped* plate it shares a projection with, and to make a prototype the
+   first commit of its PR rather than the last. A note that
    reaches this document as a claim about the *shipped* plate is re-measured at the shipped
    constants, or it is rewritten to name the regime it came from.
 5. **Sweep the parameter rectangle, not the point today's subjects land on — and check the sweep
@@ -2525,7 +2797,7 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    not. The rule is about the partition and not about threads: a plate that tiles, banks or
    double-buffers its own work owes the same test, and a plate that draws in one pass owes nothing.
 
-### 11.9 CI golden/version rule, and what it costs at twelve plates
+### 11.9 CI golden/version rule, and what it costs at thirteen plates
 
 A CI script enforces golden↔version coupling in both directions, with an ownership rule that accounts for upstream inputs.
 
@@ -2537,20 +2809,20 @@ A CI script enforces golden↔version coupling in both directions, with an owner
 
 The inverse (staleness) rule, per constant: a `PLATE_VERSION` bump with that plate's pixel goldens untouched is stale; a `FOUNDATION_VERSION` bump with *any* pixel golden untouched is stale; an `ANALYSIS_VERSION` or `NORMALIZATION_VERSION` bump with feature goldens untouched is stale, and so is one with any pixel golden untouched — **with one exemption, for the case the rule's own justification does not cover.** "Any fingerprint movement reseeds every layer" is true of a bump that moves identity and of one that moves a value a plate draws; it is false of an **additive** analysis change. PR 12 is the first: `bytes.value_curve` (§3.4.1) is a field no plate reads until PR 13, so `ANALYSIS_VERSION` 5 → 6 moved every feature golden and, measured by regenerating all thirty, not one pixel. Rule 4 as first written made that unmergeable for telling the truth — the same shape of deadlock `FEATURES_FORMAT_VERSION` was in before the golden split. So an **`ANALYSIS_VERSION`-only** bump (`NORMALIZATION_VERSION` unchanged, hence no fingerprint movement) may leave pixel goldens untouched when the pixel table carries a regeneration stamp for the current constants (§11.3). The stamp is a claim; two other things make it evidence: its digest covers the constants *and* every row, so it cannot be advanced by editing the line, and the full-set CI leg re-renders every committed row on exactly the bumps this exempts. A `NORMALIZATION_VERSION` bump keeps the absolute form; a `FEATURES_FORMAT_VERSION`-only bump requires touched feature **and provenance** goldens and must leave every pixel golden untouched — the strongest form of the rule, since it asserts that a shape change moved no pixel; a `SCORE_VERSION` bump with the score artifacts or the score plate's pixel goldens untouched is stale, **and one with any *other* plate's pixel goldens touched is a bug rather than a staleness failure** — it means something outside the musical model moved.
 
-**What a shared-infrastructure change costs, honestly.** Before `FOUNDATION_VERSION` existed the answer was "twelve `PLATE_VERSION` bumps in one commit, eleven of them lying about what changed". With it:
+**What a shared-infrastructure change costs, honestly.** Before `FOUNDATION_VERSION` existed the answer was "thirteen `PLATE_VERSION` bumps in one commit, twelve of them lying about what changed". With it:
 
-Counts are computed from §11.3's policy — 11 pixel goldens per plate (10 code-bearing fixtures at 512² plus one at 2048²), 132 across the twelve, 2 provenance goldens per plate — not from the two-plate world an earlier draft of this table was written in:
+Counts are computed from §11.3's policy — 11 pixel goldens per plate (10 code-bearing fixtures at 512² plus one at 2048²), 143 across the thirteen, 2 provenance goldens per plate — not from the two-plate world an earlier draft of this table was written in:
 
 | change | version events | goldens regenerated | wall clock |
 |---|---|---|---|
 | one plate's own code | 1 `PLATE_VERSION` | that plate's **11** pixel + 2 provenance | seconds, or ~1 min for a `Slow` plate |
-| a glyph in the stroke font | 1 `FOUNDATION_VERSION` | **all 132** pixel + 24 provenance | ~10 min |
-| the gamut mapper, the PNG encoder settings, `AddressMap`, the seeding helpers, anything in `field/` or `tone/` | 1 `FOUNDATION_VERSION` | **all 132** pixel + 24 provenance | ~10 min |
-| a classifier tweak, a discovery seed, a budget | `ANALYSIS_VERSION` (+ `NORMALIZATION_VERSION` if identity moves) | every feature golden **and all 132** pixel goldens, because the fingerprint reseeds every layer | ~10 min plus analysis |
+| a glyph in the stroke font | 1 `FOUNDATION_VERSION` | **all 143** pixel + 26 provenance | ~11 min |
+| the gamut mapper, the PNG encoder settings, `AddressMap`, the seeding helpers, anything in `field/` or `tone/` — including `field::sky`, once §7.16.1's promotion lands | 1 `FOUNDATION_VERSION` | **all 143** pixel + 26 provenance | ~11 min |
+| a classifier tweak, a discovery seed, a budget | `ANALYSIS_VERSION` (+ `NORMALIZATION_VERSION` if identity moves) | every feature golden **and all 143** pixel goldens, because the fingerprint reseeds every layer | ~10 min plus analysis |
 | the musical model | `SCORE_VERSION` | every score artifact (JSON, MIDI, WAV hash, the score plate's 11 pixel goldens) | ~2 min |
-| a schema shape change alone | `FEATURES_FORMAT_VERSION` | feature goldens + **24 provenance**, and **zero** pixel goldens | seconds |
+| a schema shape change alone | `FEATURES_FORMAT_VERSION` | feature goldens + **26 provenance**, and **zero** pixel goldens | seconds |
 
-The middle rows are the ones to feel the weight of: **a one-line change to shared render code regenerates all 132 pixel goldens**, about ten minutes of wall clock and a diff no reviewer can eyeball — which is what §11.11's regression gate is for. That is correct — the pixels really did all move — and it is the strongest argument for the §7.2.6 boundary being drawn where it is. Foundation code should be numerics that are *right*, not art that is *tuned*; anything that will be adjusted by eye belongs in a plate, where adjusting it costs eleven goldens rather than a hundred and thirty-two. It is also why the foundation PR lands first and why `field/`/`tone/` extraction happens once, before the plates, rather than opportunistically as each plate merges.
+The middle rows are the ones to feel the weight of: **a one-line change to shared render code regenerates all 143 pixel goldens**, about eleven minutes of wall clock and a diff no reviewer can eyeball — which is what §11.11's regression gate is for. That is correct — the pixels really did all move — and it is the strongest argument for the §7.2.6 boundary being drawn where it is. Foundation code should be numerics that are *right*, not art that is *tuned*; anything that will be adjusted by eye belongs in a plate, where adjusting it costs eleven goldens rather than a hundred and forty-three. It is also why the foundation PR lands first and why `field/`/`tone/` extraction happens once, before the plates, rather than opportunistically as each plate merges.
 
 CI builds and tests `--locked` throughout.
 
@@ -2628,6 +2900,8 @@ reason §7.3.9 records: `bytes.value_curve` replaced a content-independent align
 lifts texture where the bytes move and drops it where they do not. Expect a merged plate to sit
 near its prototype row and to say why when it does not; the row is a reference point, not a target.
 
+The thirteenth plate has no row here yet, and the reason is worth stating precisely because an earlier draft of this line got it wrong in a way that mattered. It is **not** that no prototype exists: `astrograph` is the orrery's projection in another medium, the orrery is shipped and renders in about three seconds, and §7.16.7 requires PR 33 to begin by rendering the thing. It is that the prototype has not been drawn *yet*, so there is no row to publish; when it is, the row is cut from it like every other row in this table, and it has an unusually good reference point beside it — the orrery's own 6.05 / 7.13 / 8.66, on the same projection and the same stars.
+
 The distribution spans nearly three orders of magnitude, and the rejected plate sits in the middle of
 it: `tapestry v1` on `ls` (1.96) scores *above* cartography (1.42) and an order of magnitude above
 murmuration (0.09). There is no horizontal line through this table.
@@ -2675,7 +2949,7 @@ marks and what each mark asserts, and that is a design review, not a test.
 
 1. **Every plate freezes `(M, F)` per fast-set fixture** at merge, from its own first 512² golden
    render, committed next to the goldens as a small table the harness reads. The document does not
-   carry those twelve × four numbers, because they do not exist until the plates merge and a
+   carry those thirteen × four numbers, because they do not exist until the plates merge and a
    design document that copied them would go stale on the first re-freeze; what it carries is
    §11.11.2's 2048² prototype measurements, which are the reference the frozen values should be
    recognisably close to.
@@ -2693,9 +2967,9 @@ marks and what each mark asserts, and that is a design review, not a test.
    so the +10 check is past 100), and §11.11.5's per-plate blank-ground control is what asks the
    other half — whether any render of the plate can reach the row at all.
 
-What this buys, concretely: a `FOUNDATION_VERSION` change legitimately regenerates ~132 goldens
-(§11.9) and no reviewer can eyeball 132 images. The gate turns "did any plate get flatter when we
-unified the value noise" into twelve numbers and a pass/fail — which is the single most likely way a
+What this buys, concretely: a `FOUNDATION_VERSION` change legitimately regenerates ~143 goldens
+(§11.9) and no reviewer can eyeball 143 images. The gate turns "did any plate get flatter when we
+unified the value noise" into thirteen numbers and a pass/fail — which is the single most likely way a
 good plate silently degrades, and the reason the gate is worth keeping even though it cannot enforce
 quality. It would also have caught the specific regression it was born from: the rejected
 tapestry scores 1.70 against the shipped plate's 10.16, an 83% drop in `M` and a 60-point rise in `F`,
@@ -3036,7 +3310,7 @@ largely *across* constant luminance.
 remains the primary detector.** Any change that moves a pixel moves a hash,
 which is stronger than anything these four numbers say. They exist for
 §11.11.4's mass-re-cut case: a `FOUNDATION_VERSION` or upstream bump
-legitimately regenerates ~132 pixel rows at once (§11.9), no reviewer can
+legitimately regenerates ~143 pixel rows at once (§11.9), no reviewer can
 eyeball them, and rows that are *all* being re-cut cannot object to their own
 movement. That is the moment a plate can silently get worse, and this is what
 still has an opinion then.
@@ -3175,14 +3449,14 @@ The replacement budget:
 | Analysis peak RSS | ≤ input size + 400 MiB *(unchanged)* |
 | **any single plate at 2048²** | **≤ 120 s — hard ceiling; a plate that exceeds it does not ship** |
 | a new plate at 2048² | ≤ 30 s advisory target; above it, the plate must justify itself as one of the `Slow` three do |
-| `--plate all` at 2048² | ≤ 10 minutes for the whole registry |
+| `--plate all` at 2048² | ≤ 10 minutes for the whole registry (thirteen plates; §7.16's ≈ 3.7 s is inside the slack, not on top of it) |
 | any plate at 4096² | ≤ 4× its own 2048² time |
 | 8192² | supported, unbudgeted, best-effort |
 | **render peak RSS** | **≤ 256 MiB + 48 bytes × size²** — 457 MiB at 2048², 1.0 GiB at 4096², 3.2 GiB at 8192² |
 
 **The conditions are part of the ceiling**, because a number without them cannot be applied to a plate nobody has measured yet. All plate timings in this document, and the ceiling itself, are quoted for: **rendering from a sidecar** (no analysis in the measurement), **at 2048²**, on the documented reference hardware, **pinned to 8 cores**, with the plate's own default threading. Where a figure is single-threaded it says so (sediment's ~50 s, the tapestry's 2.7–7.5 s). The difference is *not* small for the one plate this was claimed of: this line used to say "interference is 27.6 s at default threads and ~26.8 s extrapolated single-threaded, because its cost is dominated by a per-pixel emitter sum that parallelises over bands but is already bandwidth-bound", and PR 22 measured the shipped loop instead. Its field sum at 2048² on `/usr/bin/ls` takes **79.296 s in one band and 13.498 s in six — 5.87×, 98% parallel efficiency**; it is compute-bound, not bandwidth-bound, because a 32×32 tile's accumulator is 8 KiB and 1,024 pixels share one emitter's registers. A single-threaded figure for this plate is therefore ~5.9× its six-thread one and the two are not interchangeable. A new plate reports both numbers; the ceiling applies to the 8-core figure and the advisory 30 s target applies to it too.
 
-**Why 120 s.** It is ~1.4× the slowest measured plate, which leaves room for the two plates that are known to be unoptimised (marbling's missing spatial index, the tapestry's unfused blurs) to *not* be optimised without breaking a promise, and it is short enough that a plate arriving at three minutes is a design conversation rather than a rounding error. It is a ceiling, not a target: the distribution matters more than the maximum, and the distribution is three plates measured in single-digit seconds, six budgeted under thirty, and three measured at 30, 50 and 85.
+**Why 120 s.** It is ~1.4× the slowest measured plate, which leaves room for the two plates that are known to be unoptimised (marbling's missing spatial index, the tapestry's unfused blurs) to *not* be optimised without breaking a promise, and it is short enough that a plate arriving at three minutes is a design conversation rather than a rounding error. It is a ceiling, not a target: the distribution matters more than the maximum, and the distribution is three plates measured in single-digit seconds — the orrery joined tapestry and cartography at 2.8–3.1 s when §7.16.7 measured it — six budgeted under thirty, and three measured at 30, 50 and 85.
 
 **Why the memory bound is hard where the time budget is advisory.** Exceeding a time budget wastes a minute; exceeding a memory bound gets the process killed, on a shared machine, taking the user's render with it. "Hard" needs a mechanism, and it has one: **PR 29's bench harness reads `ru_maxrss` after each plate's 2048² render and fails on the bound.** That is the cheapest way to make the word true, and it is the one performance number in this document that CI enforces rather than reports. Measured headroom today is comfortable — interference **86.2–88.9 MiB** at 2048² on the merged plate (the 182.5 MiB this line used to quote is `archive/proto-interference`'s, which carried a three-channel complex field for a chromatic dispersion that was implemented and off: 100 MiB of buffer at 2048² to hold two channels of zeros, deleted in PR 22), marbling 54.7 MiB at 2048², against a 457 MiB allowance — which is the right position for a hard bound to be in. 48 bytes per canvas pixel is twelve `f32` planes' worth, which is what the field-heavy plates actually need (murmuration's supersampled additive buffer, cartography's four lattices plus the height field, sediment's grain and Γ fields); a plate needing more must reduce its internal supersampling by a documented rule at large canvases, and that rule is part of its output definition and therefore of its `PLATE_VERSION`.
 
@@ -3191,7 +3465,7 @@ The replacement budget:
 - **The fused byte pass is the floor**: every Tier 1 feature requires touching all n bytes once; the fusion (§4.2) guarantees exactly once, from a read-only mmap. The value curve rides that pass at no extra traversal (§3.4.1). Nothing else in the pipeline is allowed to re-read the whole file, with §2.4.2's one documented exception.
 - Disassembly: O(decoded instructions), hard-capped at 1,048,576 (§4.4.2) — bounded regardless of input size.
 - CFG + dominators: near-linear in instructions + edges for reducible CFGs; capped iteration (§4.5.2).
-- Render, per plate, in the term that dominates it: tapestry O(pixels + cells); specimen O(segments + filaments); interference **O(pixels × emitters)** — the one super-linear-in-pixels term in the set, and the reason it is `Slow`; sediment O(pixels × log grains); orrery O(stipple points + stars + edges); loom O(pixels × supersample); cartography O(lattice cells + contour segments + places); manuscript O(glyph strokes); marbling **O(pixels × events)**; score O(notes + glyph paths); girih O(tiles + crossings); murmuration O(steps × birds × neighbours + pixels). Every term is capped by §12.3.
+- Render, per plate, in the term that dominates it: tapestry O(pixels + cells); specimen O(segments + filaments); interference **O(pixels × emitters)** — the one super-linear-in-pixels term in the set, and the reason it is `Slow`; sediment O(pixels × log grains); orrery O(stipple points + stars + edges); loom O(pixels × supersample); cartography O(lattice cells + contour segments + places); manuscript O(glyph strokes); marbling **O(pixels × events)**; score O(notes + glyph paths); girih O(tiles + crossings); murmuration O(steps × birds × neighbours + pixels); astrograph O(the orrery's terms + pixels), the glow's wide blurs being the only term that is not the orrery's and the only one that has to be built at reduced resolution (§7.16.7). Every term is capped by §12.3.
 
 ### 12.3 Render caps
 
@@ -3203,7 +3477,7 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 | specimen | 8,192 segments, 210 symbionts | (`instr_count` desc, `entry_va` asc); (`call_count` desc, library asc) |
 | interference | 3,000 emitters | uniform VA sampling (fixed count, not a cap on data) |
 | sediment | 11 zones; nuclei bounded by canvas area | (section bytes desc, index asc) |
-| orrery | stars ≤ 65,536; labels ≤ 10; 1.1 M stipple candidates per 2048² | function order; (community weight desc, index asc) |
+| orrery | stars ≤ 65,536 (**unreachable**: `MAX_FUNCTIONS` is the same 65,536, so this row advertises a cap that can never bind — debt, §7.16.7); labels ≤ 10; 1.1 M stipple candidates per 2048² | function order; (community weight desc, index asc) |
 | loom | 330 ends, 510 picks, DFS bounded by function count (structural, not a cap on data) | draft geometry |
 | cartography | 4,096 towns, 8,192 roads, 12 trade routes, 64 ports | rank desc; (`count` desc, from asc, to asc) |
 | manuscript | 512 verses (the schema's string sample), 46 vine stalks, 24 medallions | schema order; (`count` desc); (summed `call_count` desc) |
@@ -3211,6 +3485,7 @@ Canvas ≤ 8192². Per plate, with its selection order; each is reported in the 
 | score | 4–6 staves; bars bounded by the page and the 84 s ceiling (§13.5) | equal instruction mass |
 | girih | 8,192 tiles, 32,768 compartments, 32,768 crossings | tiling order |
 | murmuration | 20,000 birds, 65,536 springs, 14 trail positions (fixed count, not a cap on data) | (`instr_count` desc, `entry_va` asc); (`count` desc, from asc, to asc) |
+| astrograph | stars bounded by `MAX_FUNCTIONS` (65,536) and therefore **unreachable**; 256 spikes (fixed count); emission-field light samples per 2048² scaled by area (fixed count) | function order; (luminance desc, function index asc). **Nothing reported** — every limit here binds never, which is §11.8.1 rule 3's vacuous channel from the other side, so the plate owes rule 3's headroom test instead (§7.16.7). The orrery's row above advertises the same 65,536 as a cap and has the same defect |
 
 No render dimension scales unboundedly with input size, and every cap above has a total order, so a cap binding is a deterministic event rather than a scheduler-dependent one (§10.10).
 
@@ -3519,13 +3794,13 @@ Recorded here rather than in a commit message, because each is a design limitati
 12. **Pure-Rust `libm` for all transcendentals + clippy lint wall banning std float transcendentals** (§10.11). glibc's libm changes between versions on the *same* triple; determinism cannot depend on the host's libc. `palette` must be built `default-features = false, features = ["libm"]` — its libm feature is inert while `std` is on — with a CI feature-set probe guarding against drift (§2.3), because clippy cannot see dependency-internal std calls. IEEE-exact basic ops stay on hardware.
 13. **All text as embedded stroke paths** (§7.4.1). No font stack, no rasterizer variance, scales as geometry. The font is an original one in the Hershey simplex idiom rather than Hershey's own data, covering printable ASCII and printable Latin-1 so that artwork and `tEXt` metadata share one text repertoire (§2.4.3, §2.4.4).
 14. **Palette is per plate; the shared machinery is not** (§7.2.5, §7.4.2). Every one of the twelve prototypes abandoned or partly abandoned the eight shared Oklch families, and for good reasons rather than careless ones — sediment's colour is *computed* from the Michel-Lévy chart, marbling needs six saturated traditional dyes, manuscript needs six pigments and nothing else. The families survive as the tapestry's palette and as the standing offer to any plate that wants a family choice; what stays shared is the Oklch conversion, the normative gamut mapper, the hue nudge and the bounded chroma perturbation, because that is where the determinism lives. The cost is real and named: two plates of the same binary no longer share a colour family.
-15. **Each plate addresses the space where its statement is truthful** (§7.3.2, §4.8). The tapestry and cartography address file offsets, because the file view is total and gap-free; specimen, interference, orrery and murmuration address VAs, because that is where code structure lives. One shared `AddressMap` translates between them, so six plates cannot disagree about where a function is.
+15. **Each plate addresses the space where its statement is truthful** (§7.3.2, §4.8). The tapestry and cartography address file offsets, because the file view is total and gap-free; specimen, interference, orrery and murmuration address VAs, because that is where code structure lives; and `astrograph` addresses the orrery's own axis, through the same promoted projection, so the pair cannot disagree about where a byte is **on the axis** (§7.16.1) — they do disagree about where it lands on the *canvas*, by a median of 64 px, because each draws its own warp and §6.1 keys a seed to `(plate, layer)`. One shared `AddressMap` translates between offsets and VAs, so six plates cannot disagree about where a function is.
 16. **Static renders first; serializable `Features` makes a viewer additive; poster furniture with text-as-paths** (§1.5, §7.4.5). The sidecar is the API a future interactive viewer consumes; nothing in v1 needs rework for it.
-17. **Twelve plates ship; the mandala is dropped** (§1.3, §7). Twelve directions were prototyped after the first tapestry was rejected and all twelve succeeded, which is a stronger result than picking two. The mandala is not among them: a ring of section arcs with bundled chords through the hub is a data-to-pixel mapping with a circular frame, which is the thing that failed.
+17. **Thirteen plates ship; the mandala is dropped** (§1.3, §7). Twelve directions were prototyped after the first tapestry was rejected and all twelve succeeded, which is a stronger result than picking two; the thirteenth (§7.16) is the orrery in another medium, designed against that shipped plate rather than from a prototype of its own, and its own section carries the one measurement its case rests on and the test that decides whether it joins at all. The mandala is not among them: a ring of section arcs with bundled chords through the hub is a data-to-pixel mapping with a circular frame, which is the thing that failed.
 18. **Process, not projection** (§7.2.1). A plate simulates or constructs a process whose output is beautiful on its own terms and takes every parameter from `Features`. This is the diagnosis of the first rejection made into a rule, and it is why the best passages in the gallery — the extinction crosses, the caustic cusps, the twill diagonal, the concentric suminagashi rings — are the parts nobody designed.
 19. **Composition may be authored; evidence may not** (§7.2.2). The frame, the symmetry group, the vantage and the working order are the plate's; the set of marks, their data and their placement are the binary's. Each plate carries an explicit *Authored* list so the line is auditable rather than implied.
 20. **The sparse-subject rule, and a flatness gate that knows what it can measure** (§7.2.3, §11.11). A mark family whose *population* scales with a `Features` count is sized against a gauge in that count; fixed-population families (rules, hairlines, grain, engraving primitives) stay in canvas units. Surplus canvas is filled from second-tier `Features` fields, never from invention. The flatness gate ships as a **per-plate frozen regression test**, not a cross-plate quality bar: measured over twelve plates × three subjects, the proposed bar of 6.0/20% passes three and fails nine, and no repair rescues it — under all six statistics tried, the shipping minimum sits below the rejected plate's minimum, and a control render of v1's colour model on v2's geometry is statistically indistinguishable from two plates that shipped. The finding behind that is the useful part: v1 was rejected for being flat *where it claimed data was*, and no image statistic can see a claim.
-21. **`FOUNDATION_VERSION` for shared render changes** (§2.5, §11.9). With twelve plates, a one-glyph font change would otherwise mean twelve `PLATE_VERSION` bumps, eleven of them lying. One number covers the shared layer, licenses regeneration of all 132 pixel goldens, and touches no plate's own version.
+21. **`FOUNDATION_VERSION` for shared render changes** (§2.5, §11.9). With thirteen plates, a one-glyph font change would otherwise mean thirteen `PLATE_VERSION` bumps, twelve of them lying. One number covers the shared layer, licenses regeneration of all 143 pixel goldens, and touches no plate's own version.
 22. **`bytes.value_curve` added at `FEATURES_FORMAT_VERSION` 2** (§3.4.1). Per-window byte mean and MAD, bounded at 175 KB base64 for any input, riding the existing fused pass at no extra traversal. It buys +13–31% measured local texture on the tapestry and, more importantly, retires the one term in that plate that was decoration standing in for data.
 23. **One musical model, two projections; `SCORE_VERSION` at 2** (§13.1, §13.2). The page, the MIDI and the audio are projections of one `Score`; neither projection makes a musical decision. Cross-version drift is made detectable rather than prevented: six stamps in both artifacts and `exeviz verify` with exit 6.
 24. **Sampled audio in-tree; the soundfont fetched and hash-pinned, never vendored** (§2.4.5, §13.6, §13.7). Nothing about *samples* is non-deterministic — only fetching them from the environment is — so the synthesiser is vendored and libm-patched, and the bank is named by a committed manifest and enforced by SHA-256. GeneralUser GS 2.0.3 is the default: permissively licensed, 32 MB, loads in a reader stricter than fluidsynth's, and the brightest of the four measured.
@@ -3557,7 +3832,7 @@ Classification is a fixed committed table from iced-x86 mnemonic → class; chan
 
 ### 14.3 Version constants (current)
 
-`FEATURES_FORMAT_VERSION = 2` (the `value_curve` addition, §3.4.1) · `ANALYSIS_VERSION = 6` (same change; the constant is monotonic and the tree reached 5 across PRs 4–8, so PR 12's bump is 5 → 6 — the PR plan's "`ANALYSIS_VERSION` 2" was this section's own numbering from a draft in which PR 12 followed PR 4) · `NORMALIZATION_VERSION = 1` (frozen; identity is untouched by anything in this revision) · `FOUNDATION_VERSION = 2` (PR 14b: the stroke font's closed contours) · `SCORE_VERSION = 2` · `PLATE_VERSION`: tapestry **2**, every other plate **1**.
+`FEATURES_FORMAT_VERSION = 2` (the `value_curve` addition, §3.4.1) · `ANALYSIS_VERSION = 6` (same change; the constant is monotonic and the tree reached 5 across PRs 4–8, so PR 12's bump is 5 → 6 — the PR plan's "`ANALYSIS_VERSION` 2" was this section's own numbering from a draft in which PR 12 followed PR 4) · `NORMALIZATION_VERSION = 1` (frozen; identity is untouched by anything in this revision) · `FOUNDATION_VERSION = 2` (PR 14b: the stroke font's closed contours) · `SCORE_VERSION = 2` · `PLATE_VERSION`: tapestry **2**, every other plate **1** (including `astrograph`, which is specified at 1 and unimplemented).
 
 ### 14.4 Crate versions
 
@@ -3580,11 +3855,11 @@ One disclosure the default bank's own author makes, and which is passed on rathe
 The seven questions this design originally left open were decided by the user and are folded into the body sections cited. Two of them have since been overtaken by the plate rewrite, and are marked rather than deleted, because a reader who finds `--arc-weighting` in an old script deserves to find out here what happened to it.
 
 1. **Sketch tuning → resolved: 8 lanes / 6-of-8, validated by corpus calibration in PR 8 before `NORMALIZATION_VERSION` 1 froze.** Done: across the calibration corpus, pairs differing by ≤ 5% agreed on ≥ 6/8 lanes in 100% of cases against an acceptance criterion of 90%, and unrelated pairs agreed 0.3% of the time against a criterion of ≤ 1%. `NORMALIZATION_VERSION` 1 is frozen.
-2. **Palette control points → resolved, and now *per plate*.** The original decision — proof all eight families in print, sign off per family, freeze before the first goldens — stands for the families themselves (§7.4.2) and generalises: **every plate's palette, authored or computed, is proofed at 2048² and signed off before that plate's goldens are cut** (§7.2.5). Screen-tuned colour routinely fails on paper, and eleven of the twelve plates now carry their own.
+2. **Palette control points → resolved, and now *per plate*.** The original decision — proof all eight families in print, sign off per family, freeze before the first goldens — stands for the families themselves (§7.4.2) and generalises: **every plate's palette, authored or computed, is proofed at 2048² and signed off before that plate's goldens are cut** (§7.2.5). Screen-tuned colour routinely fails on paper, and twelve of the thirteen plates now carry their own — the proof matters most on §7.16, whose colours nobody has yet seen on any surface.
 3. **gimli `.eh_frame` → resolved: promoted into v1 canonical discovery** (§4.4.2, §4.4.4). Landed in PR 5 before the identity freeze, at zero identity cost. Dogfooding confirms the payoff: on a stripped `/usr/bin/ls`, discovery finds 325 canonical functions against 322 FDEs.
 4. **Mandala arc weighting → *void*.** The mandala is dropped (§1.3), so `ArcWeighting`, `--arc-weighting` and the one 512² proportional golden go with it (§7.1, §8.2, §11.3). Nothing replaces the flag: no surviving plate has a section-arc geometry to weight, and the two plates that do fold the address space (orrery's weighted axis, cartography's Hilbert domain) make that choice from measurement rather than from a flag.
-5. **Raw salvage → resolved and generalised: strict default, `--raw-salvage` mode ships.** Unidentifiable containers still exit 3 by default (§9.1). What changed is the render side: "tapestry-only" becomes "the six `Tier::Bytes` plates" (§7.1, §4.10), which is the same rule stated in a way that scales, and code-tier plates under `--raw-salvage` are a usage error.
-6. **Tapestry furniture default → resolved, and now a three-way property.** The shared band remains the default for the plate that uses it, and `FurnitureMode` (§7.4.5) records that six plates carry an integral cartouche or none at all, so `--no-furniture` has a defined meaning everywhere instead of silently doing nothing on six plates.
+5. **Raw salvage → resolved and generalised: strict default, `--raw-salvage` mode ships.** Unidentifiable containers still exit 3 by default (§9.1). What changed is the render side: "tapestry-only" becomes "the byte-tier plates" (§7.1, §4.10), which is the same rule stated in a way that scales, and code-tier plates under `--raw-salvage` are a usage error.
+6. **Tapestry furniture default → resolved, and now a three-way property.** The shared band remains the default for the plate that uses it, and `FurnitureMode` (§7.4.5) records that twelve plates carry an integral cartouche or none at all, so `--no-furniture` has a defined meaning everywhere instead of silently doing nothing on some of them.
 7. **Target triples → resolved: full set in v1.** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, one shared golden set, divergence treated as a determinism bug (§10.9). Unchanged, and now covering MIDI and WAV goldens as well as PNGs.
 
 Three further decisions were taken during the prototype round and are recorded here as settled rather than open: **all twelve plates ship** (§1.3); **the score plate's defaults are `modal`, `early`-derived orchestration selection via `auto`, and GeneralUser GS 2.0.3** (§13.3, §13.4, §13.7); and **the licence is MIT OR Apache-2.0**, already committed.
@@ -3608,10 +3883,18 @@ produce a bad plate.
 | the tapestry's value-curve read | §7.3.4 | specified as interpolated, which is what the +31%/+13% measurement used; the surrounding entropy rule is a coverage-weighted mean and an implementer could reasonably have copied it | PR 13 — re-measure the block-σ delta with the specified read |
 | the sparse fixture's envelope | §11.1 | the regime is right (it is `ls`'s); no plate has rendered *this* fixture, which does not exist yet | PR 11 generates it, PR 13 onward render it |
 | the flatness gate's frozen pairs | §11.11 | the published table is measured on prototype renders at 2048²; the frozen values will come from 512² fast-set renders of the merged plates | each plate's own PR |
+| **the whole of `astrograph`** | §7.16 | the thirteenth plate has never been drawn. Every figure in §7.16 is measured — on the orrery's projection, its tone field, its star statistic and its clustering — and none of them is measured on this plate's picture, because there is not one. Its case rests on a single measurement (§7.16.6) | **PR 33a**: take the shipped orrery, replace its ink with light, render the three dogfooding subjects and the sparse fixture at 2048², and run §7.16.6's join test — the hue channel's between-patch variance share at 64 patches against a flattened-entropy control, needing +10 points on three of four subjects. A fail is a withdrawal, not a re-tune. Only then the promotion (§7.16.1), then the plate, then a golden |
 
 Two items are on this list *because* they were taken off the risk pile rather than added to it:
 murmuration's derived wind is now v2 (§7.15) and six plates' layer names are now the prototypes' own
-(§6.1), so neither ships unrendered. Nothing else in §7 differs from a prototype that has been drawn.
+(§6.1), so neither ships unrendered. **The thirteenth plate is on it for the opposite reason and is
+the largest single item here**: everything else on this list is a named change to a drawn picture,
+and that row is a picture nobody has drawn. It is one row rather than one per mark because the risk
+is not in any mark — each is measured against the shipped plate in §7.16 — it is in whether a
+photographic treatment of a sky that already works is worth a thirteenth registry entry, and no
+measurement in this document answers that. **The difference from the round before is that answering
+it is now cheap**: the orrery renders in three seconds from a committed sidecar, so the prototype is
+an afternoon rather than a plate.
 
 ---
 
@@ -3623,7 +3906,7 @@ Six things this document deliberately does not decide, because each is a judgmen
 2. **Should `exeviz` fetch the soundfont itself?** §13.7 specifies a committed manifest plus `scripts/fetch-soundfont.sh`, with the tool verifying a hash it is given and never opening a socket. The alternative — `exeviz soundfont fetch` — is friendlier by exactly one command and costs an HTTP/TLS dependency in a crate whose dependency policy exists to keep the output path auditable. **Interim position: the script.** This is a taste call about first-run experience, not an architectural one.
 3. **A literal instruction-length sequence in the schema.** Today the score's note *order* is fingerprint-seeded and only its *statistics* are data (§13.10): every note is drawn from the right urn, and no note is a specific instruction. A `Features` field carrying a quantised instruction-length sequence per span would make the rhythm literal and nothing else in the pipeline would change. **Interim position: not in v1** — it costs sidecar bytes on every input to benefit one plate, unlike `value_curve`, which is bounded at 175 KB and benefits the default plate. If the answer is yes, it is a `FEATURES_FORMAT_VERSION` + `ANALYSIS_VERSION` + `SCORE_VERSION` event and wants to land in the same window as any other schema change.
 4. **Percussion kits in producer mode.** `--instrument` reaches melodic bank 0 only. True kits need a bank-select controller *and* MIDI channel 10, which means a `bank` field in the model and another `SCORE_VERSION` bump. **Interim position: General MIDI programs 112–119 (steel drums, woodblock, taiko, melodic tom, synth drum) give real percussion timbres on an ordinary channel, and anyone who wants a drum plugin can import the MIDI.**
-5. **Does `--plate all` include the `Slow` plates by default?** Twelve plates at 2048² is a few minutes, dominated by three of them. **Interim position: yes, all twelve, with a stderr warning naming the cost before it starts** — surprising a user with four minutes is better than surprising them with a missing plate. The alternative is `--plate all` meaning "the nine fast ones" plus `--plate every`, which is a worse name for a real distinction.
+5. **Does `--plate all` include the `Slow` plates by default?** Thirteen plates at 2048² is a few minutes, dominated by three of them. **Interim position: yes, all thirteen, with a stderr warning naming the cost before it starts** — surprising a user with four minutes is better than surprising them with a missing plate. The alternative is `--plate all` meaning "the ten fast ones" plus `--plate every`, which is a worse name for a real distinction.
 6. **How far to take the data-driven composition successors.** §7.2.2 accepts four authored compositional decisions as house style and names a data-driven successor for two of them (specimen's near-symmetry by pairing components of similar weight at mirrored bearings; murmuration's choice among framings by the flock's own asymmetry). Both are real work and both would change every pixel of their plate. **Interim position: v2, not v1** — the authored versions are defensible, documented and good-looking, and the successors are improvements rather than corrections.
 
 ---
@@ -3663,7 +3946,7 @@ Four rules, applied to every plate PR:
 - **PR 13 — Tapestry v2.** *Files:* `exeviz-render/src/plates/tapestry/*`. *Depends on:* PR 12.
   §7.3 in full: proportional cell ranges (the void fix), the driver record, the per-class ramps and recipes including the `value_curve` band, σ-standardisation with its floor, identity-by-feature-size, grid-space smoothing, driver-space resampling, function seams, outlines/glyphs/labels off, the alignment ripple retired. Every `EXEVIZ_*` environment knob becomes a constant. `PLATE_VERSION` 2, goldens re-cut, flatness gate green.
 
-**Phase B — the eleven plates**, in this merge order. Each is one PR: the plate's module, its registry line, its palette, its goldens, its flatness-gate row, and the prototype debt named in its §7 subsection.
+**Phase B — the eleven plates**, in this merge order (the thirteenth is PR 33, in Phase D, for the reason given there). Each is one PR: the plate's module, its registry line, its palette, its goldens, its flatness-gate row, and the prototype debt named in its §7 subsection.
 
 - **PR 14 — girih.** First because it is the most self-contained (pure geometry, no shared-numerics needs, no `field/` dependency) and because its `PLATE_VERSION`-1 goldens are the cheapest way to prove the split golden harness works on a second plate. Lands the **lane-derived symmetry order** and the mixed grid offsets (§7.14) — neither of which existed in the prototype — with the validation the Unvalidated table names: a render of all three demo subjects, plus a check that the three symmetry orders are not all equal across the fixture corpus. There is no threshold calibration to pass; the rule that needed one was measured degenerate and deleted (§7.14).
 - **PR 15 — orrery.** First consumer of `field/`'s value noise, warp and splatting at scale, and the first `FurnitureMode::Integral` plate; it will move things into the foundation, which is why it is early.
@@ -3689,17 +3972,94 @@ Four rules, applied to every plate PR:
 - **PR 29 — benchmarks.** Criterion benches for the byte pass, discovery, CFG and **every plate at 512²/2048²/4096²**, reporting the per-plate cost class against §12.1's table. Advisory by design: the job posts deltas and a human judges.
 - **PR 30 — `exeviz diff`.** Exactly as specified in §8.2; zero new analysis, since everything reuses §5.3's per-function hashes.
 - **PR 31 — raw salvage.** `--raw-salvage` per §4.10 and §8.2, now gated by `Tier` rather than by a plate name: the six byte-tier plates render, code-tier plates are a usage error, and each byte-tier plate's degraded form gets a fixture and a golden.
-- **PR 32 — stripped-binary improvements.** Prologue-scan pattern tuning and thunk-chain resolution hardening. The second of those is **explicitly an identity change** — thunk resolution is phase-1 canonical machinery — so it lands with a `NORMALIZATION_VERSION` + `ANALYSIS_VERSION` bump and regenerates fingerprint, feature **and every image** golden. With twelve plates that blast radius is twelve times what it was when this item was first written, which is an argument for doing it early in a release cycle or not at all.
+- **PR 32 — stripped-binary improvements.** Prologue-scan pattern tuning and thunk-chain resolution hardening. The second of those is **explicitly an identity change** — thunk resolution is phase-1 canonical machinery — so it lands with a `NORMALIZATION_VERSION` + `ANALYSIS_VERSION` bump and regenerates fingerprint, feature **and every image** golden. With thirteen plates that blast radius is thirteen times what it was when this item was first written, which is an argument for doing it early in a release cycle or not at all.
+- **PR 33 — astrograph (§7.16).** *Depends on:* PR 15 (the orrery, whose projection it shares) and PR 11. Last, and in three commits rather than one, because the order is the finding of the round that produced it (§11.8.1 rule 1, rows 13–15). **33a: the prototype.** Take the shipped orrery, replace its ink with light — continuous luminance, an entropy hue channel, a glow — and render `ls`, `kernel32`, `bat` and the sparse fixture at 2048². §7.16.6's condition is decided here and nowhere else: if the entropy channel does not read, the plate is withdrawn and this PR ends. **33b: the promotion**, its own commit on the PR 15a / PR 16a pattern — `Axis`, `is_code_class`, `to_disc` and `Projection` move to `field::sky` with the fold order a parameter and the two weights left in both plates, and the orrery's 11 pixel goldens, 2 provenance goldens and 4 flatness rows come back byte-identical, full leg run rather than assumed. Not a `FOUNDATION_VERSION` event. **33c: the plate**, its registry line, its palette, its goldens, its flatness row, and the cross-plate test that both plates project one offset to bit-identical disc coordinates.
 
 ### Parallelism, honestly
 
 Phase A is strictly serial. Within Phase B, the pairs that share machinery (orrery/cartography, specimen/murmuration, loom/marbling) are best reviewed adjacently but can be *written* in parallel; the merge order is what matters, and it is fixed above so that no two authors are resolving the same registry conflict twice. Phase C is serial by construction — each projection exists to be compared against the previous one. Phase D is fully parallel with everything after its own dependency.
 
-The one scheduling risk worth naming: **eleven plate PRs each re-cutting goldens is eleven opportunities for the fast golden set to grow past what a PR run should cost.** The budget is stated in §11.3 (48 renders at 512² per triple) and PR 11 owns enforcing it; a plate that cannot make its fast-set renders fit is a plate whose `cost()` is wrong.
+The one scheduling risk worth naming: **eleven plate PRs each re-cutting goldens is eleven opportunities for the fast golden set to grow past what a PR run should cost.** The budget is stated in §11.3 (52 renders at 512² per triple) and PR 11 owns enforcing it; a plate that cannot make its fast-set renders fit is a plate whose `cost()` is wrong.
 
 ---
 
 ## Revision Summary
+
+**The thirteenth plate (§7.16), added after everything below, and rewritten once.**
+
+*The first attempt* was a deep-field astrophotograph in byte-value space — the trigram cloud as a
+galaxy through a fixed rotation, functions as star clusters, imported libraries as planets, entropy
+driving an ionised-gas palette, dust lanes occluding what is behind them. Four of the five elements
+were cut by measurement before anything was specified, and **review confirmed all four cuts and
+falsified three of the reasons given for them**. The cuts and the corrected reasons are kept, in the
+places they belong rather than in a plate section: §1.2 now records why the trigram cloud has no plate
+consumer and will not get one — its marginals are concentrated on a few dozen byte values (per-axis
+entropy 5.3–7.1 bits of 8; the busiest eight values per axis hold 73.0% / 76.2% / 58.5% of all
+points), so every rotation renders an orthogonal scaffold, and masking the faces, the diagonal *and*
+those planes leaves a quarter to two-fifths of the points still reading it — and §3.4 records the
+stride's phase-locked axis anisotropy. The three falsified reasons are §11.8.1 rule 1 rows 13–15, all
+from one design round, all the same mistake: **a design with no prototype scored its own claims with
+instruments it had already ruled against.** Its palette was declared *computed* and that is ruled
+against too (§7.16.5), on two measurements that generalise — five emission lines reach 100% of the
+5° hue bins, so a line list *is* a gamut and choosing one is authoring it; and the checkable test it
+offered is false of sediment, the plate it cited. That last finding is recorded as **debt against
+sediment** in §7.7 and §7.2.5 rather than quietly relied on.
+
+*What replaced it* is `astrograph`: **the orrery's sky photographed instead of engraved.** The same
+weighted axis, Hilbert fold, area-preserving flow *construction* and Shirley–Chiu disc — promoted into
+`field::sky` on the PR 15a / PR 16a pattern, with the two tuned weights and the fold order left
+plate-local and the equality asserted on the resulting coordinates — the same stars, in light, on
+black, with no limb, no comb, no cartouche and no line figures.
+
+**Its case is one measurement, and getting that measurement right took two further rounds — the
+estimator in one and the split in the next.** An engraving has one ink, so the orrery must multiply
+class, entropy and packing into one channel. How much of the entropy field that loses is the
+**correlation ratio** — how much of `Var(entropy)` *any* map from the engraved tone explains — and it
+must be estimated out of sample, because binned in-sample it climbs from 49.2% to 86.7% on `ls` as the
+bins get finer. R1 published 69.6–98.6% from `1 − r²`, a straight line through a field its own text
+calls branched (rule 1's row 16). R2 replaced it with an out-of-sample figure whose split was by
+*sample*, and the engraved tone is a function of a 256-byte span, so the same span sat in both halves
+and nothing was held out — the tell being that the "held-out" figure matched the in-sample one to
+within 0.2 points (row 18). Split by **contiguous file block of `max(entropy_window, 256)` bytes**,
+which contains whole spans and whole windows:
+
+    whole sky      35.5 / 24.7 / 24.0%
+    claimed code   85.0 / 42.1 / 57.0%     55-80% of the sky
+    data bytes      0.3 /  0.1 /  0.2%
+
+**The correction runs in the plate's favour**, which is why it is worth saying that a reviewer found it
+by asking what the split held out. Where the quarter-to-a-third lives is the design: essentially none
+of it over data bytes, where the engraving already is an entropy map at `r = +0.99`. So hue is one
+monotone map of entropy stretched against the **code region's** own distribution — not a class switch,
+because the code/non-code partition is confetti (3,480 and 5,102 arcs, 65–73% of the sky within one
+55 px patch of a boundary, which §7.2.1 corollary 2 forbids), and at no cost over data bytes, where
+brightness carries entropy exactly. The two channels are complementary where each is needed.
+
+**And the gate that was supposed to decide all this could not fail.** R2's join test measured a
+*variance share*, which is scale-invariant, so the wash it existed to catch passed it unchanged; it
+was calibrated against a different quantity than it measured; and its control scored zero by
+construction. It is replaced by an amplitude in the units this document already gates in — the median
+pairwise chromatic separation between 64 sky patches, in sRGB code values, at least 6 of them on three
+of four subjects — which halves when the chroma halves, reads 0.00 on a flattened entropy curve, and
+is failed by any ramp under about Oklch chroma 0.01. That is rule 1's row 19, and with rows 14 and 18
+it is why the extracted lesson is now three clauses: name the estimator, check a claim about the tree
+against the tree, **and check that the control you built actually controls.**
+
+**And R1 promised a shared warp that does not exist.** §6.1 keys every seed to `(plate, layer)`, so
+`astrograph`/`warp` was never `orrery`/`warp`: the plates draw independent flows and the same offset
+lands a **median of 64 px apart at 2048²**. Of the three repairs, two cost a `PLATE_VERSION` bump on a
+shipped plate or leave a rename trap, so the plate **draws its own warp and the sheets are not
+registered** — two instruments, two optical distortions. They agree on the layout, asserted
+bit-identical before the warp, and disagree by 7% of the disc radius after it. Nothing in the document
+forbids that: Key Decision 15 is about address translation, not canvas position.
+
+Two debts are recorded rather than routed around. Sediment's *computed* declaration rests on a test
+that is false of sediment (§7.7). And the orrery's constellation figures are tightened **4.59× / 6.78×
+/ 2.26×** by the `0.14 R` cut over the communities they came from, most on the two subjects whose
+communities are indistinguishable from chance, with a median drawn figure of three stars: on those
+subjects the plate names a triangle it selected for proximity (§7.8). Neither is this plate's to
+repair. One measurement falls out for the plate it is paired with: **the orrery, declared `Medium` and
+never measured, renders in 2.8–3.1 s at 2048² from a sidecar** — `Fast`, by a factor of four.
 
 This revision answers a design review that measured rather than read: the reviewer implemented §11.11's
 gate and ran it over twelve plates × three subjects, evaluated §7.14's symmetry rule over 22 real
@@ -3746,7 +4106,7 @@ stamping change" two different failures. The no-absolute-pixels rule is restated
 fixture corpus is described as it actually is — the promised Rust fixture withdrawn, the fast set's
 names reconciled with committed filenames — and the sparse fixture the whole sparse-subject policy
 depends on is specified with a numeric envelope. The cost table is recomputed from §11.3's own policy
-(11 goldens per plate, 132 in total, ~10 minutes to regenerate) and given a story for who runs the full
+(11 goldens per plate, 143 in total, ~11 minutes to regenerate) and given a story for who runs the full
 set. `field/`/`tone/` extraction is re-scoped as the re-tuning event it is, with a named base
 implementation, a first consumer in the same PR, and an explicit resolution of the `RenderOpts`
 ordering. Six plates' layer names are restored to the prototypes' own, because a renamed layer moves
@@ -3756,7 +4116,7 @@ restated as a bound. Cartography gains its contour-interval rule, specimen gains
 to match the caption its prototype already draws and provisional markings on its three unrendered
 constants, and the score's two projections gain one qualification: a preset chosen *by name* resolves
 against the bank, so those renders stamp the soundfont's hash into both artifacts. Exit 6 joins the
-pinning test; the tEXt count, the §7.16 tallies, the `sampled.rs` test count and the ">4 GiB" caveat on
+pinning test; the tEXt count, the §7.17 tallies, the `sampled.rs` test count and the ">4 GiB" caveat on
 the value curve are corrected.
 
 **One suggestion declined.** The reviewer's preferred repair for the flatness gate — measure over the

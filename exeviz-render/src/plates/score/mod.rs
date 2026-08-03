@@ -431,7 +431,11 @@ impl Plate for ScorePlate {
     ///    fast fixtures, against §11.11.4's rule (`M` down 25% relative or `F`
     ///    up 10 absolute points), the ruled sheet moves `M` by −0.00% to −10.70%
     ///    and `F` by +5.10 to +7.99 points: **0 of 4**. The blank leaf moves
-    ///    `F` by +28.06 to +46.12: **4 of 4**.
+    ///    `F` by +28.08 to +46.14 and `M` by −6.5% to −16.6%: **4 of 4**, all
+    ///    of it on `F`. §11.11.5 records that limit in the same terms it uses
+    ///    for murmuration: the blank leaf is the most that can vanish from
+    ///    this page and it moves `M` by 16.6% against a 25% rule, so no render
+    ///    of this plate can fail the `M` half at all.
     ///    `the_ground_this_plate_rejected_is_the_one_the_binary_ruled`
     ///    re-measures both columns on every run.
     ///

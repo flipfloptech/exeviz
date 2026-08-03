@@ -756,7 +756,7 @@ fn the_freeze_is_not_satisfied_by_this_plates_own_ground() {
 /// The measurement is the second half, and it agrees: the ruled sheet moves
 /// `M` by −0.00% to −10.70% and `F` by +5.10 to +7.99 points against the four
 /// frozen rows — **0 of 4** under §11.11.4's rule — where the blank leaf moves
-/// `F` by +28.06 to +46.11, **4 of 4**.
+/// `F` by +28.08 to +46.14, **4 of 4**.
 ///
 /// Mutation: the two candidates swapped in the loop below fails with `the
 /// ruled sheet trips 4 rows and the blank leaf 0 — left: (4, 0),

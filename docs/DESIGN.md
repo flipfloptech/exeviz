@@ -2813,7 +2813,7 @@ tripped by a blank sheet at all, and the whole of its distinction is `F`.
 `M` half.** Its ground is the blank leaf — the most that can vanish from that
 page — and it moves `M` by **−6.56% to −16.56%** against §11.11.4's 25% rule,
 so **no render of this plate can fail the `M` half at all**; the whole of its
-4-of-4 verdict is `F`, +28.06 to +46.11 points from a ground sitting at the
+4-of-4 verdict is `F`, +28.08 to +46.14 points from a ground sitting at the
 100.00 ceiling. That is murmuration's position reached from the other
 direction: there the ground is too smooth for `M` to fall, here the page is
 already too smooth for it to have fallen from — two thirds of a score page is

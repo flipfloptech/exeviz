@@ -2176,7 +2176,7 @@ The last row is the one to keep. Having cut extinction, the plate must not *look
 >
 > **Nothing in the transfer stopped being monotone; the haze's violation grew, because a blur's reordering scales with the contrast it blurs across.** That is the mechanism and it is the general fact: a spatial average moves a pixel by an amount proportional to the difference between it and its neighbours, so making the field more contrasty makes every blur on the sheet a bigger violation of the ordering without touching the ordering's own arithmetic. The haze went from costing 0.011 to costing 0.036, and the glare from 0.0014 to 0.0114 — so round 4's admission test for the glare (an eighth of the haze) now reads a third of the haze, and it is admitted on the same test rather than on a re-stated one.
 >
-> **The stage column is the composited light, and the encoded sheet is 0.003 behind it at every stage** — 0.99588 / 0.96160 / 0.95014 / **0.92578** at the shipped exponent, the first row being what the eight-bit quantisation alone costs. The prototype's `tone` mode prints both columns side by side so neither can be quoted as the other; the decision table's `ρ` is the second one.
+> **The stage column is the composited light, and the encoded sheet is 0.0024 to 0.0041 behind it depending on the stage** — 0.99588 / 0.96160 / 0.95014 / **0.92578** at the shipped exponent, so gaps of **0.0041** / 0.0024 / 0.0025 / 0.0027. The isolated figure is the first: on the integral row nothing but the eight-bit quantisation is applied, so **0.0041 is what the encode costs**, and the three smaller gaps are the encode acting on a field a blur has already reordered — why they are smaller is not measured here and is not asserted. An earlier draft of this sentence said "0.003 at every stage", which was a spread quoted as a constant and was furthest wrong on the row it then singled out (the re-review's finding 31). The prototype's `tone` mode prints both columns side by side so neither can be quoted as the other; the decision table's `ρ` is the second one.
 >
 > **What the row now says, at the shipped constants and with the stage named, because the emission transfer is not a free parameter — `BRIGHT_EXPONENT` is 5.00: brighter means more of the measured tone at a rank correlation of 0.9640 over the emission field and 0.9285 with every term of the chain on (0.92578 once the sheet is encoded), and the departure is the glow around bright gas rather than the transfer.**
 >
@@ -2273,7 +2273,7 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 >
 > Fetched from ESA/Hubble's public archive at the "screen" size, which is what 1280 px means throughout: `curl -sSLo <id>.jpg https://esahubble.org/media/archives/images/screen/<id>.jpg`. ESA/Hubble still images are CC BY 4.0, so committing them would be permissible with attribution if the directory were tracked; the obstacle is the exclusion, not the licence. **The band re-measures from these bytes to the digits printed above**, which is how the recorded literals were checked rather than trusted.
 >
-> **Its controls, which are the part that makes it evidence.** An analytic laminar field reads median 0.003–0.100 with slope **+1.29**; white noise reads 0.338–0.410 with slope **+0.06**; and the three reference photographs read **0.192–0.338 with slope +0.14 to +0.16**, agreeing with each other to within 0.02 of slope. So the references occupy a **band with two sides** — laminar structure falls below it and white noise rises above it — which is the property condition C never had.
+> **Its controls, which are the part that makes it evidence.** An analytic laminar field reads median 0.003–0.100 with slope **+1.29**; white noise reads 0.338–0.410 with slope **+0.06**; and the three reference photographs read **0.192–0.338 with slope +0.14 to +0.16**, agreeing with each other to within 0.02 of slope. So the references occupy a **band with two sides** — laminar structure falls below it and white noise rises above it — which is the property condition C never had. *(A fourth control **set** was added by the re-review's finding 26 and is a sweep rather than a single field: four families of synthetic scale content, printed by `shape.py --single-scale`, whose purpose is to say what a **slope** means rather than where the band is. Its table is with the per-scale comparison below.)*
 >
 > **The band has two sides at `s` ≥ 4 and one side at `s` = 2 — which is the octave the deficit is deepest in, though not the only one it is present in** (the per-scale table below is what settles that, and it says the deficit re-opens above `s` = 8). A third control says so and the review found it built and unreported: *blurred* noise — white noise smoothed to σ = 3 and re-contrasted — reads **0.207 at `s` = 2, inside the reference band, with a slope of +0.23 that is the plate's own**, and only overshoots from `s` = 4 up (0.313 / 0.388 / 0.394 / 0.417). So the claim this paragraph made in its first draft, that the statistic "cannot be improved by adding texture without the overshoot showing", is **false at the finest scale** and true above it. It is now the third row of every table the tool prints, measured on each run rather than remembered.
 >
@@ -2314,7 +2314,30 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 >
 > The deficit is **deepest in the finest two octaves** — 55–58% of the lower edge on the two strong subjects — narrows to a minimum at `s` = 8, and then **re-opens**: `kernel32` sits at 77% of the lower edge at `s` = 4 and 77% again at `s` = 32. Its cause at the fine end was measured in round 5 from the other side: the median source separation between horizontally adjacent pixels is 1.78 px at 2048², so the field is sampled below its own structure there and the finest octave arrives as aliasing rather than as filaments. Two independent instruments, one on the image and one on the map, agree about the fine end; **nothing explains the coarse end except that this plate is not a photograph at any scale.**
 >
-> **The two subjects that do enter the band are `ls` and sparse — the two this document calls marbled endpaper — and that is the single-scale signature rather than a contradiction.** A field whose structure sits at one scale `R` measures `|k|s ≈ 1` as `s` approaches `R` and far less below it, which is precisely what a slope of +0.50 means; entering the band at the coarse end while sitting at 35–44% of it at the fine end *is* that shape. So **band membership at one scale says nothing on its own and must be read with the slope**, and `ls`'s +0.51 remains the quantitative form of "marbled endpaper": a third of the way to the laminar control.
+> **The two subjects that do enter the band are `ls` and sparse — the two this document calls marbled endpaper — and that is not a contradiction, which is now measured rather than argued.** The first version of this paragraph explained it as a "single-scale signature" and added "which is precisely what a slope of +0.50 means". Half of that was right and the slope attribution was wrong; the instrument was one call away and was not asked, which is §11.8.1 rule 1's row 26 and its own instrument clause. Four families of synthetic field, all built and measured by `gallery/shape.py --single-scale` on every run at the common 1280 px width, as shares of the same band's lower edge:
+>
+> | family | member | s=2 | s=4 | s=8 | s=16 | s=32 | slope |
+> |---|---|---|---|---|---|---|---|
+> | **arcs** — this section's own single-scale field, frequency swept | 853 px | 1% | 0% | 0% | 1% | 3% | **+0.75** |
+> | | 213 px | 1% | 2% | 4% | 8% | 35% | **+1.29** |
+> | | 53 px | 1% | 2% | 5% | 9% | 20% | **+1.13** |
+> | **blobs** — band-limited isotropic structure at one scale | ~3 px | 120% | 175% | 211% | 254% | 353% | +0.51 |
+> | | ~20 px | 24% | 42% | 71% | 110% | 145% | **+0.80** |
+> | | ~50 px | 10% | 18% | 33% | 55% | 97% | **+0.94** |
+> | **power law** — scale-free, `P(k) ∝ k^−β` | β = 1 | 154% | 160% | 155% | 144% | 132% | +0.08 |
+> | | β = 3 | 92% | 94% | 93% | 87% | 90% | +0.12 |
+> | **low pass** — a structure floor with content at every scale above it | floor ~8 px | 52% | 87% | 129% | 144% | 143% | **+0.51** |
+> | | floor ~16 px | 28% | 49% | 81% | 116% | 131% | +0.71 |
+> | `ls` | — | 35% | 54% | 75% | 87% | **101%** | **+0.51** |
+> | sparse | — | 44% | 68% | 98% | **113%** | **115%** | **+0.50** |
+>
+> **What survives, and it is the load-bearing half.** A field can sit far below the band finely and inside it coarsely — the 20 px and 50 px blobs and the floored fields all do — so `ls` and sparse entering the band at `s` ≥ 16 is a property of *where their content is* and not evidence that they read as photographs. **Band membership at one scale says nothing on its own and must be read with the slope.**
+>
+> **What does not survive is the attribution.** A single characteristic scale is the **+1** regime this subsection's own table names, and the arcs measure it: +0.75 to +1.29, at **1–2%** of the band's lower edge at every scale, nothing like `ls`. Among the band-limited blobs the members whose *profile* resembles `ls` read **+0.80 to +0.94**; the only member reading +0.51 is the 3 px field, which sits at 120–353% — the opposite end of the instrument. And a scale-free field is flat (+0.06 to +0.12). So "+0.50 means one scale" is false in three families at once.
+>
+> **What the two thin subjects' ladders do match is a *floor*, not a scale**, and this is the replacement claim, stated with its own limits. Low-pass noise — no content below a floor `R`, content at every scale above it — reproduces both of `ls`'s distinguishing features: the floor ~8 px member's slope is **+0.51**, `ls`'s exactly, and its rise *decelerates* at the coarse end (144% → 143%) where every single-scale field keeps climbing steeply (110% → 145%, 55% → 97%). `ls` rises 87% → 101% across the same octave and sparse 113% → 115%. The level differs by a near-constant factor — `ls` is 0.6–0.7× the floor-8 field at every scale and sparse 0.76–0.85× — which is the same slope with a lower intercept, i.e. the same distribution of structure with less of it. So the honest description of `ls` is **broad-band content above a structure floor, weighted toward coarse scales** — which is a respectable thing for a stirred field to be, and is not a single scale.
+>
+> **And what is not established, said rather than implied:** that the floor is the transport's. It is consistent with round 5's source-separation measurement — a field stirred until adjacent pixels sample material 1.78 px apart has a smallest structure size by construction — but a floor fitted at 1280 px against a separation measured at 2048² is not the same quantity, and no experiment here converts one into the other. `ls`'s +0.51 remains the quantitative form of "marbled endpaper" as a *description* of its ladder; the mechanism behind the floor is unmeasured and is marked so.
 >
 > **The sentence this replaces said the opposite and was the round's central positive finding.** "At scales of 8 pixels and coarser this plate's contours are as convoluted as a press image's … the structural gap is confined to the finest two octaves" was asserted in bold four lines below the table that falsifies it. The error was a range compared to a range: `kernel32`'s 0.200–0.216 *across scales 8–32* against the references' 0.235–0.338 *across the same scales*, read as "inside" when the two intervals are disjoint and ours lies wholly below. It survived the first review because the table then printed the band as one range with no `sparse` row, and **printing the band per scale is what exposed it** — an argument about how a measurement is reported, not only about this claim. §11.8.1 rule 1's row 25. The verdict is unaffected and strengthened: the plate is **further** from the references than the PR claimed, at every scale.
 >
@@ -2802,14 +2825,14 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    **And the rule PR 21 added, which is rule 1 applied to this document rather
    than to a test: a sentence written to *replace* a falsified one is itself a
    claim, and gets the same treatment — measured at the shipped constants, and
-   its numbers carried into every place that repeats them.** **Twenty-five design
+   its numbers carried into every place that repeats them.** **Twenty-six design
    claims have now been falsified by measurement**, and the number is a count
    of this document rather than the previous number plus one — PR 23 was
    asked to recount after incrementing five to six and omitting three, two of
    them from the PR that wrote this clause, and PR 24 recounted the table
    below before adding to it; PR 33a's fourth round recounted it again before
    adding rows 20 and 21, its fifth added row 22, its sixth rows 23 and 24, and
-   its review pass row 25 — all six of those are **its own section's** — row 22 being the first in this table
+   its two review passes rows 25 and 26 — all seven of those are **its own section's** — row 22 being the first in this table
    to falsify another row's *replacement*, which rule 1's own clause says is a
    claim, and row 23 the first to falsify not a number but the *scope* a
    permission was read as having:
@@ -2840,7 +2863,8 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    | 22 | row 20's own replacement, one round later: "the ordering survives at ρ = 0.9888, and the departure is the haze" was read as a property of the chain. It is a property of the chain **and the field's contrast together** — the haze is a spatial average, so its reordering scales with the difference it averages across, and raising the emission exponent from 2.40 to 5.00 took ρ from **0.9888 to 0.9640** with every step of the transfer still exactly monotone (the integral alone reads 1.00000 at both) | §7.16.4, PR 33a R5 |
    | 23 | §7.16.3's round-3 amendment, which licensed the synthetic depth axis on the ground that it "is **not a measurement**, it asserts nothing about the binary" — read, reasonably, as meaning the axis is free. It is not: it is constrained by the property that makes the stack work. The layers must be **0.985 correlated** to read as one medium, and a converging ray bundle over near-identical layers is a zoom blur at any convergence a viewer can see. Perspective is permitted by the rule and forbidden by the construction | §7.16.3, PR 33a R6 |
    | 24 | §7.16.7's cost estimate — "Budgeting the composite at ~0.3 s and the four-bucket glow at ~0.4 s gives **≈ 3.7 s at 2048², comfortably inside `Fast`**", with `CostClass::Medium` declared as the budget. Measured over three prototype rounds at **31–39 s and 266–327 MiB**, an order of magnitude out in time and seven times the orrery's whole footprint in memory. It is a priced estimate with arithmetic behind it, so it is a claim and not merely a requirement, and §7.17's note calls a bare class "a *budget* the plate must meet" | §7.16.7, PR 33a R6 |
-   | 25 | §7.16.6's round-6 finding, asserted in bold four lines below the table that falsifies it: "**at scales of 8 pixels and coarser this plate's contours are as convoluted as a press image's** … the structural gap is confined to the finest two octaves". Compared *per scale* rather than range-to-range, `kernel32` sits at **55 / 77 / 85 / 78 / 77%** of the reference band's lower edge and is **inside it at no scale**; `bat` at 58 / 86 / 99 / 95 / 93%; the deficit narrows to `s` = 8 and re-opens above it. The only band entries belong to `ls` and the sparse fixture at coarse scales — the two subjects the same section calls marbled endpaper — which is the single-scale signature their +0.50 slopes describe | §7.16.6, PR 33a R6 review |
+   | 25 | §7.16.6's round-6 finding, asserted in bold four lines below the table that falsifies it: "**at scales of 8 pixels and coarser this plate's contours are as convoluted as a press image's** … the structural gap is confined to the finest two octaves". Compared *per scale* rather than range-to-range, `kernel32` sits at **55 / 77 / 85 / 78 / 77%** of the reference band's lower edge and is **inside it at no scale**; `bat` at 58 / 86 / 99 / 95 / 93%; the deficit narrows to `s` = 8 and re-opens above it. The only band entries belong to `ls` and the sparse fixture at coarse scales — the two subjects the same section calls marbled endpaper — which their slopes make a statement about where their content is rather than about how they read (row 26) | §7.16.6, PR 33a R6 review |
+   | 26 | the sentence written to *explain* row 25, one review later: "that is the single-scale signature … **which is precisely what a slope of +0.50 means**", asserted in §7.16.6, in row 25 above and in two other places with **no measurement anywhere in the branch**. Measured over four synthetic families with the section's own instrument, a single characteristic scale is the **+1** regime the same subsection tabulates — swept arcs read **+0.75 to +1.29** at 1–2% of the band's lower edge, and the band-limited fields whose profile resembles `ls` read **+0.80 to +0.94**. The only +0.51 member sits at 120–353% of the band, the opposite end of the instrument. What `ls`'s ladder does match is a **structure floor with broad-band content above it** (floor ~8 px: slope +0.51, and the same coarse-end deceleration), at 0.6–0.7× its level | §7.16.6, PR 33a R6 re-review |
 
    **And the clause PR 24 added, which is about the *instrument* rather than
    about the claim: before a sentence is written, the instrument that would
@@ -2860,12 +2884,12 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    needed correcting in turn, after PR 21 (twice) and PR 23, and the first
    where the reason was the instrument rather than the measurement.
 
-   Rows 12–25 are one plate's design, six prototype rounds and a review, which is
+   Rows 12–26 are one plate's design, six prototype rounds and two reviews, which is
    a record nobody should want, and the lesson in them is not the one their author
    expected. Row 12 is the first claim
    falsified **before** the thing it described was built — a sentence in §3
    about a plate nobody had written, measured out of existence for the price
-   of a throwaway script — and it is the cheapest of the twenty-five for exactly
+   of a throwaway script — and it is the cheapest of the twenty-six for exactly
    that reason. Rows 13–15 are the expensive kind and they are all the same
    mistake: **a design specified without a prototype measured its own
    substitute for one, and every substitute was scored by an instrument the
@@ -2960,7 +2984,7 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    coarse-scale curvature down; the single slope fitted through that ladder moved
    toward the reference photographs and read as an improvement.
 
-   **Row 24 is the oldest of the six and the plainest: a budget that was priced
+   **Row 24 is the oldest of the seven and the plainest: a budget that was priced
    and missed by an order of magnitude.** It sat unrecorded for three rounds
    because a budget reads as a requirement rather than a claim, and §7.16.7's
    sentence is a *calculation* — "~0.3 s for the composite and ~0.4 s for the
@@ -2984,6 +3008,26 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    the reference band was printed as a single range and became obvious the moment
    the same table printed it per scale.** The repair supplied the evidence against
    its own text, which is the cheapest way this document has ever caught itself.
+
+   **Row 26 is row 25's own explanation, and it is a kind this table did not have
+   before: not a measurement that was wrong, but an *explanation offered in place
+   of one*.** Rows 13–15 were claims measured with the wrong instrument, rows 20,
+   22 and 25 were summaries that outran their ladders; row 26 was never measured at
+   all. It was written to make row 25's awkward result comfortable — the two
+   subjects that read worst are the only two that reach the band coarsely, which
+   invites an explanation — and the sentence it produced attributed a slope of
+   +0.50 to a single characteristic scale while the same subsection's regime table
+   assigns single scale +1, four paragraphs above. Nothing in the branch measured
+   it, and the instrument was `shape.py --single-scale`: four families, a dozen
+   fields, thirteen seconds. **So the clause this rule gains is the one the whole
+   table has been circling: an explanation is a claim. If a sentence says *why* a
+   measured result came out as it did, it is measured in the same pass or it is
+   marked unestablished — and "unestablished" is the cheaper of the two to write
+   and the only one of the two that cannot be wrong.** The repair states three
+   things where the original stated one: what the tables support (a field can be
+   below the band finely and inside it coarsely, so read the band with the slope),
+   what they refute (+0.50 is not a single scale, in three families at once), and
+   what remains unknown (the origin of the floor the ladders actually match).
 
    Rows 6 and 7 are the two the increment missed, and both were PR 22's own;
    row 8 is a *declaration* rather than a sentence, which is why it went

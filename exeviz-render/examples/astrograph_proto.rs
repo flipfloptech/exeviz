@@ -319,12 +319,29 @@
 //! apart, so its finest octave arrives as aliasing.
 //!
 //! **The two subjects that do enter the band are `ls` and sparse, the two that
-//! read worst, and that is the single-scale signature rather than a
-//! contradiction.** A field whose structure sits at one scale `R` measures
-//! `|k|s ≈ 1` when `s` approaches `R` and far less below it, which is what a
-//! slope of +0.50 means; entering the band at the coarse end while sitting at
-//! 35–44% of it at the fine end is that shape. **So the band must be read with
-//! the slope**, and a single scale's band membership says nothing on its own.
+//! read worst, and that is not a contradiction — measured, not argued.**
+//! `shape.py --single-scale` sweeps four families of synthetic scale content
+//! against the same band (shares of its lower edge, 1280 px):
+//!
+//! | family | member | s=2 | s=8 | s=32 | slope |
+//! |---|---|---|---|---|---|
+//! | arcs, one wavelength | 213 px | 1% | 4% | 35% | **+1.29** |
+//! | blobs, one scale | ~20 px | 24% | 71% | 145% | **+0.80** |
+//! | power law `k^−β` | β = 1 | 154% | 155% | 132% | +0.08 |
+//! | low pass, floor + broad band | floor ~8 px | 52% | 129% | 143% | **+0.51** |
+//! | `ls` | — | 35% | 75% | 101% | **+0.51** |
+//!
+//! **What survives is the load-bearing half:** a field can sit far below the band
+//! finely and inside it coarsely, so `ls`'s and sparse's coarse entries say where
+//! their content is and not that they read as photographs. **The band must be
+//! read with the slope.** What does *not* survive is this comment's first
+//! explanation, "which is what a slope of +0.50 means": one characteristic scale
+//! is the **+1** regime above — the arcs measure +0.75…+1.29 at 1–2% of the band
+//! — and the blobs whose profile resembles `ls` read +0.80…+0.94. What `ls`
+//! matches is a **structure floor with broad-band content above it**: the floor
+//! ~8 px field's slope is +0.51 exactly and it decelerates coarsely as `ls` does,
+//! at 1.4× the level. Whether that floor *is* the transport's 1.78 px separation
+//! is **not established** and is not claimed. §11.8.1 rule 1's row 26.
 //!
 //! An earlier version of this comment said "at `s` ≥ 8 this plate's contours are
 //! as convoluted as a press image's" and "the gap is confined to the finest two
@@ -358,10 +375,10 @@
 //! **Both image statistics preferred the blur** — at 1024² condition C went from
 //! 16.12% to 11.28%, and at 2048² the new statistic's summary slope went from
 //! +0.24 to +0.02, *toward* the references, while its `s` = 2 median rose **+48%**
-//! and its `s` = 32 median fell below the reference band. The new statistic's **ladder** was right (fine curvature up, coarse
-//! curvature down, which is what a radial smear is); the number summarising the
-//! ladder was not. That is §11.8.1 rule 1's row 23 and rule 6's third catch on
-//! this plate.
+//! and its `s` = 32 median fell below the reference band. The new statistic's
+//! **ladder** was right (fine curvature up, coarse curvature down, which is what
+//! a radial smear is); the number summarising the ladder was not. That is §11.8.1
+//! rule 1's row 23 and rule 6's third catch on this plate.
 //!
 //! ## Supersampling — built, measured, and not worth its cost
 //!
@@ -376,8 +393,9 @@
 //!
 //! Four mechanisms were measured against the fine-scale deficit, which is a
 //! shortfall of **1.7× to 3.5×** at `s` = 2 depending on subject — and, corrected
-//! per scale, a shortfall present at *every* scale on both strong subjects. Three of them move it by
-//! at most **+21%**; the fourth moves it **+48%** and does so by destroying the
+//! per scale, a shortfall present at *every* scale on both strong subjects. Three
+//! of them move it by at most **+21%**; the fourth moves it **+48%** and does so
+//! by destroying the
 //! coarse octaves. At `s` = 2, from the shipped sheet:
 //!
 //! | mechanism | change at s = 2 | what else it does |
@@ -2868,10 +2886,34 @@ impl Look {
     /// round-4 figure is quoted against, and it is a *render* rather than an
     /// archived PNG so that every number in the notes is re-measured on every
     /// run (§11.8.1 rule 1).
+    ///
+    /// **"Exactly" is the word that produced blocker 1 one layer up, and the
+    /// re-review's finding 29 is that it was still unbacked here.** Two of the
+    /// fields this constant inherited were live drift channels — `supersample`,
+    /// which round 6 built a mode for and considered setting to 4, and `bundle`,
+    /// which round 6 added to [`Look`] — and both are now pinned as
+    /// [`Look::ROUND4`] and [`Look::ROUND5`] pin them. Pinning is the cheap half;
+    /// the complete half is that every rung of [`round4_ladder`] now has a
+    /// recorded digest in [`PRESERVED_PANELS`] and the `r4` mode asserts it, so a
+    /// drift arriving through *any* inherited field — including one nobody
+    /// thought to pin — stops the run instead of moving a quoted number. The
+    /// mutation that proves it moves [`RAMP_STRAIGHT`], which this constant
+    /// inherits, which nothing pins, and which the `r4` ladder now rejects at its
+    /// zero point (C 15.88% → 15.65%, exit 1).
+    ///
+    /// *A mutation that did **not** prove it, recorded because the near-miss is
+    /// the finding-24 lesson repeating:* [`WISP_AMPLITUDE`] is inherited here too
+    /// and moving it changes nothing on this path, because `look.wisp` is read
+    /// only when `look.seeded` is set. It is a dead field for all three preserved
+    /// looks and a live one for the two seeded decision panels, where the same
+    /// mutation does fail (exit 1). **A mutation on a dead path is not evidence
+    /// about a guard**, and the only way to tell the two apart is to run it.
     const ROUND3: Look = Look {
         palette: Palette::ROUND3,
         disc: ROUND3_DISC_RADIUS,
         converge: 0.0,
+        supersample: 1,
+        bundle: Bundle::Parallel,
         tone: Shoulder::PerChannel,
         core_weight: ROUND3_CORE_WEIGHT,
         haze_weight: ROUND3_HAZE_WEIGHT,
@@ -3959,12 +4001,29 @@ fn condition_c(plate: &Pixmap, patches: &[i16]) -> (f64, f64, f64) {
 // Round 4's own instruments: the ordering, the highlight, and the crop's cost
 // ===========================================================================
 
-/// Round 4's ladder, one change at a time from round 3's sheet to round 4's.
+/// Round 4's ladder: one change at a time from round 3's sheet to **whatever is
+/// shipped**, which was round 4's sheet when it was written and is round 6's now.
 ///
 /// It exists because the round's whole method is that the later changes may be
 /// unnecessary once the earlier ones land, and the only way to know is to look
 /// at each rung. Every rung is a render, so the notes' claims about which
 /// change did what are re-measurable rather than remembered.
+///
+/// **And that last sentence was half false, which building finding 29's guard is
+/// what found.** Only `r0-round3` and `r1-luminance` are round 3's chain; every
+/// rung above them is assembled from the *current* constants — `Chain::SHIPPED`,
+/// `Palette::SHIPPED`, [`CORE_WEIGHT`], [`DISC_RADIUS`], [`Stars::SHIPPED`],
+/// [`GRAIN_AMPLITUDE`] — so rounds 5 and 6 moved them, and at 1024² on `kernel32`
+/// the walk now reads 15.88 / 15.49 / 14.91 / 14.36 / 12.98 / 27.01 / 23.64 /
+/// 17.62 / **16.12** where round 4's notes recorded 15.88 / 15.49 / 16.93 / 16.52
+/// / 15.22 / 30.14 / 27.29 / 23.66 / **21.40**. Neither set is wrong: the last
+/// rung is the shipped sheet, and 21.40 → 16.12 at 1024² is round 5's
+/// intermittency, the same move [`Chain`] documents. What was wrong is the claim
+/// that the archived figures are the ones this mode re-measures. The two
+/// preserved rungs reproduce exactly, which is how the drift is visible at all,
+/// and all nine are now in [`PRESERVED_PANELS`] with the two failure messages
+/// distinguished: `r0` must never move, r2–r8 move when the plate does and oblige
+/// a re-recording.
 fn round4_ladder() -> Vec<(&'static str, Chain, Look)> {
     let r3 = Chain {
         exponent: ROUND3_EXPONENT,
@@ -4195,37 +4254,76 @@ const ACCEPTED_2048: [(&str, u64); 4] = [
     ("sparse", 0xccfb_c668_72e7_96c6),
 ];
 
-/// The digest of **every archived panel** of the round-5 decision sheet, at the
-/// reference canvas: `(subject, panel, digest)`.
+/// The digest of **every preserved render this prototype quotes a number from**,
+/// keyed `(subject, configuration, canvas, digest)`.
 ///
-/// **The first repair of blocker 1 pinned the round-4 palette and then claimed a
-/// guard it had not built**, which is finding 19 and is blocker 2's defect one
-/// layer out: two doc comments said `accepted_digest` enforced the checkpoint,
-/// and `ACCEPTED_2048` held only the *round-5* sheets while no mode compared the
-/// r4 panel to anything at all. The reviewer's mutation put `Palette::ROUND4`'s
-/// cool end back to 172° — exactly the drift the pin exists to prevent — and
-/// every mode still exited 0 while condition A moved by two codes.
+/// **The rule, because three rounds of repairing this one instance at a time did
+/// not hold.** Blocker 1 was a preserved `Look` that had drifted; finding 19 was
+/// the same defect one layer out — the repair pinned the palette and then claimed
+/// a guard it had not built, so the reviewer's mutation moved condition A by two
+/// codes with every mode exiting 0; finding 29 was the same defect one layer out
+/// again — `Look::ROUND3` documented itself as round 3's sheet "exactly", was
+/// covered by nothing, and a mutation to round 3's cool end moved the `r4`
+/// ladder's zero point silently. So the rule is stated once and mechanised once:
 ///
-/// So every panel the `decide` mode draws is recorded here and asserted there.
-/// A panel that is not in this table is reported as unguarded rather than
-/// silently skipped, because "no entry" and "matches" must not print the same.
-const ACCEPTED_PANELS: [(&str, &str, u64); 16] = [
-    ("ls", "r4", 0xb711_3820_87e2_38f0),
-    ("ls", "r5-honest", 0xd678_d6af_19c4_ca05),
-    ("ls", "r4-seeded", 0xf455_61df_0d6d_5201),
-    ("ls", "r5-seeded", 0x7250_a853_a1c7_a376),
-    ("kernel32", "r4", 0x7fef_4ec5_af82_861f),
-    ("kernel32", "r5-honest", 0xe81d_71f9_ce1c_960f),
-    ("kernel32", "r4-seeded", 0x1e00_d5ff_9059_a812),
-    ("kernel32", "r5-seeded", 0x632c_2b62_b39d_51e0),
-    ("bat", "r4", 0x1881_ed9c_a3ff_7f2a),
-    ("bat", "r5-honest", 0xa731_847c_d043_38a8),
-    ("bat", "r4-seeded", 0xbb86_46ae_3645_6c36),
-    ("bat", "r5-seeded", 0xf3c6_0f77_5832_6104),
-    ("sparse", "r4", 0x9b32_848e_dbd7_4c5b),
-    ("sparse", "r5-honest", 0xccfb_c668_72e7_96c6),
-    ("sparse", "r4-seeded", 0x1e52_ac2b_8e08_df75),
-    ("sparse", "r5-seeded", 0x9035_073d_6852_a239),
+/// 1. a `Look` that documents itself as reproducing a preserved sheet **pins every
+///    field a later round can move** (`Look::{ROUND3, ROUND4, ROUND5}` all pin
+///    `supersample` and `bundle` for this reason);
+/// 2. every preserved render has a **recorded digest here**;
+/// 3. every mode that prints a number from one **asserts it** — `decide` over the
+///    sixteen decision panels, `r4` over the nine ladder rungs, `one` and
+///    `converge` over the accepted sheet through [`ACCEPTED_2048`];
+/// 4. an entry that is absent prints as **unguarded**, because "no entry" and
+///    "matches" must not print the same thing.
+///
+/// Rule 1 is the cheap half and cannot be complete — it is a list, and the defect
+/// class is a field nobody thought of. Rule 2–3 is the complete half: a drift
+/// arriving through any inherited field stops the run. The mutation that shows the
+/// difference moves [`WISP_AMPLITUDE`], which is inherited by all three preserved
+/// looks and pinned by none of them.
+///
+/// The ladder's canvas is 1024², which is the size its figures are quoted at
+/// (`IMPL_SUMMARY.md`'s nine-rung table); the decision panels are at 2048².
+const PRESERVED_PANELS: [(&str, &str, u32, u64); 34] = [
+    ("ls", "r4", 2048, 0xb711_3820_87e2_38f0),
+    ("ls", "r5-honest", 2048, 0xd678_d6af_19c4_ca05),
+    ("ls", "r4-seeded", 2048, 0xf455_61df_0d6d_5201),
+    ("ls", "r5-seeded", 2048, 0x7250_a853_a1c7_a376),
+    ("kernel32", "r4", 2048, 0x7fef_4ec5_af82_861f),
+    ("kernel32", "r5-honest", 2048, 0xe81d_71f9_ce1c_960f),
+    ("kernel32", "r4-seeded", 2048, 0x1e00_d5ff_9059_a812),
+    ("kernel32", "r5-seeded", 2048, 0x632c_2b62_b39d_51e0),
+    ("bat", "r4", 2048, 0x1881_ed9c_a3ff_7f2a),
+    ("bat", "r5-honest", 2048, 0xa731_847c_d043_38a8),
+    ("bat", "r4-seeded", 2048, 0xbb86_46ae_3645_6c36),
+    ("bat", "r5-seeded", 2048, 0xf3c6_0f77_5832_6104),
+    ("sparse", "r4", 2048, 0x9b32_848e_dbd7_4c5b),
+    ("sparse", "r5-honest", 2048, 0xccfb_c668_72e7_96c6),
+    ("sparse", "r4-seeded", 2048, 0x1e52_ac2b_8e08_df75),
+    ("sparse", "r5-seeded", 2048, 0x9035_073d_6852_a239),
+    // The nine rungs of [`round4_ladder`], at the canvas its figures are
+    // quoted at. `r0-round3` and `r1-luminance` are round 3's chain and are
+    // preserved; r2 upward are built from the *shipped* constants and walk to
+    // whatever is shipped, so they moved when rounds 5 and 6 did — see
+    // [`round4_ladder`].
+    ("kernel32", "r0-round3", 1024, 0x801d_927c_b18e_5871),
+    ("kernel32", "r1-luminance", 1024, 0x87b1_23de_1d18_38e4),
+    ("kernel32", "r2-midtones", 1024, 0x4d0c_ae18_0f48_7fed),
+    ("kernel32", "r3-palette", 1024, 0x6094_be7a_9240_4014),
+    ("kernel32", "r4-sharper", 1024, 0xa997_cb60_469c_1197),
+    ("kernel32", "r5-fullbleed", 1024, 0x51b7_4f80_ef24_38c7),
+    ("kernel32", "r6-stars", 1024, 0x3d38_70e9_e8cf_9e73),
+    ("kernel32", "r7-grain", 1024, 0xf1ae_52a6_a575_44f5),
+    ("kernel32", "r8-glare", 1024, 0x9c90_7b87_d2f4_9750),
+    ("bat", "r0-round3", 1024, 0x2ede_8b02_d337_9ba2),
+    ("bat", "r1-luminance", 1024, 0xf7f0_2f36_2aff_046d),
+    ("bat", "r2-midtones", 1024, 0x26a4_1849_d390_eab5),
+    ("bat", "r3-palette", 1024, 0x1b2f_1669_7760_b4f7),
+    ("bat", "r4-sharper", 1024, 0x1590_c1ca_15ce_8990),
+    ("bat", "r5-fullbleed", 1024, 0x5976_1e2b_a8a1_d4b3),
+    ("bat", "r6-stars", 1024, 0x8af0_5838_f616_caba),
+    ("bat", "r7-grain", 1024, 0x6332_7245_1d3f_0e75),
+    ("bat", "r8-glare", 1024, 0x0d00_6515_b633_6636),
 ];
 
 /// The accepted digest for a subject at this canvas, if one is recorded.
@@ -4239,15 +4337,16 @@ fn accepted_digest(stem: &str, size: u32) -> Option<u64> {
         .map(|(_, digest)| *digest)
 }
 
-/// The accepted digest for one panel of the decision sheet, if one is recorded.
+/// The recorded digest for one preserved render, if there is one.
+///
+/// Keyed on the canvas as well as the subject and the configuration, because a
+/// digest is a claim about one canvas and a lookup that ignored the size would
+/// answer a question nobody asked — the failure §11.8.1 rule 5 is about.
 fn accepted_panel(stem: &str, panel: &str, size: u32) -> Option<u64> {
-    if size != REFERENCE_SIZE {
-        return None;
-    }
-    ACCEPTED_PANELS
+    PRESERVED_PANELS
         .iter()
-        .find(|(name, which, _)| *name == stem && *which == panel)
-        .map(|(_, _, digest)| *digest)
+        .find(|(name, which, canvas, _)| *name == stem && *which == panel && *canvas == size)
+        .map(|(_, _, _, digest)| *digest)
 }
 
 /// A cheap order-sensitive digest of a pixmap, for equality claims.
@@ -5110,7 +5209,39 @@ fn main() {
             let pixmap = render_look(&sky, volume, opts, look);
             let map = patch_map(size, look.disc);
             let (c, _, lit) = condition_c(&pixmap, &map);
-            println!("{name:<22} C {c:6.2}% of a {lit:5.1}%-lit disc");
+            let digest = digest_of(&pixmap);
+            println!("{name:<22} C {c:6.2}% of a {lit:5.1}%-lit disc  0x{digest:016x}");
+            // **The zero point of this ladder is a preserved checkpoint and had
+            // no guard at all** — finding 29. Every rung is asserted, and the
+            // two mismatches mean different things, so they say different
+            // things: `r0-round3` is round 3's sheet and must never move, while
+            // r1–r8 are built from the *shipped* constants and move when the
+            // plate does, in which case the nine numbers the notes quote have to
+            // be re-recorded rather than left to rot. Either way the run stops
+            // instead of printing a number nobody will re-check.
+            match accepted_panel(&stem, name, size) {
+                Some(expected) if expected != digest => {
+                    if name == "r0-round3" {
+                        eprintln!(
+                            "FAIL: {stem}'s round-3 control renders 0x{digest:016x} and the \
+                             archived rung is 0x{expected:016x} — the checkpoint every round-4 \
+                             figure is quoted against has drifted"
+                        );
+                    } else {
+                        eprintln!(
+                            "FAIL: {stem}'s {name} rung renders 0x{digest:016x} and the archived \
+                             rung is 0x{expected:016x} — this rung is built from the shipped \
+                             constants, so either that change was not intended or the ladder's \
+                             nine figures need re-recording"
+                        );
+                    }
+                    std::process::exit(1);
+                }
+                Some(_) => println!("  {name}: reproduces its archived rung"),
+                None => {
+                    println!("  {name}: **unguarded** — no archived rung at {size}\u{b2}");
+                }
+            }
             write_png(&pixmap, &features, &format!("{outdir}/{stem}-{name}.png"));
         }
         return;

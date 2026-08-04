@@ -473,7 +473,10 @@
 //                                                                        form
 // `tone`           the ordering, stage by stage                 D        `TONE_LADDER`
 // `driver`         §7.16.6's calibration table on **the         D        21 digests +
-//                  shipped ramp**, whatever that currently is            `CALIBRATION`
+//   (alias `sweep`) shipped ramp**, whatever that currently is            `CALIBRATION`
+// `one`            one sheet at the requested canvas, with      D        `accepted_digest`
+//                  the stretch, the palette, the stack and               — the sheet's
+//                  condition C's downscale ladder                        own digest
 // `gate` (default) A, B and C on the plate and both             D        6 digests
 //                  controls, both lanes
 //
@@ -509,8 +512,13 @@
 // `look`           one line about one look                      —        n/a
 //
 // D = a figure of its output appears in `docs/DESIGN.md`; N = in the PR notes;
-// S = in a doc comment in this file. Sixty-six digests in [`PRESERVED_PANELS`],
-// twenty-one calibration rows in [`CALIBRATION`] and five in [`TONE_LADDER`].
+// S = in a doc comment in this file. **The column shows the strongest marking that
+// applies, in the order D > S > N, so a D-marked mode may also be quoted in a doc
+// comment or in the notes and the column will not say so** — the marking exists to
+// place a mode against the criterion above, which turns on D or S, and not to
+// inventory every place a figure is repeated. Twenty-seven entry points; sixty-six
+// digests in [`PRESERVED_PANELS`], twenty-one calibration rows in [`CALIBRATION`]
+// and five in [`TONE_LADDER`].
 //
 // The level-set statistic is `gallery/shape.py`, which reads finished PNGs.
 

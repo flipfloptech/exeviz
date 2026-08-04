@@ -180,10 +180,13 @@
 //! it. Round 3 said every step of its chain was monotone in the measured tone;
 //! that is true of the per-pixel steps and **false of the haze**, which is a
 //! spatial average, so the claim was never exactly true of any round from 2 on.
-//! Measured on the field alone the rank correlation is 0.9888 with the haze,
-//! 0.9874 with round 4's glare added, and 1.00000 with neither — so the glare
-//! costs an eighth of what the haze already cost, which is the argument for
-//! keeping it.
+//! Measured on the field alone at the **shipped** exponent of 5.00, the rank
+//! correlation is **0.96400** with the haze and **0.95263** with the glare added,
+//! against 1.00000 with neither — so the glare costs 0.0114 where the haze costs
+//! 0.036, **a third**, which is the argument for keeping it. *(At round 4's
+//! exponent of 2.40 the same figures were 0.9888 and 0.9874, an eighth; those are
+//! round 4's and are what §11.8.1 rule 1's row 22 records as falsified, because
+//! the haze's cost scales with the contrast it blurs across.)*
 //!
 //! [`highlight_colour`] measures the bleach, because the obvious instrument — a
 //! count of clipped pixels — reports **no defect at all** on the sheet whose
@@ -291,15 +294,44 @@
 //! and is the reason every comparison is pinned at 1280 px: over 2048 → 640 px the
 //! `s` ≥ 8 medians hold to **±0.02** and the fitted slope swings **+0.35 → +0.12**,
 //! about three times the +0.08…+0.10 gap it is used to measure. Condition C over
-//! renders at 2048 / 1024 / 512 moves **27.52 / 16.12 / 7.89** — a factor of 3.5
-//! over 4×, and 1.7 per doubling, not "3× over 2×" as the first draft said.
+//! **renders** at 2048 / 1024 / 512 moves **27.52 / 16.12 / 7.89** — a factor of
+//! 3.5 over 4×, 1.7 per doubling — and over **box-average downscales** of the one
+//! 2048² sheet, **27.52 / 17.87 / 9.60**, which the `one` mode prints. Two
+//! operations, two ladders, and which is meant has to be said: the first draft
+//! said "3× over 2×", which was neither.
 //!
-//! **What it says: the structural deficit is confined to the finest two octaves.**
-//! At `s` ≥ 8 px this plate's contours are as convoluted as a press image's; at
-//! `s` = 2–4 px they are a third to a half as convoluted. Round 5's
-//! source-separation measurement had already located the same defect at the same
-//! scale from the other end — the field is stirred until adjacent pixels sample
-//! material 1.78 px apart, so its finest octave arrives as aliasing.
+//! **What it says, compared per scale, which is the whole point of a
+//! scale-explicit statistic: no strong subject is inside the band at any scale,
+//! and the deficit does not close.** As a share of the band's lower edge:
+//!
+//! | | s=2 | s=4 | s=8 | s=16 | s=32 |
+//! |---|---|---|---|---|---|
+//! | `kernel32` | 55% | 77% | **85%** | 78% | 77% |
+//! | `bat` | 58% | 86% | **99%** | 95% | 93% |
+//! | `ls` | 35% | 54% | 75% | 87% | **101%** |
+//! | sparse | 44% | 68% | 98% | **113%** | **115%** |
+//!
+//! The deficit is **worst in the finest two octaves** (55–58% on the strong
+//! subjects), narrowest at `s` = 8, and then **re-opens** — `kernel32` is at 77%
+//! of the lower edge at `s` = 4 and 77% again at `s` = 32. Round 5's
+//! source-separation measurement locates the fine end of that from the other
+//! side: the field is stirred until adjacent pixels sample material 1.78 px
+//! apart, so its finest octave arrives as aliasing.
+//!
+//! **The two subjects that do enter the band are `ls` and sparse, the two that
+//! read worst, and that is the single-scale signature rather than a
+//! contradiction.** A field whose structure sits at one scale `R` measures
+//! `|k|s ≈ 1` when `s` approaches `R` and far less below it, which is what a
+//! slope of +0.50 means; entering the band at the coarse end while sitting at
+//! 35–44% of it at the fine end is that shape. **So the band must be read with
+//! the slope**, and a single scale's band membership says nothing on its own.
+//!
+//! An earlier version of this comment said "at `s` ≥ 8 this plate's contours are
+//! as convoluted as a press image's" and "the gap is confined to the finest two
+//! octaves". Both are false against the table above, and the error was a range
+//! compared to a range — `kernel32`'s 0.200–0.216 across scales 8–32 against the
+//! references' 0.235–0.338 across the same scales, read as "inside" when the two
+//! intervals are disjoint and ours is wholly below. §11.8.1 rule 1's row 25.
 //!
 //! It is blind to posterisation (round 1's camouflage disc scores *better* than
 //! round 5), so it and condition C are a pair and neither is usable alone.
@@ -343,7 +375,8 @@
 //! ## The verdict the round exists to produce
 //!
 //! Four mechanisms were measured against the fine-scale deficit, which is a
-//! shortfall of **1.7× to 3.5×** depending on subject. Three of them move it by
+//! shortfall of **1.7× to 3.5×** at `s` = 2 depending on subject — and, corrected
+//! per scale, a shortfall present at *every* scale on both strong subjects. Three of them move it by
 //! at most **+21%**; the fourth moves it **+48%** and does so by destroying the
 //! coarse octaves. At `s` = 2, from the shipped sheet:
 //!
@@ -970,9 +1003,17 @@ impl Chain {
     };
 }
 
-/// Every step of the tone chain is monotone in the measured tone, so a
-/// brighter place on the orrery is a brighter place here (§7.16.4's row, with
-/// "bin for bin" read as the ordering it is there to defend).
+/// Every step of the tone chain is monotone in the measured tone.
+///
+/// **And that does not make the composite monotone, which is the inference this
+/// comment carried for two rounds and §11.8.1 rule 1's row 20 exists to record as
+/// false.** The haze is a spatial average, not a step of this chain, so a brighter
+/// place on the orrery is a brighter place here only to a rank correlation of
+/// **0.9285** with every term of the chain on — 0.9640 over the emission field
+/// alone, and 0.92578 once the sheet is encoded to eight bits, which the `tone`
+/// mode prints as two columns. §7.16.4's row says the ordering and not the
+/// equality, and it now says it with a figure and a stage rather than with the
+/// word "monotone".
 fn stretch_tone(tone: &[f32], chain: Chain) -> Vec<f32> {
     let (exponent, floor) = (chain.exponent, chain.floor.clamp(0.0, 0.5));
     let mut sorted: Vec<f32> = tone.to_vec();
@@ -1265,8 +1306,12 @@ impl Palette {
     /// differing from the archived sheet by a median of 8 sRGB codes. The
     /// lesson round 4 wrote down after the grain frequency ("until the
     /// frequency was carried in the look too the control was *nearly* round 3
-    /// and the notes said 'exactly'") applies verbatim, and the check that now
-    /// enforces it is [`accepted_digest`].
+    /// and the notes said 'exactly'") applies verbatim, and the check that
+    /// enforces it is [`accepted_panel`], asserted in the `decide` mode over
+    /// **every** panel including this one. The first version of this comment
+    /// named [`accepted_digest`], which holds only the round-5 sheets and never
+    /// looked at the r4 panel at all — a guard claimed and not built, which is
+    /// what the review's finding 19 is.
     const ROUND4: Palette = Palette {
         low: RampEnd {
             lightness: RAMP_LIGHTNESS,
@@ -1984,13 +2029,20 @@ const REFERENCE_PLANE: f64 = 1.0;
 ///
 /// **The move round 6's own instrument pointed at, and the only one in six rounds
 /// that adds detail rather than redistributing it.** The level-set statistic
-/// (`gallery/shape.py`) localises this plate's whole structural deficit to the
-/// finest two octaves: at scales of 8 px and coarser its contours are as
-/// convoluted as a press image's, and at 2–4 px they are **half** as convoluted.
-/// The cause was already measured in round 5 — the median source separation
-/// between horizontally adjacent pixels is 1.78 px at 2048², so the field is
-/// sampled below its own structure and the finest octave arrives as aliasing
-/// (round 4's "corduroy sheen") rather than as filaments.
+/// (`gallery/shape.py`) puts this plate's structural deficit **deepest** in the
+/// finest two octaves — `kernel32` and `bat` reach only **55% and 58%** of the
+/// reference band's lower edge at `s` = 2 — but it does not confine it there.
+/// The deficit narrows to 85% and 99% at `s` = 8 and then **re-opens**, to 77%
+/// and 93% at `s` = 32, and neither subject is inside the band at any scale; the
+/// module docs carry the per-scale table. An earlier version of this comment said
+/// the contours are "as convoluted as a press image's" at `s` ≥ 8, which the
+/// table falsifies (§11.8.1 rule 1's row 25).
+///
+/// What justifies this knob is that the *fine* end has a measured cause and the
+/// coarse end does not. Round 5 measured it from the other side: the median
+/// source separation between horizontally adjacent pixels is 1.78 px at 2048², so
+/// the field is sampled below its own structure and the finest octave arrives as
+/// aliasing (round 4's "corduroy sheen") rather than as filaments.
 ///
 /// Four rotated-grid samples per pixel per slab resolve what is already there.
 /// **It invents nothing**: every sample is the same measured field at a slightly
@@ -2062,9 +2114,26 @@ fn volume_for(sky: &Sky, size: u32, look: Look) -> Volume {
 /// So the parallel sampler is now round 5's coordinate arithmetic **written out
 /// separately** — no scale factor, no fold clip — and the `converge` mode
 /// renders both and byte-compares with a nonzero exit. The equality is between
-/// two expressions rather than between one expression and itself, which means a
-/// mutation to `slab_scale`, to the multiplication, or to the pinhole clip all
-/// fail it.
+/// two expressions rather than between one expression and itself.
+///
+/// **What that covers, stated as narrowly as the mutations verify it.** A
+/// mutation to [`slab_scale`] or to the multiplication is caught at the shipped
+/// crop. **A mutation to the clip is not**, and the reason is arithmetic the
+/// review supplied: at [`DISC_RADIUS`] 0.75 the largest in-frame normalised
+/// radius is `0.5·√2 / 0.75 = 0.9428`, below both `1.0` and [`FOLD_RIM`], so
+/// neither clip term can fire anywhere in frame and the whole `outside`
+/// computation is dead on the path the cross-check exercises. So the mode runs
+/// the comparison **twice**: once at the shipped crop and once at round 3's
+/// `disc` 0.43, where the frame's corner reaches 1.645 of the disc radius and
+/// both clip terms are live. With that second row a mutation to either clip
+/// fails too, which is what the first version of this comment claimed without
+/// having built it.
+///
+/// **And the clip is kept rather than deleted for the same reason it can be
+/// tested:** [`ROUND3_DISC_RADIUS`] is a geometry this prototype still renders —
+/// round 3's control panels, and every condition-C figure round 4 quotes twice —
+/// and at 0.43 the frame reaches past the disc, where §7.16.3 forbids drawing the
+/// two-to-one boundary fold. Unreachable at the *shipped* crop is not unreachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bundle {
     /// Rounds 2–5: every ray samples the same point of the disc at every depth.
@@ -2824,7 +2893,8 @@ impl Look {
     /// The palette is named explicitly and not inherited, which is the whole
     /// point: inheriting it from [`Look::SHIPPED`] is what made this control
     /// wrong for a whole round. Anything a later round moves has to be pinned
-    /// here as well, and [`accepted_digest`] is the check that says so.
+    /// here as well, and [`accepted_panel`] — asserted over every panel in the
+    /// `decide` mode — is the check that says so.
     const ROUND4: Look = Look {
         palette: Palette::ROUND4,
         gain: ROUND4_GAIN,
@@ -4125,6 +4195,39 @@ const ACCEPTED_2048: [(&str, u64); 4] = [
     ("sparse", 0xccfb_c668_72e7_96c6),
 ];
 
+/// The digest of **every archived panel** of the round-5 decision sheet, at the
+/// reference canvas: `(subject, panel, digest)`.
+///
+/// **The first repair of blocker 1 pinned the round-4 palette and then claimed a
+/// guard it had not built**, which is finding 19 and is blocker 2's defect one
+/// layer out: two doc comments said `accepted_digest` enforced the checkpoint,
+/// and `ACCEPTED_2048` held only the *round-5* sheets while no mode compared the
+/// r4 panel to anything at all. The reviewer's mutation put `Palette::ROUND4`'s
+/// cool end back to 172° — exactly the drift the pin exists to prevent — and
+/// every mode still exited 0 while condition A moved by two codes.
+///
+/// So every panel the `decide` mode draws is recorded here and asserted there.
+/// A panel that is not in this table is reported as unguarded rather than
+/// silently skipped, because "no entry" and "matches" must not print the same.
+const ACCEPTED_PANELS: [(&str, &str, u64); 16] = [
+    ("ls", "r4", 0xb711_3820_87e2_38f0),
+    ("ls", "r5-honest", 0xd678_d6af_19c4_ca05),
+    ("ls", "r4-seeded", 0xf455_61df_0d6d_5201),
+    ("ls", "r5-seeded", 0x7250_a853_a1c7_a376),
+    ("kernel32", "r4", 0x7fef_4ec5_af82_861f),
+    ("kernel32", "r5-honest", 0xe81d_71f9_ce1c_960f),
+    ("kernel32", "r4-seeded", 0x1e00_d5ff_9059_a812),
+    ("kernel32", "r5-seeded", 0x632c_2b62_b39d_51e0),
+    ("bat", "r4", 0x1881_ed9c_a3ff_7f2a),
+    ("bat", "r5-honest", 0xa731_847c_d043_38a8),
+    ("bat", "r4-seeded", 0xbb86_46ae_3645_6c36),
+    ("bat", "r5-seeded", 0xf3c6_0f77_5832_6104),
+    ("sparse", "r4", 0x9b32_848e_dbd7_4c5b),
+    ("sparse", "r5-honest", 0xccfb_c668_72e7_96c6),
+    ("sparse", "r4-seeded", 0x1e52_ac2b_8e08_df75),
+    ("sparse", "r5-seeded", 0x9035_073d_6852_a239),
+];
+
 /// The accepted digest for a subject at this canvas, if one is recorded.
 fn accepted_digest(stem: &str, size: u32) -> Option<u64> {
     if size != REFERENCE_SIZE {
@@ -4134,6 +4237,17 @@ fn accepted_digest(stem: &str, size: u32) -> Option<u64> {
         .iter()
         .find(|(name, _)| *name == stem)
         .map(|(_, digest)| *digest)
+}
+
+/// The accepted digest for one panel of the decision sheet, if one is recorded.
+fn accepted_panel(stem: &str, panel: &str, size: u32) -> Option<u64> {
+    if size != REFERENCE_SIZE {
+        return None;
+    }
+    ACCEPTED_PANELS
+        .iter()
+        .find(|(name, which, _)| *name == stem && *which == panel)
+        .map(|(_, _, digest)| *digest)
 }
 
 /// A cheap order-sensitive digest of a pixmap, for equality claims.
@@ -4628,7 +4742,13 @@ impl Plate for AstrographProto {
     }
 
     fn cost(&self) -> CostClass {
-        CostClass::Medium
+        // **`Slow`, not the `Medium` §7.16 declared**, because three prototype
+        // rounds measured 31–39 s a sheet against the ≈ 3.7 s §7.16.7 priced and
+        // the design now says `Slow` in three places (§7.16, §7.16.7, §7.17).
+        // Nothing consumes this — no plate is registered — but the only code in
+        // the PR that declares a class should not contradict the document that
+        // corrected it. §11.8.1 rule 1's row 24 records the budget as falsified.
+        CostClass::Slow
     }
 
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
@@ -4910,6 +5030,20 @@ fn main() {
     if extra == "one" {
         let pixmap = render_look(&sky, &volume, opts, Look::SHIPPED);
         write_png(&pixmap, &features, &format!("{outdir}/{stem}-one.png"));
+        // Condition C's **downscale** ladder from the tool itself, so that the
+        // figure quoted for it is the one the program prints rather than a
+        // reviewer's rounding of it. The *render* ladder — condition C on sheets
+        // drawn at 2048 / 1024 / 512 — is 27.52 / 16.12 / 7.89 on `kernel32` and
+        // comes from three runs of the `resolve` mode; the two ladders answer
+        // different questions and finding 21 is that the document quoted three
+        // different triples for them between three files.
+        let map = patch_map(size, Look::SHIPPED.disc);
+        println!(
+            "{stem}: condition C over box-average factors 1 / 2 / 4 — {:.2} / {:.2} / {:.2}",
+            condition_c(&pixmap, &map).0,
+            condition_c_at(&pixmap, Look::SHIPPED.disc, 2),
+            condition_c_at(&pixmap, Look::SHIPPED.disc, 4),
+        );
         // The cheapest place the checkpoint assertion can live, so that the
         // default single-sheet render checks it: the shipped look must still
         // draw the sheet the user accepted.
@@ -5269,6 +5403,24 @@ fn main() {
                 spearman_at(&field, &sheet, &inside),
                 condition_a(&pixmap, &ground, &map).median,
             );
+            // **Every panel is checked, and an unrecorded panel says so.** This is
+            // finding 19: the first repair of blocker 1 pinned the round-4
+            // palette and then claimed a guard it had not built, so a drift in
+            // `Palette::ROUND4` moved condition A by two codes with every mode
+            // exiting 0. `decide` is the mode that draws the panels and produces
+            // every number in the decision table, so the assertion belongs here.
+            match accepted_panel(&stem, name, size) {
+                Some(expected) if expected != digest_of(&pixmap) => {
+                    eprintln!(
+                        "FAIL: {stem}'s {name} panel renders 0x{:016x} and the archived panel is \
+                         0x{expected:016x} — a preserved configuration has drifted",
+                        digest_of(&pixmap)
+                    );
+                    std::process::exit(1);
+                }
+                Some(_) => println!("  {name}: reproduces its archived panel"),
+                None => println!("  {name}: **unguarded** — no archived digest at {size}\u{b2}"),
+            }
             write_png(&pixmap, &features, &format!("{outdir}/{stem}-{name}.png"));
             sheets.push((name.to_owned(), pixmap));
         }
@@ -5673,7 +5825,37 @@ fn main() {
                 }
                 println!(
                     "  the pinhole sampler at zero convergence is bit-identical to the \
-                     parallel one"
+                     parallel one, at the shipped crop"
+                );
+                // The same comparison at a crop where the clip is **live**: at
+                // `disc` 0.43 the frame's corner reaches 1.645 of the disc
+                // radius, so both terms of the pinhole `outside` test fire. At
+                // the shipped crop they cannot fire at all (max in-frame radius
+                // 0.9428), so without this row no mutation to the clip is
+                // detectable — see [`Bundle`].
+                let rimmed = Look {
+                    disc: ROUND3_DISC_RADIUS,
+                    ..look
+                };
+                let rimmed_control = Look {
+                    disc: ROUND3_DISC_RADIUS,
+                    ..Look::ROUND5
+                };
+                let wide = Volume::build(&sky, size, ROUND3_DISC_RADIUS);
+                let a = render_look(&sky, &wide, opts, rimmed_control);
+                let b = render_look(&sky, &wide, opts, rimmed);
+                if a.data() != b.data() {
+                    let (median, p99, max, moved) = difference(&a, &b);
+                    eprintln!(
+                        "FAIL: with the rim in frame the two samplers disagree — median \
+                         {median:.0} codes, p99 {p99:.0}, max {max:.0}, {moved:.2}% of the frame \
+                         moved 2 codes or more"
+                    );
+                    std::process::exit(1);
+                }
+                println!(
+                    "  and with the rim in frame (disc {ROUND3_DISC_RADIUS}), where both clip \
+                     terms are live"
                 );
             }
             write_png(

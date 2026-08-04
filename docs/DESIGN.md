@@ -2176,7 +2176,9 @@ The last row is the one to keep. Having cut extinction, the plate must not *look
 >
 > **Nothing in the transfer stopped being monotone; the haze's violation grew, because a blur's reordering scales with the contrast it blurs across.** That is the mechanism and it is the general fact: a spatial average moves a pixel by an amount proportional to the difference between it and its neighbours, so making the field more contrasty makes every blur on the sheet a bigger violation of the ordering without touching the ordering's own arithmetic. The haze went from costing 0.011 to costing 0.036, and the glare from 0.0014 to 0.0114 — so round 4's admission test for the glare (an eighth of the haze) now reads a third of the haze, and it is admitted on the same test rather than on a re-stated one.
 >
-> **What the row now says, at the shipped constants and with the stage named, because the emission transfer is not a free parameter — `BRIGHT_EXPONENT` is 5.00: brighter means more of the measured tone at a rank correlation of 0.9640 over the emission field and 0.9285 on the finished sheet including the marks, and the departure is the glow around bright gas rather than the transfer.**
+> **The stage column is the composited light, and the encoded sheet is 0.003 behind it at every stage** — 0.99588 / 0.96160 / 0.95014 / **0.92578** at the shipped exponent, the first row being what the eight-bit quantisation alone costs. The prototype's `tone` mode prints both columns side by side so neither can be quoted as the other; the decision table's `ρ` is the second one.
+>
+> **What the row now says, at the shipped constants and with the stage named, because the emission transfer is not a free parameter — `BRIGHT_EXPONENT` is 5.00: brighter means more of the measured tone at a rank correlation of 0.9640 over the emission field and 0.9285 with every term of the chain on (0.92578 once the sheet is encoded), and the departure is the glow around bright gas rather than the transfer.**
 >
 > The two figures are one claim at two stages and both are needed: the first is what the *field* supports and the second is what the *plate produces*. An earlier draft of this sentence quoted "between 0.95 and 0.99 depending on how contrasty the emission transfer is", and that was wrong three ways at once — the transfer is a constant and not a range, the 0.99 end was round 4's retracted 0.98878 that row 22 exists to falsify, and the 0.95 floor excluded the plate's own end-to-end figure of 0.9285. A test asserts a floor at each stage and asserts that neither figure falls when a term is added; it cannot assert monotonicity, and this document should stop implying that a chain of monotone steps is monotone. §11.8.1 rule 1's row 22 carries the finding.
 >
@@ -2261,7 +2263,7 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 >
 > **The statistic.** At an explicit ladder of scales `s` — the luminance field blurred to `s` pixels first by **three box passes**, which is the same approximation the prototype's own blur uses and whose rounded radius overshoots the nominal `s` by 22% at `s` = 2 falling to 1.5% at `s` = 32, so nothing finer contributes and the label `s` is nominal — take the isophote curvature `k = (Lx²Lyy − 2LxLyLxy + Ly²Lxx)/(Lx²+Ly²)^{3/2}` over the upper half of the gradient distribution, and report the median and 90th percentile of the dimensionless `|k|·s`, plus the slope of `log₂ median` against `log₂ s`. Three regimes disagree about it and the disagreement is the design: long smooth arcs of radius `R` give `|k|s ≈ s/R`, small and rising with slope +1; structure at every scale gives `|k|s ≈ 1` at every scale, slope 0; and the value at small `s` says how convoluted the finest visible band is.
 >
-> **The three photographs the band is measured from, with their provenance, because the band is what the whole verdict is stated against.** They are not in the git history — `gallery/` is excluded from the repository, so nothing under it can be committed — and the review's finding 13 is that this made every reference figure in three rounds a *remembered* number, which is what §11.8.1 rule 1's "re-measured on every run rather than remembered" exists to prevent. This table is the durable half of the repair; `gallery/refs/PROVENANCE.md` and the files themselves are the local half, and `gallery/shape.py` now **measures** the band from them and prints `[RECORDED, not measured]` when they are absent.
+> **The three photographs the band is measured from, with their provenance, because the band is what the whole verdict is stated against.** They are not in the git history — `gallery/` is excluded from the repository, so nothing under it can be committed — and the review's finding 13 is that this made every reference figure in three rounds a *remembered* number, which is what §11.8.1 rule 1's "re-measured on every run rather than remembered" exists to prevent. This table is the durable half of the repair; `gallery/refs/PROVENANCE.md` and the files themselves are the local half, and `gallery/shape.py` now **measures** the band from them and prints `[RECORDED, not measured]` when they are absent. **The instrument is on the same side of that line as the photographs, and the sentence is owed:** `shape.py` is itself under the excluded directory, so a reader with only the repository can obtain the same bytes and reimplement the statistic from the specification in this subsection — the curvature formula, the ladder, the upper-half gradient gate, the three-box blur with its radius bias, the 1280 px common width, min and max across the three photographs — but cannot *run* the tool that produced the numbers. Reproducible in principle, not executable in practice. That is the project's scratch-directory convention rather than anything this plate did, and it is why the statistic is specified here in full rather than by reference.
 >
 > | file | subject | dimensions | sha256 |
 > |---|---|---|---|
@@ -2273,7 +2275,7 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 >
 > **Its controls, which are the part that makes it evidence.** An analytic laminar field reads median 0.003–0.100 with slope **+1.29**; white noise reads 0.338–0.410 with slope **+0.06**; and the three reference photographs read **0.192–0.338 with slope +0.14 to +0.16**, agreeing with each other to within 0.02 of slope. So the references occupy a **band with two sides** — laminar structure falls below it and white noise rises above it — which is the property condition C never had.
 >
-> **The band has two sides at `s` ≥ 4 and one side at `s` = 2, and `s` = 2 is the octave the whole remaining deficit lives in.** A third control says so and the review found it built and unreported: *blurred* noise — white noise smoothed to σ = 3 and re-contrasted — reads **0.207 at `s` = 2, inside the reference band, with a slope of +0.23 that is the plate's own**, and only overshoots from `s` = 4 up (0.313 / 0.388 / 0.394 / 0.417). So the claim this paragraph made in its first draft, that the statistic "cannot be improved by adding texture without the overshoot showing", is **false at the finest scale** and true above it. It is now the third row of every table the tool prints, measured on each run rather than remembered.
+> **The band has two sides at `s` ≥ 4 and one side at `s` = 2 — which is the octave the deficit is deepest in, though not the only one it is present in** (the per-scale table below is what settles that, and it says the deficit re-opens above `s` = 8). A third control says so and the review found it built and unreported: *blurred* noise — white noise smoothed to σ = 3 and re-contrasted — reads **0.207 at `s` = 2, inside the reference band, with a slope of +0.23 that is the plate's own**, and only overshoots from `s` = 4 up (0.313 / 0.388 / 0.394 / 0.417). So the claim this paragraph made in its first draft, that the statistic "cannot be improved by adding texture without the overshoot showing", is **false at the finest scale** and true above it. It is now the third row of every table the tool prints, measured on each run rather than remembered.
 >
 > **And the texture this plate actually has was measured rather than assumed.** The seeded field's amplitude was swept (1.4 / 2.8 / 4.5 / 7.0) through the ladder: at its most effective setting it raises `s` = 2 by **+17.0%** on `kernel32` and **+20.9%** on `ls`, and it **never overshoots the band at any scale or amplitude**, because it is multiplicative on a field that is mostly dark. So the honest statement about the seeded variant is not that an overshoot would expose it — it would not — but that the ladder shows the gain is small and confined, which is what the eye said.
 >
@@ -2285,7 +2287,7 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 > | 1280 px | 0.106 | 0.164 | 0.200 | 0.208 | 0.216 | **+0.24** |
 > | 640 px | 0.152 | 0.188 | 0.200 | 0.213 | 0.219 | **+0.12** |
 >
-> The `s` ≥ 8 medians hold to **±0.02 over a 3.2× range**, which is the claim worth making and the one condition C cannot make — C moves 27.52% → 18.02% → 9.62% at 2048 / 1024 / 512, a factor of 2.9 over the same range. But the **slope swings 0.23 across that range**, and the gap it is used to measure — the references' +0.14…+0.16 against this plate's +0.24 — is 0.08 to 0.10. **The drift is about three times the effect**, and at 640 px this sheet's slope sits below the reference band. So the slope may be compared only between images of the same width, it is not evidence of anything on its own, and the ladder is what carries the finding. That is a stronger reason to pin the comparison at 1280 px than the one first given.
+> The `s` ≥ 8 medians hold to **±0.02 over a 3.2× range**, which is the claim worth making and the one condition C cannot make — C moves **27.52% → 16.12% → 7.89%** over *renders* at 2048 / 1024 / 512, a factor of 3.5, and **27.52% → 17.87% → 9.60%** over box-average *downscales* of the one 2048² sheet — two operations, two ladders, both size-dependent, and the prototype's `one` mode prints the second so the figure is the tool's rather than a transcription. But the **slope swings 0.23 across that range**, and the gap it is used to measure — the references' +0.14…+0.16 against this plate's +0.24 — is 0.08 to 0.10. **The drift is about three times the effect**, and at 640 px this sheet's slope sits below the reference band. So the slope may be compared only between images of the same width, it is not evidence of anything on its own, and the ladder is what carries the finding. That is a stronger reason to pin the comparison at 1280 px than the one first given.
 >
 > **Three things it cannot do, and the first is a control that does not separate.** *Round 1's camouflage disc scores median 0.211–0.312 with slope +0.07, which is better than round 5's* — because posterisation makes jagged contours, which are highly curved at every scale. So this statistic is **specific to the laminar defect and blind to posterisation**, exactly as the flatness condition is the reverse; neither is usable alone and the pair is the instrument. Second, it is an image statistic, so §11.8.1 rule 6 applies to it in full: a process that adds contour structure at scale `s` improves it at scale `s` whether or not that structure is data. What it adds over C is that the ladder shows *at which scales* the change happened. Third, its **summary slope can fail where its ladder does not** — round 6's zoom blur moved the slope toward the references while the ladder correctly reported fine-scale curvature up and coarse-scale curvature down.
 >
@@ -2301,7 +2303,20 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 > | sparse, round 5 honest | **0.084** | **0.145** | 0.230 | 0.301 | 0.324 | +0.50 | 26.27 |
 > | round 1's camouflage disc, `kernel32` | 0.211 | 0.281 | 0.312 | 0.290 | 0.260 | +0.07 | 72.80 |
 >
-> **At scales of 8 pixels and coarser this plate's contours are as convoluted as a press image's. At 2 and 4 pixels they are between a third and a half as convoluted.** So the "structural gap" that five rounds treated as global is confined to the finest two octaves — and its cause was already measured in round 5 from the other end: the median source separation between horizontally adjacent pixels is 1.78 px at 2048², so the field is sampled below its own structure and the finest octave arrives as aliasing rather than as filaments. Two independent instruments, one on the image and one on the map, locate the same defect at the same scale. `ls`'s slope of +0.51 is the quantitative form of "marbled endpaper": it is a third of the way to the laminar control.
+> **Compared per scale — which is the whole point of a scale-explicit statistic — no strong subject is inside the band at any scale, and the deficit does not close.** As a share of the band's lower edge:
+>
+> | | s=2 | s=4 | s=8 | s=16 | s=32 |
+> |---|---|---|---|---|---|
+> | `kernel32` | 55% | 77% | **85%** | 78% | 77% |
+> | `bat` | 58% | 86% | **99%** | 95% | 93% |
+> | `ls` | 35% | 54% | 75% | 87% | **101%** |
+> | sparse | 44% | 68% | 98% | **113%** | **115%** |
+>
+> The deficit is **deepest in the finest two octaves** — 55–58% of the lower edge on the two strong subjects — narrows to a minimum at `s` = 8, and then **re-opens**: `kernel32` sits at 77% of the lower edge at `s` = 4 and 77% again at `s` = 32. Its cause at the fine end was measured in round 5 from the other side: the median source separation between horizontally adjacent pixels is 1.78 px at 2048², so the field is sampled below its own structure there and the finest octave arrives as aliasing rather than as filaments. Two independent instruments, one on the image and one on the map, agree about the fine end; **nothing explains the coarse end except that this plate is not a photograph at any scale.**
+>
+> **The two subjects that do enter the band are `ls` and sparse — the two this document calls marbled endpaper — and that is the single-scale signature rather than a contradiction.** A field whose structure sits at one scale `R` measures `|k|s ≈ 1` as `s` approaches `R` and far less below it, which is precisely what a slope of +0.50 means; entering the band at the coarse end while sitting at 35–44% of it at the fine end *is* that shape. So **band membership at one scale says nothing on its own and must be read with the slope**, and `ls`'s +0.51 remains the quantitative form of "marbled endpaper": a third of the way to the laminar control.
+>
+> **The sentence this replaces said the opposite and was the round's central positive finding.** "At scales of 8 pixels and coarser this plate's contours are as convoluted as a press image's … the structural gap is confined to the finest two octaves" was asserted in bold four lines below the table that falsifies it. The error was a range compared to a range: `kernel32`'s 0.200–0.216 *across scales 8–32* against the references' 0.235–0.338 *across the same scales*, read as "inside" when the two intervals are disjoint and ours lies wholly below. It survived the first review because the table then printed the band as one range with no `sparse` row, and **printing the band per scale is what exposed it** — an argument about how a measurement is reported, not only about this claim. §11.8.1 rule 1's row 25. The verdict is unaffected and strengthened: the plate is **further** from the references than the PR claimed, at every scale.
 >
 > **And it settles the round-5 question it was not built for — per subject, because the effect is not one number.** The seeded field halves condition C. What it does to the finest octave, at the shipped amplitude, at 2048² measured at 1280:
 >
@@ -2787,14 +2802,14 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    **And the rule PR 21 added, which is rule 1 applied to this document rather
    than to a test: a sentence written to *replace* a falsified one is itself a
    claim, and gets the same treatment — measured at the shipped constants, and
-   its numbers carried into every place that repeats them.** **Twenty-four design
+   its numbers carried into every place that repeats them.** **Twenty-five design
    claims have now been falsified by measurement**, and the number is a count
    of this document rather than the previous number plus one — PR 23 was
    asked to recount after incrementing five to six and omitting three, two of
    them from the PR that wrote this clause, and PR 24 recounted the table
    below before adding to it; PR 33a's fourth round recounted it again before
-   adding rows 20 and 21, its fifth added row 22 and its sixth rows 23 and 24, and
-   all five of those are **its own section's** — row 22 being the first in this table
+   adding rows 20 and 21, its fifth added row 22, its sixth rows 23 and 24, and
+   its review pass row 25 — all six of those are **its own section's** — row 22 being the first in this table
    to falsify another row's *replacement*, which rule 1's own clause says is a
    claim, and row 23 the first to falsify not a number but the *scope* a
    permission was read as having:
@@ -2825,6 +2840,7 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    | 22 | row 20's own replacement, one round later: "the ordering survives at ρ = 0.9888, and the departure is the haze" was read as a property of the chain. It is a property of the chain **and the field's contrast together** — the haze is a spatial average, so its reordering scales with the difference it averages across, and raising the emission exponent from 2.40 to 5.00 took ρ from **0.9888 to 0.9640** with every step of the transfer still exactly monotone (the integral alone reads 1.00000 at both) | §7.16.4, PR 33a R5 |
    | 23 | §7.16.3's round-3 amendment, which licensed the synthetic depth axis on the ground that it "is **not a measurement**, it asserts nothing about the binary" — read, reasonably, as meaning the axis is free. It is not: it is constrained by the property that makes the stack work. The layers must be **0.985 correlated** to read as one medium, and a converging ray bundle over near-identical layers is a zoom blur at any convergence a viewer can see. Perspective is permitted by the rule and forbidden by the construction | §7.16.3, PR 33a R6 |
    | 24 | §7.16.7's cost estimate — "Budgeting the composite at ~0.3 s and the four-bucket glow at ~0.4 s gives **≈ 3.7 s at 2048², comfortably inside `Fast`**", with `CostClass::Medium` declared as the budget. Measured over three prototype rounds at **31–39 s and 266–327 MiB**, an order of magnitude out in time and seven times the orrery's whole footprint in memory. It is a priced estimate with arithmetic behind it, so it is a claim and not merely a requirement, and §7.17's note calls a bare class "a *budget* the plate must meet" | §7.16.7, PR 33a R6 |
+   | 25 | §7.16.6's round-6 finding, asserted in bold four lines below the table that falsifies it: "**at scales of 8 pixels and coarser this plate's contours are as convoluted as a press image's** … the structural gap is confined to the finest two octaves". Compared *per scale* rather than range-to-range, `kernel32` sits at **55 / 77 / 85 / 78 / 77%** of the reference band's lower edge and is **inside it at no scale**; `bat` at 58 / 86 / 99 / 95 / 93%; the deficit narrows to `s` = 8 and re-opens above it. The only band entries belong to `ls` and the sparse fixture at coarse scales — the two subjects the same section calls marbled endpaper — which is the single-scale signature their +0.50 slopes describe | §7.16.6, PR 33a R6 review |
 
    **And the clause PR 24 added, which is about the *instrument* rather than
    about the claim: before a sentence is written, the instrument that would
@@ -2844,12 +2860,12 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    needed correcting in turn, after PR 21 (twice) and PR 23, and the first
    where the reason was the instrument rather than the measurement.
 
-   Rows 12–24 are one plate's design and six prototype rounds, which is a
-   record nobody should want, and the lesson in them is not the one their author
+   Rows 12–25 are one plate's design, six prototype rounds and a review, which is
+   a record nobody should want, and the lesson in them is not the one their author
    expected. Row 12 is the first claim
    falsified **before** the thing it described was built — a sentence in §3
    about a plate nobody had written, measured out of existence for the price
-   of a throwaway script — and it is the cheapest of the twenty-four for exactly
+   of a throwaway script — and it is the cheapest of the twenty-five for exactly
    that reason. Rows 13–15 are the expensive kind and they are all the same
    mistake: **a design specified without a prototype measured its own
    substitute for one, and every substitute was scored by an instrument the
@@ -2905,10 +2921,11 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    *composite* on the finished sheet, once, with a rank correlation.
 
    **Row 22 is the fifth round's and it is row 20's replacement being falsified
-   in turn, which is the **fifth** occurrence in this document of a replacement
-   needing replacement — the count is of occurrences, not of PRs, and forty lines
-   above this one the tally is already four ("PR 24 is the third PR whose
-   replacement needed correcting in turn, after PR 21 (twice) and PR 23").** Row 20 said the ordering survives at 0.9888 and that the
+   in turn** — the *fifth* occurrence in this document of a replacement needing
+   replacement. The count is of occurrences and not of PRs, and the tally in the
+   clause PR 24 added, earlier in this rule, already stands at four ("PR 24 is
+   the third PR whose replacement needed correcting in turn, after PR 21 (twice)
+   and PR 23"). Row 20 said the ordering survives at 0.9888 and that the
    haze is the departure. Both halves are true and the sentence is still
    misleading, because it reads as a property of the *chain*: change nothing in
    the chain, make the field three times more contrasty, and the same haze takes
@@ -2932,17 +2949,6 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    a zoom blur. **A permission granted on honesty grounds is not a permission
    granted on every ground**, and the cheap check is the one round 6 ran: build
    the thing the permission allows and look at it, rather than reasoning from the
-   **Row 24 is the oldest of the four and the plainest: a budget that was priced
-   and missed by an order of magnitude.** It sat unrecorded for three rounds
-   because a budget reads as a requirement rather than a claim, and §7.16.7's
-   sentence is a *calculation* — "~0.3 s for the composite and ~0.4 s for the
-   four-bucket glow gives ≈ 3.7 s" — which is exactly the kind of arithmetic rule
-   1 covers. The counter-argument, that a budget is a target the implementation
-   must meet and not an assertion about the world, is worth stating and does not
-   hold here: §7.17's note calls a bare class "a *budget* the plate must meet,
-   confirmed by the benchmark PR and by nothing else until then", so the class is
-   a prediction awaiting measurement, and this is the measurement.
-
    permission to the picture. **Both** of this plate's two image statistics
    preferred the zoom blur, which is rule 6's third catch for condition C — radial
    streaks add variation at its scale — and *not* a rule 6 catch for the level-set
@@ -2953,6 +2959,31 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    scale ladder reported the blur correctly, as fine-scale curvature up and
    coarse-scale curvature down; the single slope fitted through that ladder moved
    toward the reference photographs and read as an improvement.
+
+   **Row 24 is the oldest of the six and the plainest: a budget that was priced
+   and missed by an order of magnitude.** It sat unrecorded for three rounds
+   because a budget reads as a requirement rather than a claim, and §7.16.7's
+   sentence is a *calculation* — "~0.3 s for the composite and ~0.4 s for the
+   four-bucket glow gives ≈ 3.7 s" — which is exactly the kind of arithmetic rule
+   1 covers. The counter-argument, that a budget is a target the implementation
+   must meet and not an assertion about the world, is worth stating and does not
+   hold here: §7.17's note calls a bare class "a *budget* the plate must meet,
+   confirmed by the benchmark PR and by nothing else until then", so the class is
+   a prediction awaiting measurement, and this is the measurement.
+
+   **Row 25 is the sixth round's second and it is this table's third instance of
+   one shape: a summary of a ladder saying something the ladder does not.** Row 22
+   was a figure that depended on two things and named one; row 23's discussion
+   above records a slope fitted through an honest ladder moving the wrong way;
+   row 25 is a *range across scales* compared to a *range across scales* and read
+   as "inside" when the two intervals are disjoint. Three different summaries of
+   the same instrument, each wrong in the flattering direction, each checked
+   against exactly what it asserted. **The rule that falls out is about reporting
+   and not only about claiming: publish the ladder at full resolution beside any
+   statement about it, because row 25 was invisible for a whole review cycle while
+   the reference band was printed as a single range and became obvious the moment
+   the same table printed it per scale.** The repair supplied the evidence against
+   its own text, which is the cheapest way this document has ever caught itself.
 
    Rows 6 and 7 are the two the increment missed, and both were PR 22's own;
    row 8 is a *declaration* rather than a sentence, which is why it went

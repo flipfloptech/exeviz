@@ -459,8 +459,8 @@
 //                                                                        review and
 //                                                                        corrected
 //                                                                        (row 29)
-// `r4`             round 4's ladder, one change at a time       N        18 digests
-//                  (see `round4_ladder`)
+// `r4`             round 4's ladder, one change at a time       S        18 digests
+//                  (`round4_ladder` states the walk as current)
 // `dose`           the tone chain against the reference         N        nothing
 //                  percentiles
 // `mix`            the sharp/haze/chroma balance                N        nothing
@@ -481,8 +481,12 @@
 //                  controls, both lanes
 //
 // Round 5's:
-// `intermit`       the emission transfer's steepness and floor  N        nothing
-// `dustexp`        the absorption transfer's shape              N        nothing
+// `intermit`       the emission transfer's steepness and floor  S        nothing —
+//                                                                        deferred,
+//                                                                        see below
+// `dustexp`        the absorption transfer's shape              S        nothing —
+//                                                                        deferred,
+//                                                                        see below
 // `spectra`        the transport's spectrum, folding measured   D        nothing;
 //                  before rendering                                     1.780 px
 //                                                                       re-run and
@@ -519,6 +523,18 @@
 // inventory every place a figure is repeated. Twenty-seven entry points; sixty-six
 // digests in [`PRESERVED_PANELS`], twenty-one calibration rows in [`CALIBRATION`]
 // and five in [`TONE_LADDER`].
+//
+// **Three modes meet the criterion and are knowingly deferred, which is stated here
+// because the column above would otherwise be read as saying the criterion does not
+// reach them.** `intermit` and `dustexp` each have a doc comment that states their
+// figures as current — [`BRIGHT_EXPONENT`]'s table and [`DUST_EXPONENT`]'s
+// condition-C chain — and neither is guarded; `flow` is quoted in `docs/DESIGN.md`
+// and nobody has re-run it. Those three and no others: every other mode marked `N`
+// was checked for the same condition and has no figures in a comment, or defers them
+// explicitly to the notes and the mode, as [`GRAIN_AMPLITUDE`]'s does. Deferring is
+// acceptable in a prototype and would not be in a plate — blocker 32 and rule 1's
+// row 29 are both what happens when a mode's figures go un-re-run, and the
+// difference between those and these is only that these are written down.
 //
 // The level-set statistic is `gallery/shape.py`, which reads finished PNGs.
 

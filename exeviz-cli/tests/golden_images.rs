@@ -1071,20 +1071,33 @@ fn no_plate_got_flatter() {
 /// instruments exist for §11.11.4's mass-re-cut case: a `FOUNDATION_VERSION`
 /// or upstream bump legitimately regenerates ~132 pixel rows at once (§11.9),
 /// no reviewer can eyeball them, and rows that are *all* being re-cut cannot
-/// object to their own movement.
-///
-/// **That `~132` is stale and cannot be corrected here, which is worth a
-/// sentence rather than a silent mismatch.** §11.9's figure is 143 and the
-/// committed table holds 152 rows at twelve plates; PR 33b carried 143 into the
-/// six other places the tree repeats the number and left these two, because the
-/// same string is frozen inside `flatness.txt`'s committed header and
-/// [`the_committed_table_headers_are_what_their_generators_write`] compares the
-/// two line by line — measured: changing this one alone fails that test with
-/// `left: "# regenerates ~132 …"` against `right: "# regenerates ~143 …"`. So
-/// the pair moves when `flatness.txt` is next regenerated and not before, since
-/// a promotion proved pixel-neutral may not touch a golden. Dated here rather
-/// than left to rot (§11.8.1 rule 1's row 29). That is the moment a plate can silently get
+/// object to their own movement. That is the moment a plate can silently get
 /// worse, and this is what still has an opinion then.
+///
+/// **That `~132` is stale, and correcting it is a golden regeneration — which is
+/// why PR 33b left it and dated it instead.** §11.9's figure is 143 and the
+/// committed table holds 152 rows at twelve plates; that PR carried 143 into the
+/// six other places the tree repeats the number and stopped at these two, because
+/// the same string is frozen inside `flatness.txt`'s committed header. Both guards
+/// were measured, and the second is the one that decides it:
+///
+/// * changing the generator string alone fails
+///   `the_committed_table_headers_are_what_their_generators_write` with
+///   `left: "# regenerates ~132 …"` against `right: "# regenerates ~143 …"`;
+/// * changing the string **and** the committed header leaves that test green and
+///   `scripts/golden-version-rule.sh` at exit 0 — and fails
+///   `the_flatness_table_stamp_is_evidence_of_regeneration`, because
+///   `FlatnessStamp::for_rows` composes its digest over
+///   `flatness_header_body()` as well as every row:
+///   `left: "80bbcfed…"` (committed) against `right: "af89baef…"` (recomputed).
+///
+/// So the minimum correct edit is three: the generator, the header, and a re-cut
+/// stamp digest — which is regenerating the table. The **mechanism** forbids the
+/// two-file edit; the **policy** is what forbids the third file here, and it is
+/// PR 33b's: a proof whose whole product is "no golden moved" should not move a
+/// golden, even in prose, or a reviewer of PR 33c has to re-audit a golden
+/// touched inside a neutrality proof. The pair moves when `flatness.txt` is next
+/// regenerated. Dated here rather than left to rot (§11.8.1 rule 1's row 29).
 ///
 /// # Grip, on plates that are not the one it came from
 ///

@@ -14,6 +14,36 @@
 //! `the_promoted_projection_places_a_mark_where_the_private_one_did` holds a
 //! coordinate vector recorded on the commit before the promotion.
 //!
+//! # Re-establishing bit-identity, whenever this module's arithmetic is touched
+//!
+//! **The pre-promotion implementation is frozen at
+//! `ea3810c:exeviz-render/src/plates/orrery/project.rs`** and that is deliberately
+//! where it lives rather than in the tree: a control is only a control while it is
+//! frozen, git freezes that revision perfectly, and a resident copy would be
+//! reformatted, re-linted and eventually "fixed" — this PR's own mutation harness
+//! had an anchor silently reflowed by `cargo fmt` an hour after it was measured,
+//! which is the same failure one level down.
+//!
+//! The recipe, because a declination that rests on an instrument being cheap to
+//! reconstruct owes the reconstruction:
+//!
+//! ```text
+//! git show ea3810c:exeviz-render/src/plates/orrery/project.rs \
+//!     > exeviz-render/src/plates/orrery/legacy.rs
+//! # add `#[cfg(test)] mod legacy;` to plates/orrery/mod.rs, then write a test
+//! # that builds both and compares `at`, `offset_of`, `fold`, `place_unwarped`,
+//! # `place`, `warp_point` and `unfolded` bit for bit; delete both afterwards.
+//! ```
+//!
+//! It must go under `plates/orrery/` — `WARP` is `pub(super)` and `project` is
+//! private, and a copy anywhere outside `plates/` also trips
+//! `scripts/lint-wall.sh`'s §7.2.6 check. Measured on the review's own version of
+//! this control: **4,004 offsets × 7 quantities on a 91-run map covering all
+//! thirteen `ByteClass` variants, plus 5,001 inverse points and three degenerate
+//! maps, in 0.03 s** — about half a minute end to end including the rebuild. Worth
+//! doing on any change to the expressions below, and worth doing again the day a
+//! second plate is wired in (§7.16.1's cross-plate registration test).
+//!
 //! # The four stages, and where each of them lives now
 //!
 //! | stage | what | where |

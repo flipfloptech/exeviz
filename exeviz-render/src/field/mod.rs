@@ -13,6 +13,7 @@
 //! | [`hilbert`] | the curve: index → grid coordinates, **both directions** | the tapestry, promoted unchanged when the orrery became its second consumer (PR 15); the inverse arrived with cartography (PR 16) |
 //! | [`ink`] | bilinear splatting, the additive coverage buffer, the distance-estimated polyline | orrery (splat) and murmuration (streak) |
 //! | [`light`] | linear-light colour, the sRGB transfer, the encode LUT | loom |
+//! | [`sky`] | the planisphere coordinate system: the weighted offset axis and its inverse, the code-class predicate, the Shirley–Chiu square→disc, and the composer that applies the fold and the flow | the orrery, promoted unchanged when the astrograph became its second consumer (PR 33b) |
 //!
 //! # Why this is foundation and not plate
 //!
@@ -37,7 +38,14 @@
 //! are its projection stage 3, [`hilbert`] its stage 2, [`ink::splat_pixmap`]
 //! every one of its ~1.1 M stipple dots, and [`noise`]'s value noise its
 //! paper. So [`hilbert`] and the splat are covered by that plate's goldens as
-//! well as by their vectors.
+//! well as by their vectors. **Since PR 33b it is also the only consumer of
+//! [`sky`]** — every star, thunk, stipple dot, constellation edge and limb tick
+//! on that sheet is placed by [`sky::Projection`], so all four of §7.8's stages
+//! are covered by its 12 pixel goldens and 4 flatness rows. The astrograph
+//! (§7.16) is the second consumer this module was promoted *for* and it is not
+//! in the tree yet: PR 33b lands the foundation half alone, on the PR 15a
+//! pattern, so that the promotion can be proved pixel-neutral against a plate
+//! that already ships.
 //!
 //! **Cartography (§7.10) is the third, since PR 16**, and it is the first
 //! consumer of [`contour`] — every contour, coastline, offshore water line and
@@ -82,14 +90,21 @@
 //! goldens against 11. The PR plan's own list names only the transform for
 //! `field/`.
 //!
-//! Two things the orrery deliberately kept as plate code, because they are art
-//! rather than numerics and no second plate needs them: its **weighted offset
-//! axis** (a byte of code is worth 1.0 of sky and a byte of table 0.34 — that
-//! ratio is a composition decision, and §11.9 prices a shared one at 132
-//! goldens instead of 11) and its **Shirley–Chiu square→disc**, which only a
-//! round plate can use. The Hilbert *order rule* stayed in the tapestry for
-//! the same reason: three plates share the curve and none of them shares a
-//! sampling of it.
+//! Two things the orrery kept as plate code until PR 15 wrote this paragraph
+//! were the **weighted offset axis** and the **Shirley–Chiu square→disc**, "no
+//! second plate needs them" being the reason. A second plate needed them: the
+//! astrograph (§7.16) is the orrery's sky photographed rather than engraved, so
+//! both are now in [`sky`] and the paragraph's *mechanism* half is withdrawn.
+//! **Its `art` half is not, and PR 33b is the promotion that had to draw the
+//! line rather than restate it:** what moved is the axis, the class predicate,
+//! the disc map and the composer, and what stayed plate-local is the pair of
+//! weights (a byte of code is worth 1.0 of sky and a byte of table 0.34) and
+//! the fold order, both now *parameters* of the shared code. The ratio is still
+//! a composition decision and §11.9 still prices a shared one at 143 goldens
+//! instead of 11. The Hilbert *order rule* stays in the tapestry for the same
+//! reason: three plates share the curve and none of them shares a sampling of
+//! it, and [`sky`] is the third plate-shaped thing to declare its own — the
+//! order it folds at.
 
 pub mod contour;
 pub mod distance;
@@ -97,9 +112,18 @@ pub mod hilbert;
 pub mod ink;
 pub mod light;
 pub mod noise;
+pub mod sky;
 
 pub use contour::{smooth, trace, traced_and_smoothed, Curve};
 pub use distance::Nearest;
 pub use ink::{bilinear_taps, splat_pixmap, Coverage};
 pub use light::{linear_to_srgb, srgb_to_linear, Rgb, SrgbEncoder};
 pub use noise::{fold_unit, quintic, quintic_slope, smoothstep, Curl, Noise, Warp};
+// [`sky`]'s three types are deliberately **not** re-exported here. `Axis`,
+// `Projection` and `Weights` are names whose meaning is the module they came
+// from — `field::Axis` says nothing and `field::sky::Axis` says what it is —
+// and the plates already import through the submodule rather than through these
+// lines (`use crate::field::noise::Noise` is the shape, at every site but one).
+// The two free functions are re-exported because their names carry their
+// subject.
+pub use sky::{is_code_class, to_disc};

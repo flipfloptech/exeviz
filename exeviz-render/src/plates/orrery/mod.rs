@@ -737,8 +737,8 @@ impl Sky {
             RenderError::malformed("bytes.class_map.runs_b64", format!("{error}"))
         })?;
         let map = AddressMap::from_sections(&features.container.sections);
-        let axis = Axis::build(&runs, features.input.file_size);
-        let projection = Projection::new(Noise::from_seed(&seeds.layer_seed(LAYER_WARP)), WARP);
+        let axis = project::axis(&runs, features.input.file_size);
+        let projection = project::projection(Noise::from_seed(&seeds.layer_seed(LAYER_WARP)), WARP);
         let packing = packing_spans(features, &map)?;
         let field = ToneField::build(&axis, &runs, &features.bytes.entropy, &packing);
         let jitter = seeds.noise(LAYER_JITTER);

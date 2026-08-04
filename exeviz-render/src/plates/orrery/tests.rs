@@ -1,7 +1,9 @@
 //! The plate's own tests (design §7.8), under §11.8.1's six conventions.
 //!
-//! The pieces are tested where they live — [`super::project`] owns the four
-//! stages, [`super::tone`] the field, [`super::sky`] the magnitude ladder,
+//! The pieces are tested where they live — [`field::sky`](crate::field::sky)
+//! owns the four stages since §7.16.1's promotion and [`super::project`] owns
+//! this plate's two weights and its fold order, [`super::tone`] the field,
+//! [`super::sky`] the magnitude ladder,
 //! [`super::figures`] the clustering, [`super::limb`] the rim, [`super::ink`]
 //! the palette. What is tested *here* is the plate: the marks that reach the
 //! page, the caps that reach `exeviz:caps`, the engraving technique §7.8 makes
@@ -405,9 +407,15 @@ fn the_plate_describes_itself_the_way_the_design_does() {
 /// first-magnitude stars on every plate in the gallery.
 #[test]
 fn every_number_the_design_states_is_the_number_the_code_uses() {
-    // "A Hilbert fold, order 12 (4096² lattice)".
+    // "A Hilbert fold, order 12 (4096² lattice)". The side is no longer a
+    // constant beside the order — `field::sky::Projection` derives it from the
+    // order it is handed (§7.16.1's promotion) — so the second half of that
+    // sentence is read off the projection this plate builds.
     assert_eq!(project::FOLD_ORDER, 12);
-    assert_eq!(project::FOLD_SIDE, 4_096);
+    assert_eq!(
+        project::projection(crate::field::noise::Noise::from_u64(0), WARP).side(),
+        4_096
+    );
     // "a byte of code is worth 1.0 of sky and a byte of table, string or
     // padding is worth 0.34".
     assert_eq!(project::WEIGHT_CODE.to_bits(), 1.0_f64.to_bits());
@@ -722,7 +730,7 @@ fn the_comb_reads_the_entropy_curve_and_reaches_the_sheet() {
     //     offset, since the axis is weighted and `offset_of(t)` is not
     //     `t · file_size`.
     let file_size = 4_u64 << 20;
-    let axis = project::Axis::build(&[], file_size);
+    let axis = project::axis(&[], file_size);
     let windows = 512_usize;
     #[allow(clippy::cast_possible_truncation)]
     let curve = |high: core::ops::Range<usize>| EntropyCurve {
@@ -1055,20 +1063,15 @@ fn a_star_is_cut_into_a_reserve_of_ground() {
         at: (0.0, 0.0),
     };
     let sky = Sky {
-        axis: project::Axis::build(&[], 1_024),
-        projection: project::Projection::new(
+        axis: project::axis(&[], 1_024),
+        projection: project::projection(
             crate::field::noise::Noise::from_u64(1),
             crate::field::noise::Curl {
                 displacement: 0.0,
                 ..WARP
             },
         ),
-        field: tone::ToneField::build(
-            &project::Axis::build(&[], 1_024),
-            &[],
-            &EntropyCurve::empty(),
-            &[],
-        ),
+        field: tone::ToneField::build(&project::axis(&[], 1_024), &[], &EntropyCurve::empty(), &[]),
         stars: vec![star],
         stars_capped: false,
         thunks: Vec::new(),
@@ -1391,8 +1394,8 @@ fn the_warp_ladder_is_the_one_the_design_specifies() {
 #[test]
 fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
     let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
-    let projection = Projection::new(noise, WARP);
-    let flat = Projection::new(
+    let projection = project::projection(noise, WARP);
+    let flat = project::projection(
         noise,
         crate::field::noise::Curl {
             displacement: 0.0,
@@ -1469,7 +1472,7 @@ fn the_warp_turns_the_folds_straight_seam_into_a_coastline() {
 #[test]
 fn the_warp_moves_the_placement_and_not_only_the_density() {
     let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
-    let projection = Projection::new(noise, WARP);
+    let projection = project::projection(noise, WARP);
 
     let mut displacements = Vec::with_capacity(4_000);
     for step in 0..4_000_u64 {
@@ -1478,7 +1481,7 @@ fn the_warp_moves_the_placement_and_not_only_the_density() {
         // so the only difference between them is stage 3.
         let jitter = sky::cell_jitter(crate::seed::LayerNoise::from_u64(3), step);
         let warped = projection.place(t, jitter);
-        let plain = Projection::place_unwarped(t, jitter);
+        let plain = projection.place_unwarped(t, jitter);
         let (dx, dy) = (warped.0 - plain.0, warped.1 - plain.1);
         displacements.push((dx * dx + dy * dy).sqrt());
     }
@@ -1513,7 +1516,9 @@ fn the_warp_moves_the_placement_and_not_only_the_density() {
                 crate::seed::LayerNoise::from_u64(0),
                 u64::from(star.function),
             );
-            let plain = Projection::place_unwarped(axis_position(star, &sky), jitter);
+            let plain = sky
+                .projection
+                .place_unwarped(axis_position(star, &sky), jitter);
             frame.map(star.at).distance(frame.map(plain))
         })
         .collect();
@@ -1595,7 +1600,7 @@ fn a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated() {
                     .map(|step| {
                         let along = f64::from(step) / 16.0;
                         let (u, v) = warp(x, y + length * along);
-                        project::to_disc(u, v)
+                        crate::field::sky::to_disc(u, v)
                     })
                     .collect();
                 let (ax, ay) = points[0];
@@ -1627,7 +1632,7 @@ fn a_short_axis_aligned_edge_is_crinkled_and_not_merely_translated() {
         let (wx, wy) = ROUND_TWO_LADDER.displace(noise, x, y);
         (fold_unit(wx), fold_unit(wy))
     });
-    let shipped = measure(&|x, y| Projection::new(noise, WARP).warp_point(x, y));
+    let shipped = measure(&|x, y| project::projection(noise, WARP).warp_point(x, y));
 
     eprintln!(
         "orrery straightness, median bow of a 60 px axis-aligned edge / share under 2 px: \
@@ -1779,10 +1784,10 @@ fn the_warp_never_folds_the_square_over_itself() {
     let subject = Noise::from_seed(&seeds.layer_seed(LAYER_WARP));
 
     let shipped_fixed = survey("shipped flow, fixed seed", &|x, y| {
-        Projection::new(fixed, WARP).unfolded(x, y)
+        project::projection(fixed, WARP).unfolded(x, y)
     });
     let shipped_subject = survey("shipped flow, the sample's own seed", &|x, y| {
-        Projection::new(subject, WARP).unfolded(x, y)
+        project::projection(subject, WARP).unfolded(x, y)
     });
     let ladder = survey("round 2's displacement ladder", &|x, y| {
         ROUND_TWO_LADDER.displace(fixed, x, y)
@@ -1911,8 +1916,8 @@ fn the_warp_does_not_scatter_the_constellations() {
         let seeds = PlateSeeds::from_features(ID, features).expect("seeds");
         let runs = features.bytes.class_map.runs().expect("runs");
         let map = crate::address::AddressMap::from_sections(&features.container.sections);
-        let axis = project::Axis::build(&runs, features.input.file_size);
-        let flat = Projection::new(
+        let axis = project::axis(&runs, features.input.file_size);
+        let flat = project::projection(
             crate::field::noise::Noise::from_seed(&seeds.layer_seed(LAYER_WARP)),
             crate::field::noise::Curl {
                 displacement: 0.0,
@@ -1983,7 +1988,7 @@ fn the_warp_does_not_scatter_the_constellations() {
 #[test]
 fn the_fold_is_a_textured_band_and_not_a_pile_up() {
     let noise = crate::field::noise::Noise::from_u64(0x4F52_5245_5259_0001);
-    let projection = Projection::new(noise, WARP);
+    let projection = project::projection(noise, WARP);
     let mut deepest = 0.0_f64;
     let mut folded = 0_u32;
     let mut on_the_line = 0_u32;
@@ -2193,8 +2198,8 @@ fn the_star_cap_binds_at_one_function_past_it_and_not_at_it() {
         entropy_q: 2_048,
         class_tally: [0; 13],
     }]);
-    let axis = project::Axis::build(&[], 4 << 20);
-    let projection = Projection::new(crate::field::noise::Noise::from_u64(7), WARP);
+    let axis = project::axis(&[], 4 << 20);
+    let projection = project::projection(crate::field::noise::Noise::from_u64(7), WARP);
     let jitter = crate::seed::LayerNoise::from_u64(11);
 
     for (count, wanted) in [(sky::MAX_STARS, false), (sky::MAX_STARS + 1, true)] {
@@ -2371,20 +2376,15 @@ fn the_stipple_cap_answers_differently_at_two_canvas_sizes() {
 #[test]
 fn the_caps_are_reported_in_the_designs_row_order() {
     let sky = Sky {
-        axis: project::Axis::build(&[], 1_024),
-        projection: Projection::new(
+        axis: project::axis(&[], 1_024),
+        projection: project::projection(
             crate::field::noise::Noise::from_u64(1),
             crate::field::noise::Curl {
                 displacement: 0.0,
                 ..WARP
             },
         ),
-        field: tone::ToneField::build(
-            &project::Axis::build(&[], 1_024),
-            &[],
-            &EntropyCurve::empty(),
-            &[],
-        ),
+        field: tone::ToneField::build(&project::axis(&[], 1_024), &[], &EntropyCurve::empty(), &[]),
         stars: Vec::new(),
         stars_capped: true,
         thunks: Vec::new(),

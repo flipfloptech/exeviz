@@ -60,12 +60,22 @@
 //! not a hole) and the hue dither (which is sub-quantum and centred). Every
 //! luminous thing on the sheet is the measured field, moved or tone-mapped.
 //!
-//! # What is copied, and why copying is the right move here
+//! # What is copied, and what is no longer
 //!
-//! §7.16.1's promotion into `field::sky` is PR 33b and has to be proved
-//! pixel-neutral for the orrery first, so this prototype **copies** the four
-//! projection stages, the tone field, the star statistic and the clustering
-//! out of `plates/orrery/` rather than refactoring them.
+//! This paragraph used to read: "§7.16.1's promotion into `field::sky` is PR 33b
+//! and has to be proved pixel-neutral for the orrery first, so this prototype
+//! **copies** the four projection stages, the tone field, the star statistic and
+//! the clustering out of `plates/orrery/` rather than refactoring them." **PR 33b
+//! has landed and the four projection stages are no longer copied**: they come
+//! from `field::sky`, this file declares only the two weights and the fold order
+//! that §7.16.1 leaves plate-local, and the second copy §7.2.6 exists to prevent
+//! is deleted. Every recorded digest reproduced across that switch, which is what
+//! the promotion's neutrality proof rests on beside the orrery's goldens.
+//!
+//! The tone field, the star statistic and the clustering **are** still copies,
+//! because the promotion deliberately does not cover them (§7.16.1: "the
+//! promotion covers offset→disc only"), and the section headers below say which
+//! is which.
 //!
 //! # The gate
 //!
@@ -544,6 +554,7 @@ use exeviz_core::features::{
 use exeviz_render::field::hilbert;
 use exeviz_render::field::light::{srgb_to_linear, Rgb, SrgbEncoder};
 use exeviz_render::field::noise::{fold_unit, Curl, Noise};
+use exeviz_render::field::sky;
 use exeviz_render::flatness;
 use exeviz_render::plate::{
     CapReport, CostClass, FurnitureMode, Plate, RenderError, RenderOpts, RenderOutput, Tier,
@@ -555,20 +566,56 @@ use palette::convert::FromColorUnclamped;
 use tiny_skia::Pixmap;
 
 // ===========================================================================
-// Stages 1–4: the projection, copied from `plates/orrery/project.rs`
+// Stages 1–4: the projection, from `field::sky` since PR 33b
 // ===========================================================================
+//
+// **Round 6 held a second copy of all four stages and this round does not.**
+// §7.16.1's promotion has landed (PR 33b), so `Axis`, `is_code_class`,
+// `to_disc` and the fold are `field::sky`'s and this file declares only what
+// §7.16.1 leaves plate-local: the two weights and the fold order. What is still
+// copied out of `plates/orrery/` is everything the promotion deliberately did
+// **not** cover — the tone field, the star statistic and the clustering — and
+// the section headers below say so one by one.
+//
+// This is also the promotion's strongest available proof of neutrality. The
+// four items are exercised here from a second caller, at a different flow time,
+// on four subjects, and every one of the 66 digests in `PRESERVED_PANELS`, the
+// 21 rows of `CALIBRATION` and the 5 of `TONE_LADDER` reproduced unchanged
+// across the switch. A golden says the orrery's picture did not move; this says
+// the arithmetic is the same arithmetic.
 
 /// Hilbert order of the fold (§7.8 stage 2): a 4096² lattice.
+///
+/// Declared here rather than imported, because §7.16.1 makes the order a
+/// **parameter** of the shared composer for the same reason the weights are
+/// parameters — see `WEIGHT_OTHER`.
 const FOLD_ORDER: u32 = 12;
 
 /// Lattice side, `2^FOLD_ORDER`.
+///
+/// Still here because the **inverse** fold is not in the promotion: `axis_at`
+/// walks `hilbert::xy2d` backwards to ask which address is under a point, which
+/// is this prototype's own machinery and not §7.16.1's. Forward, the side comes
+/// from `sky::Projection`, which derives it from the order.
 const FOLD_SIDE: u64 = 1 << FOLD_ORDER;
 
 /// Weight of one byte of code on the offset axis (§7.8 stage 1).
 const WEIGHT_CODE: f64 = 1.0;
 
 /// Weight of one byte of table, string or padding (§7.8 stage 1).
+///
+/// **This plate declares it and `field::sky` does not know it**, which is
+/// §7.16.1's load-bearing half: the number is art that is tuned, and §11.9
+/// prices a shared one at 143 goldens against a plate's 11. The astrograph
+/// inherits the orrery's value rather than choosing its own, and that is a
+/// choice this file is making rather than a constraint it is under.
 const WEIGHT_OTHER: f64 = 0.34;
+
+/// The pair, as `sky::Axis::build` takes them.
+const WEIGHTS: sky::Weights = sky::Weights {
+    code: WEIGHT_CODE,
+    other: WEIGHT_OTHER,
+};
 
 /// §7.8 stage 3's ladder, declared here rather than imported: the astrograph
 /// draws the same *construction* on its own field (§7.16.1).
@@ -647,140 +694,9 @@ const WISP_LAYER_SHIFT: f64 = 3.1;
 /// honesty row it owes.
 const MARK_ADVECTION: u32 = 1;
 
-/// Is this byte class "code" for the purpose of stage 1's weighting?
-fn is_code_class(class: ByteClass) -> bool {
-    matches!(
-        class,
-        ByteClass::Code | ByteClass::CodeUnclaimed | ByteClass::ImportStub
-    )
-}
-
-/// §7.8 stage 1: the monotone piecewise-linear offset → sky map.
-#[derive(Debug, Clone)]
-struct Axis {
-    edges: Vec<u64>,
-    axis: Vec<f64>,
-    code: Vec<bool>,
-    file_size: u64,
-}
-
-impl Axis {
-    fn build(runs: &[ClassRun], file_size: u64) -> Self {
-        let file_size = file_size.max(1);
-        let mut edges = Vec::with_capacity(runs.len() + 2);
-        let mut code = Vec::with_capacity(runs.len() + 1);
-        let mut offset = 0_u64;
-        for run in runs {
-            if offset >= file_size {
-                break;
-            }
-            let len = u64::from(run.len).min(file_size - offset);
-            if len == 0 {
-                continue;
-            }
-            edges.push(offset);
-            code.push(is_code_class(run.class));
-            offset += len;
-        }
-        if offset < file_size {
-            edges.push(offset);
-            code.push(false);
-        }
-        edges.push(file_size);
-
-        let mut cumulative = Vec::with_capacity(edges.len());
-        let mut total = 0.0_f64;
-        cumulative.push(0.0);
-        for (index, is_code) in code.iter().enumerate() {
-            let span = (edges[index + 1] - edges[index]) as f64;
-            total += if *is_code { WEIGHT_CODE } else { WEIGHT_OTHER } * span;
-            cumulative.push(total);
-        }
-        let scale = if total > 0.0 { 1.0 / total } else { 0.0 };
-        let axis: Vec<f64> = cumulative.iter().map(|value| value * scale).collect();
-
-        Axis {
-            edges,
-            axis,
-            code,
-            file_size,
-        }
-    }
-
-    fn file_size(&self) -> u64 {
-        self.file_size
-    }
-
-    /// Stage 1 forward: file offset → axis position in `[0, 1]`.
-    fn at(&self, offset: u64) -> f64 {
-        let offset = offset.min(self.file_size);
-        let index = self
-            .edges
-            .partition_point(|edge| *edge <= offset)
-            .clamp(1, self.edges.len() - 1)
-            - 1;
-        let (lo, hi) = (self.edges[index], self.edges[index + 1]);
-        let (a, b) = (self.axis[index], self.axis[index + 1]);
-        if hi <= lo {
-            return a;
-        }
-        let fraction = (offset - lo) as f64 / (hi - lo) as f64;
-        (a + (b - a) * fraction).clamp(0.0, 1.0)
-    }
-
-    /// Stage 1 inverse: axis position → the file offset under it.
-    fn offset_of(&self, t: f64) -> u64 {
-        let t = if t.is_finite() {
-            t.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let index = self
-            .axis
-            .partition_point(|value| *value <= t)
-            .clamp(1, self.axis.len() - 1)
-            - 1;
-        let (a, b) = (self.axis[index], self.axis[index + 1]);
-        let (lo, hi) = (self.edges[index], self.edges[index + 1]);
-        if b <= a {
-            return lo;
-        }
-        let fraction = ((t - a) / (b - a)).clamp(0.0, 1.0);
-        let span = (hi - lo) as f64;
-        let step = (fraction * span) as u64;
-        (lo + step).min(self.file_size.saturating_sub(1))
-    }
-
-    /// How much of the sky the three code classes earned.
-    fn code_share(&self) -> f64 {
-        self.code
-            .iter()
-            .enumerate()
-            .filter(|(_, is_code)| **is_code)
-            .map(|(index, _)| self.axis[index + 1] - self.axis[index])
-            .sum()
-    }
-}
-
-/// Stage 4: Shirley–Chiu concentric square → disc.
-fn to_disc(u: f64, v: f64) -> (f64, f64) {
-    let a = 2.0 * u.clamp(0.0, 1.0) - 1.0;
-    let b = 2.0 * v.clamp(0.0, 1.0) - 1.0;
-    if a == 0.0 && b == 0.0 {
-        return (0.0, 0.0);
-    }
-    let quarter = core::f64::consts::FRAC_PI_4;
-    let (radius, phi) = if a * a > b * b {
-        (a, quarter * (b / a))
-    } else {
-        (b, 2.0 * quarter - quarter * (a / b))
-    };
-    (radius * libm::cos(phi), radius * libm::sin(phi))
-}
-
 /// Stage 4 inverted: a point of the unit disc → its square coordinates.
 ///
-/// Derived from [`to_disc`]'s own four cases rather than lifted from a paper:
+/// Derived from `sky::to_disc`'s own four cases rather than lifted from a paper:
 /// the published inverse assumes the opposite sign convention in the third
 /// quadrant, which is the kind of detail that shows up as a reflected quarter
 /// of the sky.
@@ -815,29 +731,34 @@ fn from_disc(x: f64, y: f64) -> (f64, f64) {
 }
 
 /// Stages 2–4, forward and backward, at a declared number of flow units.
+///
+/// Stages 2 and 4 are `field::sky`'s since PR 33b; what this struct adds is the
+/// **flow time**, which is the astrograph's own and is the reason the composer
+/// could not simply be called. `sky::Projection` runs the ladder for one unit,
+/// which is §7.8's warp; this one runs it for `units`, and the emission field is
+/// carried much further than the marks are (`FIELD_ADVECTION` against
+/// `MARK_ADVECTION`).
 #[derive(Debug, Clone, Copy)]
 struct Projection {
+    /// The shared composer at this plate's fold order, for stage 2.
+    sky: sky::Projection,
     noise: Noise,
     warp: Curl,
 }
 
 impl Projection {
+    /// The projection for one render, at `FOLD_ORDER` (§7.16.1).
+    fn new(noise: Noise, warp: Curl) -> Self {
+        Projection {
+            sky: sky::Projection::new(FOLD_ORDER, noise, warp),
+            noise,
+            warp,
+        }
+    }
+
     /// Stage 2: axis position → unit square, before the warp.
-    fn fold(t: f64, jitter: (f64, f64)) -> (f64, f64) {
-        let t = if t.is_finite() {
-            t.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let cells = FOLD_SIDE * FOLD_SIDE;
-        let scaled = t * (cells as f64);
-        let index = (scaled as u64).min(cells - 1);
-        let (x, y) = hilbert::d2xy(FOLD_ORDER, index);
-        let side = FOLD_SIDE as f64;
-        (
-            (f64::from(x) + jitter.0.clamp(0.0, 1.0)) / side,
-            (f64::from(y) + jitter.1.clamp(0.0, 1.0)) / side,
-        )
+    fn fold(&self, t: f64, jitter: (f64, f64)) -> (f64, f64) {
+        self.sky.fold(t, jitter)
     }
 
     /// The flow, run forward for `units` units of time.
@@ -870,9 +791,9 @@ impl Projection {
 
     /// All four stages: axis position → a point on the unit disc.
     fn place(&self, units: u32, t: f64, jitter: (f64, f64)) -> (f64, f64) {
-        let (u, v) = Projection::fold(t, jitter);
+        let (u, v) = self.fold(t, jitter);
         let (wx, wy) = self.flow(units, u, v);
-        to_disc(fold_unit(wx), fold_unit(wy))
+        sky::to_disc(fold_unit(wx), fold_unit(wy))
     }
 }
 
@@ -1177,7 +1098,7 @@ fn stretch_tone(tone: &[f32], chain: Chain) -> Vec<f32> {
 
 impl Field {
     fn build(
-        axis: &Axis,
+        axis: &sky::Axis,
         runs: &[ClassRun],
         entropy: &EntropyCurve,
         packing: &[PackingSpan],
@@ -1748,7 +1669,7 @@ struct Star {
 fn stars(
     features: &Features,
     map: &AddressMap,
-    axis: &Axis,
+    axis: &sky::Axis,
     projection: &Projection,
     jitter: LayerNoise,
 ) -> (Vec<Star>, bool) {
@@ -1793,7 +1714,7 @@ fn stars(
 fn thunk_positions(
     thunks: &[Thunk],
     map: &AddressMap,
-    axis: &Axis,
+    axis: &sky::Axis,
     projection: &Projection,
     jitter: LayerNoise,
 ) -> Vec<(f64, (f64, f64))> {
@@ -2577,14 +2498,11 @@ impl Sky {
             RenderError::malformed("bytes.class_map.runs_b64", format!("{error}"))
         })?;
         let map = AddressMap::from_sections(&features.container.sections);
-        let axis = Axis::build(&runs, features.input.file_size);
+        let axis = sky::Axis::build(&runs, features.input.file_size, WEIGHTS);
         // §7.16.1: the astrograph draws its own warp, from its own `"warp"`
         // layer of its own plate id. The name is the orrery's; the field is
         // not.
-        let projection = Projection {
-            noise: Noise::from_seed(&seeds.layer_seed("warp")),
-            warp,
-        };
+        let projection = Projection::new(Noise::from_seed(&seeds.layer_seed("warp")), warp);
         let packing = packing_spans(features, &map)?;
         let curve = entropy.apply(&features.bytes.entropy, seeds.noise("permute"));
         let field = Field::build(&axis, &runs, &curve, &packing, seeds.noise("dither"), chain);
@@ -6449,10 +6367,7 @@ fn main() {
                 octaves,
                 ..WARP
             };
-            let probe = Projection {
-                noise: sky.projection.noise,
-                warp: curl,
-            };
+            let probe = Projection::new(sky.projection.noise, curl);
             let report = measure_flow(&probe, 4);
             let fine = measure_flow_at(&probe, 4, 1.0 / 262_144.0);
             let (median, p99, over) = source_separation(&probe, 4, size);

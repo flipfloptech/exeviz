@@ -30,10 +30,16 @@
 //! ```text
 //! git show ea3810c:exeviz-render/src/plates/orrery/project.rs \
 //!     > exeviz-render/src/plates/orrery/legacy.rs
+//! # prepend `#![allow(dead_code)]` to legacy.rs — `cargo test` only warns, and
+//! # the board's `clippy -D warnings` refuses the file without it;
 //! # add `#[cfg(test)] mod legacy;` to plates/orrery/mod.rs, then write a test
 //! # that builds both and compares `at`, `offset_of`, `fold`, `place_unwarped`,
 //! # `place`, `warp_point` and `unfolded` bit for bit; delete both afterwards.
 //! ```
+//!
+//! That `allow` is the recipe's own argument for non-residency, legible at the
+//! point of use: a control that needs the lint wall switched off to compile is not
+//! a file this tree can keep.
 //!
 //! It must go under `plates/orrery/` — `WARP` is `pub(super)` and `project` is
 //! private, and a copy anywhere outside `plates/` also trips

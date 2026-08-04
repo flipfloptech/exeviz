@@ -3383,6 +3383,73 @@ in the harness, one in a driver script, one in the review's own wrapper; the cou
 is of the harness alone and this one is not in it. A wrapper that reports success it did
 not earn is a genre, not a bug.)*
 
+> **Discharged by PR 33c, before the plate it was needed for, and the rewrite found a
+> thirteenth defect in itself on its first run.**
+>
+> **The four clauses now come from four different structured fields, and the program is
+> specified here rather than committed** — the decision above is unchanged, and this
+> paragraph is what a clone gets instead. The harness builds with
+> `cargo test --locked -p <package> <target> --no-run --message-format=json`, so a compile
+> error is a `compiler-message` record with `level == "error"` and a build that produced no
+> test binary has **no `executable` field to run**: a mutation that does not compile cannot
+> be scored as a catch by construction rather than by a regex that looks for
+> `running N tests`. It then runs the binary itself under libtest's own JSON
+> (`--format json -Z unstable-options`, reachable on a stable toolchain with
+> `RUSTC_BOOTSTRAP=1` at **run** time — the gate is libtest's, not rustc's, so nothing is
+> compiled with an unstable flag and the board's build cache is untouched). Clause 1 is
+> then `{"type": "suite", "event": "started", "test_count": 1}` beside a `{"type": "test",
+> "name": …}` record whose name is compared for equality against a full module path
+> resolved from `--list --format json` and selected with `--exact`; clause 2 is that
+> record's `event` field; clause 3 is a `panicked at` location inside that record's own
+> `stdout` field. The suite record's `passed`/`failed` counts are compared against the
+> per-test record, because two structured fields agreeing is the cheapest available check
+> that the channel is not stuck.
+>
+> **Clause 4 is finding 33's fix and it is a declared expected panic site.** Every breaking
+> mutation names the assertion it expects to fire, as a file plus a substring of that
+> assertion's own source — a bare `file:line` would rot on the next edit — and the harness
+> resolves the anchor to a line and compares it against the `file:line` libtest handed
+> over. `to_disc` scaled in `y` and labelled a stage-3 wiring mutation now reports
+> `WRONG SITE` instead of a catch on `t=0 escapes the disc`.
+>
+> **Finding 32's fix is a `try/finally` around apply → run → restore and a second one
+> around the whole run**, so a gate refusal, any other raise, or an interrupt cannot leave
+> the tree mutated.
+>
+> **The negative self-test the second half asked for is sixteen canned cases and two stub
+> modes, and it runs before every real run.** The cases drive the judgement over
+> hand-written structured output — one per defect family, including all ten of the ones
+> above — and each declares the verdict the harness is *required* to reach: a catch at the
+> declared site, a panic at another assertion **in the same test**, a non-compiling
+> mutation, a filter that selects nothing, a substring match on another test, an
+> `#[ignore]`d test, a mutated tree that passed, a failure with no panic in it, a binary
+> that emitted no suite record, a per-test record disagreeing with the suite's counts, a
+> breaking mutation with no declared site, a panic in another file, and the review's own
+> attack from both sides — a verdict channel stuck at failure and one stuck at pass. The two
+> stub modes (`--stub-verdict=failed` and `--stub-verdict=passed`) run the **whole**
+> pipeline against those channels with the build and the binary stubbed, so every anchor is
+> applied to the real tree and restored, and the pass condition is that the run **fails**.
+> It does, in both directions — and the honest half is that the *site* check does not catch
+> a stuck-at-failure channel that knows the declared site, which is why PR 33b's two
+> neutral controls stay in the list: they are the only rows that fail there.
+>
+> **Proved by re-running PR 33b's twenty-one mutations and two controls under the rewrite:
+> 21 caught, 2 neutral controls green, no problems, in 10m49s** on the documented box, with
+> every quoted message reproducing the citation in the test that carries it. That is also a
+> second measurement of those citations, which is the cheapest use a rewritten instrument
+> can be put to.
+>
+> **The thirteenth defect is the site check's own and it is the two-spellings hazard
+> again.** The first run resolved each declared site against the *pristine* file and
+> compared it against a panic reported in the *mutated* one, so every mutation whose edit
+> was not line-for-line the same length reported `WRONG SITE` off by exactly the edit's line
+> delta — eight of twenty-one, at −4 to +3 lines — while the thirteen whose edits happened
+> to preserve the line count passed. Two coordinate systems for one file, kept in step by
+> nothing, inside the clause built to check that two things are the same one. The anchor is
+> now resolved in the tree that panicked. **A guard's first run is a measurement of the
+> guard**, and this one cost four minutes because the eight failures were a legible
+> pattern rather than a wrong answer.
+
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 
 A CI script enforces golden↔version coupling in both directions, with an ownership rule that accounts for upstream inputs.

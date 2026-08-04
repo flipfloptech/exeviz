@@ -3308,11 +3308,21 @@ mutation testing again for the second plate and for the cross-plate registration
 **The diagnosis, which is one sentence and not a list of symptoms.** The harness makes a
 four-clause claim — *this named test ran; it failed; it failed by assertion; and the
 failure was caused by the edit* — and it establishes clauses 1 to 3 by **scraping
-human-readable `cargo test` output**, one regular expression per clause. Eleven defects
-were found in it across four review passes; four of them (a substring name match, a
-non-compiling mutation scored as a catch, a mutation of the test rather than of the
-mechanism, an `#[ignore]`d test reported as passing) are that one design decision paying
-out, and each cost exactly one more regex. Clause 4 is never attempted at all.
+human-readable `cargo test` output**, one regular expression per clause. Ten defects
+were found in it across four review passes; **three** of them (a substring name match, a
+non-compiling mutation scored as a catch, an `#[ignore]`d test reported as passing) are
+that one design decision paying out, and each cost exactly one more regex. Clause 4 is
+never attempted at all.
+
+A fourth — a mutation of the test rather than of the mechanism — was listed here as a
+scraping defect in the first draft of this subsection and **is not one**, which is worth
+correcting rather than quietly dropping, because the size of that family is the
+load-bearing quantity in this diagnosis. It was repaired by *source inspection*
+(`text.find("\nmod tests {")` against the anchor's own offset, plus a path check), that
+guard's body contains no regular expression and reads no command output, and structured
+output would not have prevented it. It belongs with findings 32 and 33 below, in the group
+this section says the rewrite will **not** fix — so an author scoping the rewrite off the
+paragraph above scopes one item too wide.
 
 **The repair has two halves and neither is optional.** Take clauses 1 to 3 from
 structured output — `cargo test --message-format=json`, or `cargo nextest` — so the event,
@@ -3367,9 +3377,11 @@ artifact under design rather than disclosed limits of the apparatus.
 
 *(One datum on the shape of the family, since it argues against reading it as one
 program's flaw: the review's own board wrapper reported a gate refusal eight times and
-exited 0 having run nothing, on a bad `sed`. That is the eleventh instrument defect
-recorded in this PR and the first belonging to a reviewer rather than to an author. A
-wrapper that reports success it did not earn is a genre, not a bug.)*
+exited 0 having run nothing, on a bad `sed`. That is the **twelfth** instrument defect
+recorded in this PR and the first belonging to a reviewer rather than to an author — ten
+in the harness, one in a driver script, one in the review's own wrapper; the count above
+is of the harness alone and this one is not in it. A wrapper that reports success it did
+not earn is a genre, not a bug.)*
 
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 

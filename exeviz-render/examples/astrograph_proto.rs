@@ -79,6 +79,301 @@
 //!   plateaus**, a plateau being a pixel whose 3 × 3 luminance neighbourhood
 //!   spans less than the two sRGB codes this document already uses as the
 //!   boundary of what a reader can see.
+//!
+//! # Round 4: what a photograph is, measured against photographs
+//!
+//! Round 3's sheets read as astrophotography on two subjects and as marbled
+//! ink on two. The brief for this round was "make it read more like a Hubble
+//! photograph", and the method was to stop arguing from memory: three press
+//! images from the ordinary catalogue — the 2015 Pillars of Creation, the
+//! Carina panorama, the Lagoon — were measured with the same instruments the
+//! prototype turns on itself, and **the measurement contradicted the diagnosis
+//! everyone including the author started from.**
+//!
+//! ## The five things the references say, in numbers
+//!
+//! | | the references | round 3 |
+//! |---|---|---|
+//! | Oklab lightness p5 / p50 / p95 | 0.24–0.35 / 0.43–0.53 / 0.54–0.80 | **0.07 / 0.24 / 0.96** |
+//! | Oklab chroma, median | 0.043–0.098 | **0.006–0.012** |
+//! | condition C, over the lit frame or disc | **0.34–1.83%** | 19.6–40.5% |
+//! | share within 1 code of maximum, any channel | ~0 | 0.00–2.76% |
+//! | share unlit (under 8 codes of luminance) | ~0 (99–100% lit) | 7–45% |
+//!
+//! The reference figures are taken at 1,280 px, which is the size the press
+//! images are published at; the plate's are taken on the disc at 2048². Condition
+//! C is resolution-dependent, so the comparison is repeated in the notes with
+//! both downscaled to the same 1,280 px, where the references read 0.34–1.83%
+//! and round 4's four sheets read **14.2–33.3%**. That factor of eight to a
+//! hundred is the honest measure of the distance still to go, and it is
+//! structure rather than tone or colour: on lightness and on the p95 of chroma
+//! the sheets now sit *inside* the references' distribution.
+//!
+//! **A press image is mid-toned, with no black and no white in it, and it is
+//! more colourful than round 3 was — at the median, by a factor of four to
+//! eight.** Round 3's sheet is the opposite of what everyone calls it: not
+//! over-saturated but *under*-saturated over most of its area, because a fifth
+//! of the disc was at literally zero chroma from being black, and the colour
+//! was confined to the narrow band where there was any light at all. The
+//! high-contrast tone chain is the cause of both, and it was the first thing
+//! fixed.
+//!
+//! ## What was wrong, and what each repair was worth
+//!
+//! 1. **The filmic shoulder was applied per channel** ([`Shoulder`]). `1 −
+//!    exp(−x)` is concave, so it compresses a large channel harder than a small
+//!    one and drives any bright coloured pixel toward white. Round 3's
+//!    `kernel32` highlight decile measures mean sRGB saturation **0.032**
+//!    against **0.547** at the median, with 88.8% of it flat to within two
+//!    codes — a bleached, structureless slab that a clipping counter cannot
+//!    see, because only **0.01%** of that disc is actually within a code of
+//!    maximum. On `bat` the same curve pins two channels at maximum and the
+//!    lobe comes out as a slab of one saturated cyan instead. The repair is to
+//!    curve **luminance** and put the chroma back at the ratio the curve
+//!    changed, desaturating only as far as the display gamut forces, in closed
+//!    form. It also *strengthens* §7.16.4: the final luminance is now exactly a
+//!    monotone function of the composited light whatever the hue, where the
+//!    per-channel curve made it hue-dependent.
+//! 2. **The tone chain was far too contrasty** ([`BRIGHT_EXPONENT`] 5.60 →
+//!    2.40, [`EMISSION_GAIN`] 3.20 → 0.75, swept as pictures against the
+//!    reference percentiles in the `dose` mode).
+//! 3. **Two thirds of the sheet was blurred emission** ([`CORE_WEIGHT`] 0.35 →
+//!    0.70 against [`HAZE_WEIGHT`]), and a blur mixes *hue* across space, which
+//!    is the other half of why the colour read as two territories of paint.
+//!    Some of it is kept, because the haze is also the only thing on the sheet
+//!    that makes gas glow.
+//! 4. **The palette's two ends were one chroma** ([`Palette`]): rust at 0.132
+//!    and a pale cyan at 0.045, against round 3's teal at 0.11, which is above
+//!    the p95 of two of the three references. The argument for unequal chroma
+//!    is in [`Palette`]'s own docs and it turns on chroma carrying no
+//!    measurement here.
+//! 5. **The extinction §7.16.3 unlocked in round 3 was barely spent**
+//!    ([`DUST_DEPTH`] 3.6 → 7.5). This is the one lever that makes brightness
+//!    and hue *covary* the way they do in every reference frame, where the cold
+//!    dense material is a silhouette and not a bright warm band.
+//! 6. **The disc was not full-bleed**, which §7.16.7's own *Authored* list has
+//!    required since it was written. [`DISC_RADIUS`] 0.43 → **0.75**, swept
+//!    (0.43 / 0.50 / 0.575 / 0.675 / 0.7071 / 0.75 / 0.85) rather than argued:
+//!    0.75 is the smallest radius at which neither the rim nor §7.16.3's
+//!    boundary fold is inside the frame. It costs **43% of the disc and 43% of
+//!    the stars**, which is a bandwidth cost and is declared as one.
+//! 7. **The stars were a uniform glitter** ([`Stars`]): a 0.72 px core is
+//!    narrower than the instrument being imitated, the Moffat wings were too
+//!    steep and too short to be visible at viewing size, and the magnitude
+//!    ladder was linear enough in the rank to put the median star at 27% of
+//!    full scale. And they now carry **colour from a measurement the plate
+//!    already has** — the ramp at the entropy of the star's own offset, at an
+//!    authored amplitude, which costs nothing in luminance because the ramp is
+//!    normalised to unit luminance.
+//! 8. **There was no veiling glare** ([`add_glare`]), which every real
+//!    telescope image has. It is a photographic effect and not a datum, and it
+//!    is declared as such.
+//! 9. **The grain was invisible** ([`GRAIN_AMPLITUDE`] 0.0016 → 0.0075), and a
+//!    photograph has noise in it. §7.2.1 corollary 1 exempts uniform ground
+//!    texture by name; this stays inside the exemption and is reported under
+//!    §11.8.1 rule 6, because grain improves condition C without removing
+//!    anything.
+//!
+//! ## The two instruments round 4 added, and the two it weakened
+//!
+//! [`spearman_at`] measures **§7.16.4's surviving claim** rather than asserting
+//! it. Round 3 said every step of its chain was monotone in the measured tone;
+//! that is true of the per-pixel steps and **false of the haze**, which is a
+//! spatial average, so the claim was never exactly true of any round from 2 on.
+//! Measured on the field alone the rank correlation is 0.9888 with the haze,
+//! 0.9874 with round 4's glare added, and 1.00000 with neither — so the glare
+//! costs an eighth of what the haze already cost, which is the argument for
+//! keeping it.
+//!
+//! [`highlight_colour`] measures the bleach, because the obvious instrument — a
+//! count of clipped pixels — reports **no defect at all** on the sheet whose
+//! right lobe is a white slab.
+//!
+//! **Condition C got worse and most of that is the instrument.** The crop
+//! magnifies the field 1.74×, so the same structure covers three times the
+//! pixels and more of the disc sits inside a two-code neighbourhood; C is
+//! already known to be resolution-dependent (6.71% at 512², 27.43% at 2048² on
+//! one round-3 sheet). Every round-4 C is therefore quoted twice, at the shipped
+//! crop and at round 3's disc radius, and once more with the grain suppressed.
+
+//! # Round 5: the structural gap, and what it is made of
+//!
+//! Round 4's sheets are tonally inside the reference distribution and
+//! structurally nowhere near it — condition C at matched pixel dimensions reads
+//! 0.34–1.83% on three press images and 14.2–33.3% on round 4's four sheets.
+//! Round 5 went after that difference with four structural moves, **three of
+//! which its own measurements rejected**, and re-ran the seeded field that round
+//! 3 declined on a measurement round 4 voided. It ships nothing: the deliverable
+//! is `gallery/v2/decision/`, four panels a subject, for a decision made by eye.
+//!
+//! ## The finding, in one sentence
+//!
+//! **The only source of local contrast this plate has is its global contrast.**
+//! A real nebula is turbulent at every scale, so it can be narrow in tone *and*
+//! rich in structure; this plate's emission is a smooth measured field carried by
+//! a smooth flow, so a narrow tonal band is a flat one. Everything below is a
+//! consequence.
+//!
+//! ## Adopted
+//!
+//! * **Intermittency** ([`BRIGHT_EXPONENT`] 2.40 → 5.00, [`EMISSION_GAIN`] 0.75 →
+//!   1.75). A steeper *monotone* transfer concentrates the bright material and
+//!   leaves the rest faint. C falls from 21.40 to 16.18 on `kernel32` and 19.17 to
+//!   9.97 on `ls` at 1024²; the cost is a 95th percentile of 217 codes against the
+//!   references' 99–188, and the ordering (below).
+//! * **The ramp's cool end** 197° → 172°. Our chroma *maximum* is 0.092 against
+//!   the references' 0.154–0.171, so the top end never overshot — the middle
+//!   undershot, and a saturated pixel against a near-neutral surround reads as
+//!   electric. Two colours and one straight stretch still, so §7.16.5 is untouched.
+//!
+//! ## Rejected, each by its own measurement
+//!
+//! * **An additive emission floor** ([`EMISSION_FLOOR`], now 0.0). The one
+//!   operation that provably cannot cost the ordering anything, and it *flattens*
+//!   the sheet: C 16.18 → 26.96 on `kernel32` at a floor of 0.055, because a
+//!   pedestal compresses the relative contrast of everything standing on it.
+//! * **A steeper absorption transfer** ([`DUST_EXPONENT`], stays 2.4). At the
+//!   dusty end the exponent does nothing, so all a steeper one can do is remove
+//!   absorption from the middle of the ramp — which is where the structure is.
+//! * **A finer transport spectrum** (the `spectra` mode). The premise was that the
+//!   fine octaves barely fold; the *shear* goes as `(persistence × lacunarity)^n =
+//!   1.86^n`, so the finest octave dominates the folding by six to one. Every finer
+//!   spectrum folds for real — 1.02% of the square at persistence 0.90 and 11.62%
+//!   at six octaves, **after refining the estimator's step 64×** — and a folded map
+//!   throws caustics, which is §7.8's rejected warp and §7.2.1 corollary 1's
+//!   forbidden band. **The spectra that look more like gas are the ones that fold.**
+//!
+//! ## The seeded field, re-measured
+//!
+//! Round 3 declined it because it moved a median of 10 sRGB codes and changed the
+//! gate almost nothing — on a sheet with median Oklab chroma 0.006–0.012 and a
+//! fifth of its disc at zero chroma. On round 4's chain the same noise moves a
+//! median of **21** codes over **97.1%** of the disc and takes C from 35.28% to
+//! 23.38%, where on round 3's chain it made C *worse*. Swept over amplitudes
+//! 1.4–7.0, so it is a fact about the noise and not about one setting.
+//!
+//! **And condition C is exactly the instrument that cannot support that
+//! conclusion** (§11.8.1 rule 6): round 4 moved C fifteen points with *grain*
+//! alone. By eye the seeded field buys a soft mottle where the smooth interiors
+//! were — real, modest, much less than a halving of C sounds, and no change at all
+//! to the large-scale swirl topology. The declaration it would need is drafted in
+//! `docs/DESIGN.md` as **proposed, not adopted**.
+//!
+//! ## What it cost the ordering
+//!
+//! The intermittency is monotone and the integral alone still measures ρ =
+//! 1.00000. The composite fell from 0.98878 to **0.96400** with the haze, because
+//! **a blur's reordering scales with the contrast it blurs across** — so a blur's
+//! cost to an ordering claim is not a constant of the blur. §11.8.1 rule 1's row
+//! 22, and the fourth time in that table a replacement claim has needed replacing.
+
+//! # Round 6: the last structural round, and two honest failures
+//!
+//! Round 6 built the instrument five rounds were flown without, then tried the
+//! one structurally different idea left inside the rules, and **ships no pixel
+//! change**: the shipped sheet is round 5's, byte for byte. Both of those are
+//! results rather than an absence of one.
+//!
+//! ## The instrument — `gallery/shape.py`
+//!
+//! Condition C counts pixels whose 3 × 3 luminance neighbourhood spans under two
+//! sRGB codes. It moved fifteen points on round 4's grain and halved on round 5's
+//! seeded noise, in neither case because a defect was removed. What it cannot see
+//! at all is the defect that is there: **the shape of the iso-luminance
+//! contours.** The new statistic takes the isophote curvature `|k|` at an explicit
+//! ladder of scales `s` and reports the dimensionless `|k|·s`. Its controls are
+//! the point of it — an analytic laminar field reads slope **+1.29**, white noise
+//! **+0.06**, and the three reference photographs **+0.14 to +0.16**, agreeing
+//! with one another to 0.02. The references therefore occupy a band with **two**
+//! sides, which is the property condition C never had.
+//!
+//! **What it says: the structural deficit is confined to the finest two octaves.**
+//! At `s` ≥ 8 px this plate's contours are as convoluted as a press image's; at
+//! `s` = 2–4 px they are a third to a half as convoluted. Round 5's
+//! source-separation measurement had already located the same defect at the same
+//! scale from the other end — the field is stirred until adjacent pixels sample
+//! material 1.78 px apart, so its finest octave arrives as aliasing.
+//!
+//! It is blind to posterisation (round 1's camouflage disc scores *better* than
+//! round 5), so it and condition C are a pair and neither is usable alone.
+//!
+//! ## Perspective — built, argued into the rules, and rejected by the picture
+//!
+//! Rounds 2–5 marched eight **parallel** slabs, so a pixel sampled the same point
+//! of the disc at every depth and the sheet was one medium at one scale.
+//! [`CONVERGENCE`] makes the bundle a pinhole one; §7.16.3's amendment argues it
+//! is inside the "one field at several depths" limit, and the marks do not move
+//! because a mark's reference plane is its own plane. At zero convergence the
+//! render is round 5's **bit-identical**, asserted by the `converge` mode.
+//!
+//! **It is a zoom blur, and the reason is round 3's spacing finding in the radial
+//! direction.** The stack's layers are 0.985 correlated — that is what makes eight
+//! of them read as one medium — and perspective displaces near-identical layers
+//! radially by `r·c/(L−1)`, which is **26 px at the corner of a 1024² frame** at a
+//! convergence of 0.25 over eight slabs. Eight near-copies summed along a radial
+//! line is a comb; 32 slabs turn the comb into a continuous radial smear and
+//! destroy the tangential structure instead. Keeping the offset under a filament
+//! needs of the order of eighty slabs, at ten times the per-pixel cost of a plate
+//! already an order of magnitude over budget.
+//!
+//! **Both image statistics preferred the blur** — condition C from 16.12% to
+//! 11.28%, and the new statistic's summary slope from +0.23 to +0.02, *toward* the
+//! references. The new statistic's **ladder** was right (fine curvature up, coarse
+//! curvature down, which is what a radial smear is); the number summarising the
+//! ladder was not. That is §11.8.1 rule 1's row 23 and rule 6's third catch on
+//! this plate.
+//!
+//! ## Supersampling — built, measured, and not worth its cost
+//!
+//! [`SUPERSAMPLE`] resolves the field four times per pixel per slab. It moves the
+//! sheet by a **median of 0 sRGB codes** at 1024² and at 2048². The aliasing is
+//! *between* pixels, not inside them, and the transport grid is bilinear over
+//! two-pixel cells, so there is no sub-pixel structure in the position map to
+//! sample. **Sampling more finely cannot recover structure the sampling never
+//! had.**
+//!
+//! ## The verdict the round exists to produce
+//!
+//! Four mechanisms were measured against the fine-scale deficit — perspective,
+//! supersampling, the haze balance, and round 5's seeded noise — and **none moves
+//! it by more than 5% against a factor-of-two shortfall.** The plate's coarse
+//! structure and its fine structure are bought with the same knob: the flow must
+//! stir far enough to make filaments at all, and that same stirring pushes the
+//! finest octave below the pixel. It is the same shape of finding as round 5's
+//! "the references are narrow in tone *and* rich in structure and this plate
+//! cannot be both", one level down, and it is the plate's honest identity rather
+//! than a tuning problem.
+
+// ===========================================================================
+// A note on the sweep modes
+// ===========================================================================
+//
+// `flow` / `stack` — rounds 2 and 3's flow and layer-spacing measurements.
+// `r4`             — round 4's ladder, one change at a time (see `round4_ladder`).
+// `dose`           — the tone chain against the reference percentiles.
+// `mix`            — the sharp/haze/chroma balance.
+// `dust`           — the extinction depth.
+// `psf`            — the star profile.
+// `grain`          — the grain, with rule 6's control on it.
+// `crop`           — the full-bleed sweep, with what each crop costs in data.
+// `tone`           — the ordering, stage by stage.
+// `driver`         — §7.16.6's calibration table on round 4's ramp.
+// `gate` (default) — A, B and C on the plate and both controls, both lanes.
+//
+// Round 5's:
+// `intermit`       — the emission transfer's steepness and floor.
+// `dustexp`        — the absorption transfer's shape.
+// `spectra`        — the transport's spectrum, folding measured before rendering.
+// `hue`            — the ramp's cool end against the mid-ramp chroma.
+// `wisp`           — the seeded field's amplitude.
+// `decide`         — the four configurations, every instrument on each.
+//
+// Round 6's:
+// `converge`       — the ray bundle's convergence and reference plane.
+// `combs`          — the comb's amplitude against convergence and slab count.
+// `resolve`        — field samples per pixel, against round 5 bit for bit.
+//
+// The level-set statistic is `gallery/shape.py`, which reads finished PNGs.
 
 use exeviz_core::features::{
     BinaryFormat, ByteClass, CallTarget, ClassRun, EntropyCurve, Features, Function, Thunk,
@@ -354,10 +649,6 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(noise: Noise) -> Self {
-        Projection { noise, warp: WARP }
-    }
-
     /// Stage 2: axis position → unit square, before the warp.
     fn fold(t: f64, jitter: (f64, f64)) -> (f64, f64) {
         let t = if t.is_finite() {
@@ -555,12 +846,110 @@ const EQ_BINS: usize = 2048;
 /// back underneath it, so the sheet runs from a blazing core to a faint wisp
 /// rather than sitting in the middle. Monotone, like everything else in the
 /// chain.
-const BRIGHT_EXPONENT: f64 = 5.60;
+///
+/// **Round 3 held this at 5.60 and that is the single number the round-4
+/// measurement indicts.** At 5.60 the sheet's Oklab lightness runs p5 0.067 /
+/// p50 0.237 / p95 0.956 — a fifth of the disc at literally zero chroma
+/// because it is black, and a bright tail against the top of the scale — where
+/// three Hubble press images measured the same way run p5 0.24–0.35 / p50
+/// 0.43–0.53 / p95 0.54–0.80. **A press image is mid-toned with no black and
+/// no white in it**; round 3 is a high-contrast sheet with the colour confined
+/// to the narrow band where there is any light at all, which is most of why
+/// the colour reads as two territories of paint. The `dose` mode sweeps the
+/// exponent against the gain, because they are one decision: the exponent says
+/// where the field's own distribution sits and the gain says how far into the
+/// shoulder it is driven.
+///
+/// **Round 4 chose 2.40 to match the references' lightness percentiles and round
+/// 5 raises it to 5.00, which is a correction to round 4 rather than a
+/// refinement of it.** Matching the percentiles was the wrong target *on its
+/// own*: the references are simultaneously **narrow in tone and rich in fine
+/// structure**, and this plate cannot be both, because its only source of local
+/// contrast is its global contrast — the field is smooth, so a narrow tonal band
+/// is a flat one. Measured, on the `intermit` sweep with the gain compensating to
+/// hold the median:
+///
+/// | exponent | 2.40 | 3.60 | **5.00** | 6.50 | 8.00 |
+/// |---|---|---|---|---|---|
+/// | condition C, `kernel32` | 21.40 | 18.28 | **16.18** | 14.56 | 13.85 |
+/// | condition C, `ls` | 19.17 | 13.91 | **9.97** | 7.27 | 5.57 |
+/// | median luminance, `ls` | 96 | 86 | **72** | 58 | 48 |
+///
+/// C improves monotonically and the median falls monotonically, so the choice is
+/// where to stop: 5.00 is the last point at which both subjects' medians are
+/// still inside the references' 70–103, and it buys **a quarter of `kernel32`'s
+/// flatness and half of `ls`'s**. What it costs is the 95th percentile, 218
+/// against the references' 99–188 — a brighter top end than a press image has.
+/// That trade is argued in the notes rather than hidden: it is the round's
+/// central finding that this plate can have the references' tonal *distribution*
+/// or their *structure* and not both.
+const BRIGHT_EXPONENT: f64 = 5.00;
+
+/// Round 3's exponent, kept as the control the sweep is read against.
+const ROUND3_EXPONENT: f64 = 5.60;
+
+/// Round 4's, kept for the same reason: round 5 sweeps *past* it, and a sweep
+/// whose starting point cannot be re-rendered is a sweep with a remembered
+/// origin (§11.8.1 rule 1).
+const ROUND4_EXPONENT: f64 = 2.40;
+
+/// Where the emission floor sits after the stretch, as a fraction of full
+/// scale.
+///
+/// **Round 5's intermittency pair, and this is the half that keeps the faint sky
+/// faint rather than absent.** A steeper exponent concentrates the bright
+/// material into knots, which is what the references look like — but a power law
+/// takes the *low* end to zero as well, and the references' faint sky is not
+/// zero: the 2015 Pillars' 5th percentile of lightness is Oklab **0.286**, a
+/// slate-blue you can see stars against, not black. So the transfer is
+/// `floor + (1 − floor) · x^k` and not `x^k`.
+///
+/// **Adding a constant is the one operation that cannot cost §7.16.4 anything**:
+/// it is strictly increasing with slope 1, so the field→luminance ordering is
+/// preserved exactly and the Spearman correlation does not move at all. It is
+/// also arguably more faithful than crushing to zero, because the tone field
+/// itself has a floor — `NEBULA_FLOOR` 0.055 and `PAD_TONE` 0.012 — and a
+/// transfer that renders 0.012 as pure black is claiming an absence the data
+/// does not report. It carries no spatial claim: one number everywhere.
+///
+/// **It is nevertheless zero, because its own measurement rejected it.** A
+/// pedestal under the field compresses the *relative* contrast of everything
+/// standing on it, so the local span in sRGB codes shrinks and more of the disc
+/// falls inside condition C's two-code neighbourhood: at exponent 5.00 a floor of
+/// 0.055 takes C from **16.18% to 26.96%** on `kernel32` and from **9.97% to
+/// 27.42%** on `ls`, and 0.10 takes them to 35.33%. The picture goes with the
+/// number — hazier, and less like a photograph, not more. The two floors stay in
+/// the `intermit` sweep as the control for a change this round proposed and its
+/// own instrument declined.
+const EMISSION_FLOOR: f64 = 0.0;
+
+/// The tone chain's swept parameters, so the sweep is one process.
+#[derive(Debug, Clone, Copy)]
+struct Chain {
+    /// [`BRIGHT_EXPONENT`], or round 3's, or a sweep point between them.
+    exponent: f64,
+    /// [`EMISSION_FLOOR`].
+    floor: f64,
+}
+
+impl Chain {
+    const SHIPPED: Chain = Chain {
+        exponent: BRIGHT_EXPONENT,
+        floor: EMISSION_FLOOR,
+    };
+
+    /// Round 4's chain, which had no floor — the control for round 5's pair.
+    const ROUND4: Chain = Chain {
+        exponent: ROUND4_EXPONENT,
+        floor: 0.0,
+    };
+}
 
 /// Every step of the tone chain is monotone in the measured tone, so a
 /// brighter place on the orrery is a brighter place here (§7.16.4's row, with
 /// "bin for bin" read as the ordering it is there to defend).
-fn stretch_tone(tone: &[f32]) -> Vec<f32> {
+fn stretch_tone(tone: &[f32], chain: Chain) -> Vec<f32> {
+    let (exponent, floor) = (chain.exponent, chain.floor.clamp(0.0, 0.5));
     let mut sorted: Vec<f32> = tone.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     if sorted.is_empty() {
@@ -600,7 +989,7 @@ fn stretch_tone(tone: &[f32]) -> Vec<f32> {
             let bin = (bin as usize).min(EQ_BINS - 1);
             let equalised = cdf[bin] + fraction * (cdf[bin + 1] - cdf[bin]);
             let mixed = (1.0 - EQ_MIX) * stretched + EQ_MIX * equalised;
-            libm::pow(mixed.clamp(0.0, 1.0), BRIGHT_EXPONENT) as f32
+            (floor + (1.0 - floor) * libm::pow(mixed.clamp(0.0, 1.0), exponent)) as f32
         })
         .collect()
 }
@@ -612,6 +1001,7 @@ impl Field {
         entropy: &EntropyCurve,
         packing: &[PackingSpan],
         dither: LayerNoise,
+        chain: Chain,
     ) -> Self {
         let file_size = axis.file_size();
         let (entropy_lo, entropy_hi) = entropy_range(entropy);
@@ -661,7 +1051,7 @@ impl Field {
 
         let total: f64 = tone.iter().map(|value| f64::from(*value)).sum();
         let mean_tone = total / (TONE_BINS as f64);
-        let bright = stretch_tone(&tone);
+        let bright = stretch_tone(&tone, chain);
         Field {
             tone,
             bright,
@@ -729,9 +1119,22 @@ impl Field {
 // ===========================================================================
 
 /// Lightness of the emission ramp, in Oklch (§7.16.6's own figure).
+///
+/// **It is very nearly inert on this plate and the reason is worth stating,
+/// because it is what makes round 4's palette change cost nothing under
+/// §7.16.4.** Every entry of the ramp LUT is divided by its own luminance
+/// ([`HueRamp::shaped`]), so the emission's luminance is the *field* and the
+/// ramp contributes only a direction in colour. Changing the ramp's lightness
+/// therefore cannot change how bright any pixel is; it changes only which
+/// colours the gamut mapper can reach at a given chroma. Measured: the shipped
+/// sheet re-rendered at ramp lightness 0.50 and 0.74 differs from 0.62 by a
+/// median of 0 sRGB codes.
 const RAMP_LIGHTNESS: f64 = 0.62;
 
 /// Chroma of the emission ramp, in Oklch. **Authored** (§7.16.5).
+///
+/// Round 3 held one chroma for both ends. Round 4 gives the two authored
+/// colours their own chroma — see [`Palette`] — and this is the warm end's.
 const RAMP_CHROMA: f64 = 0.11;
 
 /// Hue of the ramp's low end — a deep red, in the manner of Hα.
@@ -739,6 +1142,118 @@ const RAMP_HUE_LOW: f64 = 25.0;
 
 /// Hue of the ramp's high end — a teal.
 const RAMP_HUE_HIGH: f64 = 195.0;
+
+/// One end of the emission ramp: an authored Oklch colour (§7.16.5).
+#[derive(Debug, Clone, Copy)]
+struct RampEnd {
+    lightness: f64,
+    chroma: f64,
+    hue: f64,
+}
+
+/// The two authored colours the ramp runs between.
+///
+/// **Round 4 gives the two ends different chroma, and that is a decision that
+/// has to be argued rather than taken.** §7.16.5 permits "two chosen colours
+/// and a stretch between them"; round 3 read that as two *hues* at one chroma,
+/// which is a narrower reading than the words, and the straight-Oklab mix it
+/// then shipped already varies chroma along the ramp anyway — from 0.11 at
+/// each end down to 0.004 in the middle, because a segment between two nearly
+/// opposite hues passes close to the neutral axis. So chroma was never
+/// constant on this plate; round 3's constant was the constant at the *ends*.
+///
+/// What round 4 changes is that the two ends are no longer required to be
+/// equally colourful. The licence for that is narrow and specific: **chroma
+/// carries no measurement on this plate.** Brightness is the tone field
+/// (§7.16.4) and hue is the entropy field (§7.16.2); chroma is authored
+/// throughout, which is exactly why §7.16.5 declares the palette authored. A
+/// viewer who reads "more colourful" as "more of something" is reading
+/// something the plate never claimed at either end, and the *ordering* of the
+/// two channels that do carry measurements is untouched — hue is still one
+/// monotone map of window entropy, and the ramp is still one straight line in
+/// Oklab between two fixed colours.
+///
+/// The numbers come from the reference photographs rather than from taste.
+/// Three Hubble press images (the 2015 Pillars, the Carina panorama, the
+/// Lagoon) measured in Oklab have **mean chroma 0.041–0.110 with a p95 of
+/// 0.069–0.129**, and the warm end of every one of them is more colourful than
+/// the cool end: the pillars are rust and ochre at 20–60° and the surrounding
+/// gas is a *pale* blue-green whose chroma is a third of that. Round 3's
+/// constant 0.11 is above the p95 of two of the three references at both ends,
+/// which is why its teal reads as poster paint.
+#[derive(Debug, Clone, Copy)]
+struct Palette {
+    low: RampEnd,
+    high: RampEnd,
+}
+
+impl Palette {
+    /// Round 4's: a deep rust at the cold end, a pale cyan-white at the hot
+    /// one. Hue 34° rather than 25° because the references' warm tone is ochre
+    /// rather than crimson, and 197° at a third of the chroma because theirs is
+    /// a pale gas and not a dye.
+    const SHIPPED: Palette = Palette {
+        low: RampEnd {
+            lightness: RAMP_LIGHTNESS,
+            chroma: 0.132,
+            hue: 34.0,
+        },
+        high: RampEnd {
+            lightness: RAMP_LIGHTNESS,
+            chroma: 0.045,
+            // **Round 5: 172° rather than round 4's 197°, and the reason is the
+            // *middle* of the ramp rather than this end of it.** Measured
+            // against the references, this plate's chroma distribution is
+            // sharply peaked near neutral with a thin tail: `kernel32` reads
+            // p25/p50/p95 of 0.019/0.028/0.081 where the Pillars read
+            // 0.030/0.043/0.077 and Carina 0.029/0.050/0.107, and our *maximum*
+            // is 0.092 against their 0.154–0.171. So the top end never
+            // overshot; the middle undershot, and a saturated pixel against a
+            // near-neutral surround is what reads as electric.
+            //
+            // The straight Oklab segment's closest approach to the neutral axis
+            // is set by how nearly opposite the two hues are: at 163° apart it
+            // passes 0.010 from neutral and two thirds of the ramp is nearly
+            // grey. At 138° apart it passes **0.024**, and the sheet's median
+            // chroma rises from 0.020 to 0.023 on `kernel32` and from 0.013 to
+            // 0.019 on `ls`. It is still exactly two authored colours and one
+            // straight stretch, so §7.16.5 needs nothing new; the swept
+            // alternatives (197 / 185 / 172 / 160 / 148) are in the `hue` mode
+            // and 148° drifts to sage before the rust has anything to sit
+            // against. Condition A costs one code of its 28 (bar: 6).
+            hue: 172.0,
+        },
+    };
+
+    /// Round 3's, kept as the control every palette figure is read against.
+    const ROUND3: Palette = Palette {
+        low: RampEnd {
+            lightness: RAMP_LIGHTNESS,
+            chroma: RAMP_CHROMA,
+            hue: RAMP_HUE_LOW,
+        },
+        high: RampEnd {
+            lightness: RAMP_LIGHTNESS,
+            chroma: RAMP_CHROMA,
+            hue: RAMP_HUE_HIGH,
+        },
+    };
+
+    /// The same two hues at a scaled chroma — §7.16.6's driver table sweeps
+    /// this, and the gate's calibration is quoted against it.
+    fn scaled(self, factor: f64) -> Palette {
+        Palette {
+            low: RampEnd {
+                chroma: self.low.chroma * factor,
+                ..self.low
+            },
+            high: RampEnd {
+                chroma: self.high.chroma * factor,
+                ..self.high
+            },
+        }
+    }
+}
 
 /// Width of the hue dither, in entropy quanta (the curve's own step is 1).
 const HUE_DITHER_QUANTA: f64 = 0.5;
@@ -841,35 +1356,37 @@ struct HueRamp {
 }
 
 impl HueRamp {
-    fn new(chroma: f64) -> Self {
-        HueRamp::shaped(chroma, RAMP_STRAIGHT)
+    fn new(palette: Palette) -> Self {
+        HueRamp::shaped(palette, RAMP_STRAIGHT)
     }
 
-    fn shaped(chroma: f64, straight: bool) -> Self {
+    fn shaped(palette: Palette, straight: bool) -> Self {
         let radians = core::f64::consts::PI / 180.0;
         let (a_low, b_low) = (
-            chroma * libm::cos(RAMP_HUE_LOW * radians),
-            chroma * libm::sin(RAMP_HUE_LOW * radians),
+            palette.low.chroma * libm::cos(palette.low.hue * radians),
+            palette.low.chroma * libm::sin(palette.low.hue * radians),
         );
         let (a_high, b_high) = (
-            chroma * libm::cos(RAMP_HUE_HIGH * radians),
-            chroma * libm::sin(RAMP_HUE_HIGH * radians),
+            palette.high.chroma * libm::cos(palette.high.hue * radians),
+            palette.high.chroma * libm::sin(palette.high.hue * radians),
         );
         let mut lut = Vec::with_capacity(HUE_LUT_LEN);
         let mut realised = Vec::with_capacity(HUE_LUT_LEN);
         for index in 0..HUE_LUT_LEN {
             let position = index as f64 / (HUE_LUT_LEN - 1) as f64;
+            let lightness =
+                palette.low.lightness + (palette.high.lightness - palette.low.lightness) * position;
             let (chroma, hue) = if straight {
                 let a = a_low + (a_high - a_low) * position;
                 let b = b_low + (b_high - b_low) * position;
                 ((a * a + b * b).sqrt(), libm::atan2(b, a) / radians)
             } else {
                 (
-                    chroma,
-                    RAMP_HUE_LOW + (RAMP_HUE_HIGH - RAMP_HUE_LOW) * position,
+                    palette.low.chroma + (palette.high.chroma - palette.low.chroma) * position,
+                    palette.low.hue + (palette.high.hue - palette.low.hue) * position,
                 )
             };
-            let (rgb, scale) = gamut_mapped(RAMP_LIGHTNESS, chroma, hue);
+            let (rgb, scale) = gamut_mapped(lightness, chroma, hue);
             // Normalised to unit luminance so the ramp carries *colour* and
             // the emission field carries *brightness*; without this the ramp's
             // own lightness variation across the hue arc would read as
@@ -887,12 +1404,18 @@ impl HueRamp {
         self.lut[index]
     }
 
+    /// The chroma actually realised at each end of the ramp and at its
+    /// **thinnest** point — the minimum rather than the midpoint, because with
+    /// two ends of different chroma the straight Oklab segment no longer passes
+    /// closest to neutral at the middle, and the number this reports is meant
+    /// to be the one that says how near-neutral the ramp's crossing is.
     fn realised_chroma(&self) -> (f64, f64, f64) {
-        (
-            self.realised[0],
-            self.realised[HUE_LUT_LEN / 2],
-            self.realised[HUE_LUT_LEN - 1],
-        )
+        let least = self
+            .realised
+            .iter()
+            .copied()
+            .fold(f64::MAX, |best, value| best.min(value));
+        (self.realised[0], least, self.realised[HUE_LUT_LEN - 1])
     }
 }
 
@@ -1222,16 +1745,60 @@ fn communities(features: &Features, stars: &[Star]) -> Communities {
 // The photograph
 // ===========================================================================
 
-/// Radius of the star field, as a fraction of the canvas edge — 881 px at
-/// 2048², the figure §7.16.1 measures its displacement against.
-const DISC_RADIUS: f64 = 0.43;
+/// Radius of the star field, as a fraction of the canvas edge.
+///
+/// **Round 4's crop, and it is the change that stops the sheet reading as a
+/// specimen.** Round 3 held this at 0.43 — 881 px at 2048² — so the disc sat
+/// inside the frame with a black margin all the way round and a soft circular
+/// edge, which reads as a petri dish and not as a photograph. §7.16.7's
+/// *Authored* list has said "photograph the disc broadside and **full-bleed**"
+/// since the section was written, and §7.17's row says "black ground, full
+/// bleed"; round 3 was neither. At 0.75 the frame is entirely inside the disc
+/// — the corner of the canvas is at `0.5·√2/0.75 = 0.943` of the disc radius —
+/// so the gas runs off all four edges and there is no rim in the picture at
+/// all.
+///
+/// **What it costs is data, and the cost is measured rather than waved
+/// through**: the frame retains `4·(0.5/0.75)²/π = 56.6%` of the disc's area,
+/// and the stars and thunks outside it are not drawn. The sweep that chose it
+/// is in the notes, with the retained share and the retained star count at
+/// every point.
+const DISC_RADIUS: f64 = 0.75;
+
+/// Round 3's disc radius, kept as the control (and as the geometry §7.16.6's
+/// 64-patch partition was calibrated on).
+const ROUND3_DISC_RADIUS: f64 = 0.43;
 
 /// Multiplier on the emission field's linear light.
-const EMISSION_GAIN: f64 = 3.20;
+///
+/// Round 3 held 3.20 and round 4 dropped it to 0.75 because round 4's shallow
+/// [`BRIGHT_EXPONENT`] no longer crushed the field into the floor. Round 5 raises
+/// the exponent again and the gain follows it: the two are one decision, and 1.75
+/// is what holds the median where the exponent of 5.00 would otherwise drop it.
+const EMISSION_GAIN: f64 = 1.75;
+
+/// Round 3's gain, for the control.
+const ROUND3_GAIN: f64 = 3.20;
+
+/// Round 4's gain, for the control round 5 sweeps past.
+const ROUND4_GAIN: f64 = 0.75;
 
 /// Weight of the un-blurred volume integral in the composite; the haze is
 /// added on top of it.
-const CORE_WEIGHT: f64 = 0.35;
+///
+/// **Round 3 held this at 0.35 against haze weights of 0.62 and 0.38, so its
+/// sheet was two thirds blurred emission** — and a blur mixes hue across
+/// space, which is the second half of why round 3's colour reads as two
+/// territories of paint with a smooth boundary rather than as gas. Round 4
+/// keeps the same two blurs and inverts the balance.
+const CORE_WEIGHT: f64 = 0.70;
+
+/// Round 3's core weight and haze multiplier, for the control.
+const ROUND3_CORE_WEIGHT: f64 = 0.35;
+const ROUND3_HAZE_WEIGHT: f64 = 1.0;
+
+/// Multiplier applied to both [`HAZE`] weights.
+const HAZE_WEIGHT: f64 = 0.60;
 
 /// The two haze blurs, as `(sigma in reference pixels, weight)`.
 ///
@@ -1248,10 +1815,196 @@ const HAZE: [(f64, f64); 2] = [(4.0, 0.62), (26.0, 0.38)];
 /// Absorption, not occlusion: `exp(−k · dust)` over a single emissive layer is
 /// a product and needs no depth order, which is why it is not the extinction
 /// §7.16.3 cut for want of one.
-const DUST_DEPTH: f64 = 3.6;
+///
+/// **Raised in round 4 from 3.6, and it is the change that buys the reference
+/// photographs' one unmistakable feature.** In every frame in the Hubble
+/// catalogue the dense cold material is *dark* and silhouetted against the hot
+/// gas behind it — the Pillars are a black-brown shape against a slate glow,
+/// the Cosmic Cliffs are an opaque ridge against a lit sky. Round 3's 3.6 over
+/// eight slabs transmits half the light through the dustiest column, so its cold
+/// material came out as a *bright warm* region instead of a silhouette, which is
+/// the single largest reason its sheet reads as a broad band of salmon paint.
+/// This is not an authored contrast curve: it is the same measured field's low
+/// end, at a larger optical depth, and it is the one lever on this plate that
+/// makes brightness and hue **covary** the way they do in the references.
+const DUST_DEPTH: f64 = 7.5;
+
+/// Round 3's optical depth, for the control.
+const ROUND3_DUST_DEPTH: f64 = 3.6;
+
+/// Round 3's grain amplitude and frequency, for the control.
+const ROUND3_GRAIN_AMPLITUDE: f64 = 0.0016;
+const ROUND3_GRAIN_FREQUENCY: f64 = 220.0;
 
 /// Exponent that decides how much of the low-entropy end counts as dust.
+///
+/// **Round 5's lever, and it is the shape of the absorption rather than its
+/// amount.** Round 4 swept the *depth* and rejected 14.0 for crushing the
+/// mid-tones; that was the wrong knob, because depth acts on the dustiest column
+/// and on the middle of the ramp alike. The transmission per slab is
+/// `exp(−k·(1−p)^e)`, so at the dusty end (`p → 0`) the exponent does nothing at
+/// all — `1^e = 1` — and in the middle it does everything: at `p = 0.5`,
+/// `(1−p)^e` is 0.19 at `e = 2.4` and 0.031 at `e = 5.0`. The hypothesis was that
+/// a steeper exponent would confine the absorption to the genuinely cold material
+/// and leave the mid-entropy gas transparent, giving the hard-edged silhouette
+/// with an intact interior that the references are made of.
+///
+/// **Swept in the `dustexp` mode, and the hypothesis is false.** Raising the
+/// exponent makes every number worse and the picture marginally worse with it:
+/// on `kernel32` at depth 7.5, condition C goes 16.18 → 17.32 → 18.67 → 19.62 at
+/// exponents 2.4 / 3.5 / 5.0 / 7.0 and the flat share of the brightest decile
+/// goes **57.58% → 80.91%**; on `ls`, C goes 9.97 → 11.06. Raising the depth to
+/// compensate (12/5.0, 18/7.0, 30/9.0) recovers none of it. The reason is the
+/// arithmetic above read the other way round: at the dusty end the exponent does
+/// nothing, so *all* a steeper transfer can do is remove absorption from the
+/// middle of the ramp — and the middle of the ramp is where the structure is.
+/// **The absorption earns its place by acting on the mid-entropy gas**, which is
+/// the opposite of what the silhouette argument assumed. It stays at 2.4.
 const DUST_EXPONENT: f64 = 2.4;
+
+/// Round 3's and round 4's dust exponent, for the controls.
+const ROUND3_DUST_EXPONENT: f64 = 2.4;
+const ROUND4_DUST_EXPONENT: f64 = 2.4;
+
+/// Convergence of the ray bundle through the depth stack.
+///
+/// **Round 6's one structural idea, and the last one available inside the
+/// rules.** Rounds 2–5 marched eight **parallel** slabs, so every ray sampled
+/// the same point of the disc at every depth and the whole sheet was one medium
+/// at one scale. A real line of sight through a real volume diverges: near
+/// material subtends a large angle and far material a small one, which is why a
+/// press image has a foreground, a midground and a background at visibly
+/// different scales and rounds 2–5 have none.
+///
+/// Slab `i` of `L` is sampled at the screen point scaled about the optical axis
+/// by `s_i = 1 + c·(i − (L−1)/2)/(L−1)`, so the middle of the stack is the
+/// reference plane, near slabs sample a *smaller* patch of the disc (magnified
+/// in the image) and far slabs a larger one (minified). At `c = 0` every `s_i` is
+/// 1 and the render is round 5's, **bit for bit** — asserted by the `converge`
+/// mode rather than assumed.
+///
+/// **Why this is inside §7.16.3's limit.** The rule that section states is *one
+/// field at several depths, never two fields at one*, and the amendment's own
+/// reasoning is that the depth axis "is **not a measurement**, it asserts nothing
+/// about the binary". A perspective scale is a property of that same synthetic
+/// axis: it says how a ray spreads with depth, which is a fact about the imagined
+/// instrument and not about the file. It is still one measured field, sampled at
+/// several depths, with nothing stacked on it. What it does add — and this is
+/// stated because it is new — is that a pixel no longer samples the same *place*
+/// at every depth, so the composite is an integral along a cone rather than along
+/// a line. That costs §7.16.4's ordering, measured below, and it costs nothing in
+/// what the sheet claims.
+///
+/// **The marks do not move**, which is the constraint that shaped the design: a
+/// star's position is the orrery's, by construction (§7.16.1), so the reference
+/// plane for a mark is its *own* plane and its scale is exactly 1.0. Perspective
+/// applies to the medium only. Stars are still attenuated by the transmission of
+/// the column in front of them, so their depth still does the one thing the depth
+/// axis is allowed to do.
+/// **Zero: built, measured, and rejected.** The `converge` and `combs` modes
+/// render it, §7.16.3's amendment argues that it is inside the rule, and the
+/// notes carry the sweep. A perspective bundle displaces eight *near-identical*
+/// slabs radially with respect to one another and the sum is a zoom blur; at any
+/// convergence a viewer can see, the offset between consecutive slabs is far
+/// wider than a filament, which is round 3's spacing finding in the radial
+/// direction. Keeping it under a filament needs of the order of eighty slabs.
+const CONVERGENCE: f64 = 0.0;
+
+/// Where the reference plane sits in the stack: 0.0 is the front slab, 1.0 the
+/// back one.
+///
+/// **1.0, so that every medium slab is magnified and none is minified, and the
+/// reason is a measured cost rather than a preference.** The disc is the whole
+/// medium: there is no field outside radius 1, and the outer 4.5% is §7.16.3's
+/// two-to-one boundary fold, which that section forbids drawing. A *minified*
+/// slab reaches past both — at the middle reference plane and convergence 0.55,
+/// **9.4% of the frame** in the far slab has no material under it, rising to
+/// 44.3% at convergence 1.40, and the sheet simply loses that slab's light in
+/// the corners. With the reference plane at the back every slab samples a patch
+/// *inside* the frame, the off-disc share is exactly zero at every convergence,
+/// and the range of apparent scales is the same range.
+const REFERENCE_PLANE: f64 = 1.0;
+
+/// Field samples per pixel per slab.
+///
+/// **The move round 6's own instrument pointed at, and the only one in six rounds
+/// that adds detail rather than redistributing it.** The level-set statistic
+/// (`gallery/shape.py`) localises this plate's whole structural deficit to the
+/// finest two octaves: at scales of 8 px and coarser its contours are as
+/// convoluted as a press image's, and at 2–4 px they are **half** as convoluted.
+/// The cause was already measured in round 5 — the median source separation
+/// between horizontally adjacent pixels is 1.78 px at 2048², so the field is
+/// sampled below its own structure and the finest octave arrives as aliasing
+/// (round 4's "corduroy sheen") rather than as filaments.
+///
+/// Four rotated-grid samples per pixel per slab resolve what is already there.
+/// **It invents nothing**: every sample is the same measured field at a slightly
+/// different point, and the average is a better estimate of the same integral.
+/// One sample is round 5's render, bit for bit.
+///
+/// It is affordable for a reason worth writing down, because the arithmetic is
+/// not obvious: the expensive half of this plate is the **transport grid**, which
+/// marches `(size/2)²` points through 13 hops of 8 substeps, and supersampling
+/// does not touch it — it multiplies only the per-pixel field lookups, which are
+/// a fifth of the work. Measured, four samples cost about 1.6× a sheet and not 4×.
+/// **One: built, measured, and not worth its cost.** Four rotated-grid samples
+/// move the finished sheet by a **median of 0 sRGB codes** at both 1024² and
+/// 2048², and condition C by +0.4 points, for 1.6× the render time. The reason is
+/// worth recording because it looked like the round's best idea: the aliasing
+/// this was meant to cure is *between* pixels, not inside them, and averaging
+/// four samples inside a pixel is correct band-limiting rather than added detail.
+/// The transport grid is also held at half resolution and bilinearly
+/// interpolated, so the position map has no structure below two pixels to sample
+/// in the first place — round 3 measured full-resolution transports at a median
+/// of 0 codes and a p99 of 1 for the same reason. **Sampling more finely cannot
+/// recover structure the sampling never had.**
+const SUPERSAMPLE: u32 = 1;
+
+/// Rotated-grid offsets for [`SUPERSAMPLE`] samples, in pixels.
+///
+/// A rotated grid rather than a regular one, for the usual reason: a regular 2 × 2
+/// grid samples two distinct positions along a horizontal or vertical edge and
+/// four along a diagonal, so it band-limits anisotropically. These four are the
+/// standard 4× rotated-grid positions.
+fn subsample_offsets(count: u32) -> &'static [(f64, f64)] {
+    const ONE: [(f64, f64); 1] = [(0.5, 0.5)];
+    const TWO: [(f64, f64); 2] = [(0.25, 0.75), (0.75, 0.25)];
+    const FOUR: [(f64, f64); 4] = [
+        (0.125, 0.625),
+        (0.375, 0.125),
+        (0.625, 0.875),
+        (0.875, 0.375),
+    ];
+    match count {
+        0 | 1 => &ONE,
+        2 => &TWO,
+        _ => &FOUR,
+    }
+}
+
+/// The transport grid a look needs: widened exactly as far as its widest ray
+/// reaches, and not at all when the bundle is parallel.
+fn volume_for(sky: &Sky, size: u32, look: Look) -> Volume {
+    Volume::spread(
+        sky,
+        size,
+        look.disc,
+        ray_spread(LAYERS, look.converge, look.plane),
+    )
+}
+
+/// The screen-space scale of slab `index` of `count` at convergence `c`.
+fn slab_scale(index: usize, count: usize, converge: f64, plane: f64) -> f64 {
+    if count < 2 || converge == 0.0 {
+        return 1.0;
+    }
+    1.0 + converge * (index as f64 / (count - 1) as f64 - plane.clamp(0.0, 1.0))
+}
+
+/// How far outside the canvas the widest slab reaches, as a factor.
+fn ray_spread(count: usize, converge: f64, plane: f64) -> f64 {
+    slab_scale(count.saturating_sub(1), count, converge, plane).max(1.0)
+}
 
 /// Where the sky begins to fade, as a fraction of the disc radius.
 ///
@@ -1262,28 +2015,104 @@ const DUST_EXPONENT: f64 = 2.4;
 /// outer tenth with a smoothstep. Authored composition, like the vignette and
 /// the ground, and it carries no measurement: it is a uniform dimming per
 /// patch, which condition A's luminance renormalisation removes exactly.
+///
+/// **Round 4 retires it on the shipped crop, which is one authored element
+/// fewer.** The fade exists only so that a *visible* rim is not a hard circle;
+/// at [`DISC_RADIUS`] 0.75 the rim is off-frame entirely, so the fade would be a
+/// dimming of the frame's corners and nothing else. It is therefore applied only
+/// when the rim is in the picture — [`rim_visible`] — and the control render at
+/// round 3's geometry still gets it.
 const RIM_FADE: f64 = 0.88;
 
+/// Radius, as a fraction of the disc's, at which §7.16.3's boundary fold begins:
+/// the outer 4.5% that the projection makes two-to-one on purpose.
+///
+/// The crop is chosen so that this is off-frame. It is the reason the shipped
+/// crop is 0.75 and not the 0.7071 that first fills the frame: at 0.7071 the
+/// canvas corner sits at exactly the disc's rim, so the corners of the picture
+/// would be the boundary fold — a mirrored sliver of sky — and §7.16.3 is
+/// explicit that drawing the fold draws the projection rather than the binary.
+/// `0.5·√2 / 0.955 = 0.7405`, so 0.75 is the smallest round radius that both
+/// fills the frame and keeps the fold out of it.
+const FOLD_RIM: f64 = 0.955;
+
+/// Is any part of the disc's rim inside a square frame at this disc radius?
+fn rim_visible(disc: f64) -> bool {
+    0.5 * core::f64::consts::SQRT_2 / disc.max(1e-6) > 1.0
+}
+
 /// Ground grain amplitude, in linear light.
-const GRAIN_AMPLITUDE: f64 = 0.0016;
+///
+/// **Round 3's 0.0016 is invisible and round 4 raises it to a grain you can
+/// see, which needs both halves of §7.2.1 corollary 1 said out loud.** The
+/// corollary "explicitly **exempts** uniform ground texture — the tapestry's
+/// ±3% pixel grain, orrery's paper noise, manuscript's pigment grain … Those
+/// are *material*, the way paper tooth is material: they are uniform by
+/// construction, carry no spatial claim, and would be dishonest only if they
+/// pretended to vary with the binary." This grain is exactly that: one
+/// amplitude everywhere, additive in linear light, a pure function of canvas
+/// position, drawn from the plate's own `"grain"` layer. It is not the plate's
+/// finest *structural* band and it makes no claim.
+///
+/// It earns its raise because **a photograph has noise in it**, and the
+/// smooth flat interior of a bright region is one of the strongest remaining
+/// "this was computed" cues on the sheet — at 2048² the plate's own structure
+/// is two pixels wider than at 1024², so the pale regions arrive airbrushed.
+///
+/// **And it is exactly the case §11.8.1 rule 6 warns about, so the number is
+/// reported both ways.** Grain adds local variation at the same scale as the
+/// defect condition C is looking for, so it *improves* C without removing
+/// anything: the honest figure is the one taken with the grain suppressed, and
+/// both are in the notes and in the `grain` mode's own output.
+const GRAIN_AMPLITUDE: f64 = 0.0075;
 
 /// Grain frequency, in periods across the canvas.
-const GRAIN_FREQUENCY: f64 = 220.0;
+///
+/// 1,100 at 2048² is a lattice cell just under two pixels wide, with the second
+/// fbm octave at one — a sensor grain rather than round 3's nine-pixel mottle.
+const GRAIN_FREQUENCY: f64 = 1_100.0;
 
 /// Cubic vignette depth at the corner of the frame.
 const VIGNETTE_DEPTH: f64 = 0.34;
 
-/// Star core radius at the reference canvas, in pixels — a fixed-population
+/// Star core sigma at the reference canvas, in pixels — a fixed-population
 /// family (§7.2.3 tier 1): a star is a point, and the halo carries the gauge.
-const CORE_RADIUS_PX: f64 = 0.72;
+///
+/// **Round 3's 0.72 is smaller than the instrument it is imitating.** A star in
+/// an HST frame is a point source spread by the optics into a profile two to
+/// three pixels across at half maximum, which is a sigma near 1.1 px, and a
+/// sigma of 0.72 px is a sub-pixel dot that survives a downscale as one aliased
+/// speck — which is exactly what round 3's star field looks like at viewing
+/// size. This is not the *magnitude* gauge (that is the halo, below); it is the
+/// width of the instrument's own PSF, which is the same for every star, so it
+/// stays a fixed-population quantity in canvas units.
+const CORE_RADIUS_PX: f64 = 1.15;
 
 /// Peak linear luminance of the faintest and brightest star cores.
+///
+/// The range is round 3's. What round 3 could not do with it was *show* it: the
+/// per-channel shoulder took everything above its knee to the same white, so a
+/// magnitude range of 60:1 in linear light arrived as a field of identical dots.
+/// Under [`Shoulder::Luminance`] the same range is visible as a range, and the
+/// exponent below is what shapes the population inside it.
 const CORE_LIGHT_LOW: f64 = 0.10;
 const CORE_LIGHT_HIGH: f64 = 6.0;
 
+/// Exponent on the star's rank in its core light.
+///
+/// **A real star field is overwhelmingly faint**: the magnitude distribution
+/// puts most of its population near the noise floor and a handful of decades
+/// above it, and round 3's 1.9 on a *rank* (which is uniform on `[0, 1]` by
+/// construction) put the median star at 27% of the range. **4.2 puts it at 5%**,
+/// which is what the reference frames look like — a few dozen stars you would
+/// point at, and a dust of them you would not. 5.0 was swept and rejected: it is
+/// marginally cleaner and costs more of the population its visibility, and the
+/// population is data.
+const CORE_EXPONENT: f64 = 4.2;
+
 /// Halo radius as a fraction of the mean on-screen star separation.
 const HALO_SPACING_LOW: f64 = 0.015;
-const HALO_SPACING_HIGH: f64 = 0.10;
+const HALO_SPACING_HIGH: f64 = 0.16;
 
 /// Exponent on the star's level in the halo radius: a halo's area grows as the
 /// square of its radius, so a ladder linear in a rank floods the sheet.
@@ -1291,10 +2120,14 @@ const HALO_EXPONENT: f64 = 2.6;
 
 /// Legibility floor and ceiling on the halo radius, in reference pixels.
 const HALO_MIN_PX: f64 = 1.2;
-const HALO_MAX_PX: f64 = 16.0;
+const HALO_MAX_PX: f64 = 26.0;
 
 /// Fraction of a star's light that goes into its halo.
-const HALO_SHARE: f64 = 0.030;
+const HALO_SHARE: f64 = 0.085;
+
+/// Moffat exponent and reach of the halo — see [`splat_halo`].
+const HALO_BETA: f64 = 1.22;
+const HALO_REACH: f64 = 4.2;
 
 /// Vane length as a multiple of the star's own halo radius, and the vane's
 /// half-width in reference pixels.
@@ -1314,6 +2147,68 @@ const ENTRY_LIGHT: f64 = 3.2;
 
 /// Exposure of the filmic shoulder, `1 − exp(−exposure · x)`.
 const EXPOSURE: f64 = 1.0;
+
+/// Where the filmic shoulder is applied.
+///
+/// **Round 3 applied it per channel and that is the round's central defect.**
+/// `1 − exp(−x)` is concave, so it compresses a large channel harder than a
+/// small one: at linear `(0.2, 1.0, 1.2)` the green/red ratio falls from 5.0 to
+/// 3.5, and five times brighter it falls to 1.6. A bright coloured pixel is
+/// therefore driven toward white *by the tone curve itself*, whichever channel
+/// is largest saturating first — measured on round 3's `kernel32` sheet, the
+/// brightest luminance decile has mean sRGB saturation **0.032** against
+/// **0.547** in the median decile, and 88.8% of that decile is flat to within
+/// two codes. On `bat` the same curve does the opposite and it is the same
+/// defect: the cyan end pins two channels at maximum while the third is still
+/// climbing, so 2.76% of the disc is within one code of maximum in some channel
+/// and the upper lobe is a slab of one saturated colour.
+///
+/// [`Shoulder::Luminance`] applies the curve to Rec. 709 luminance and puts the
+/// chroma back at the ratio the curve changed — see [`shoulder`]. Both
+/// variants are kept, because a control that cannot be rendered is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shoulder {
+    /// Round 4: on luminance, chroma re-applied, gamut handled by the minimum
+    /// mix toward white that the display can hold.
+    Luminance,
+    /// Round 3: independently per channel.
+    PerChannel,
+}
+
+/// Weight of the veiling glare — the broad faint halo every real telescope
+/// throws around a bright region, from scatter in the optics (§7.2.1: this is a
+/// property of the *instrument* and not of the binary, and it is declared as
+/// authored composition in §7.16, not as a datum).
+const GLARE_WEIGHT: f64 = 0.085;
+
+/// Sigma of the glare, in reference pixels — deliberately far wider than
+/// either [`HAZE`] blur, because glare is the whole-frame veil and the haze is
+/// the gas's own glow.
+const GLARE_SIGMA: f64 = 105.0;
+
+/// Luminance above which light contributes to the glare, in linear light.
+///
+/// A knee rather than the whole frame: scatter is proportional to the light
+/// that fell on the optics, and taking only the bright end keeps the glare from
+/// becoming a uniform lift of the black ground.
+const GLARE_KNEE: f64 = 0.30;
+
+/// How much of a star's colour comes from the ramp rather than from white.
+///
+/// **Measured, not authored, in *direction*; authored in *amplitude*, and both
+/// halves are declared.** A star's hue is the ramp read at the entropy of the
+/// star's own file offset — the same monotone map of the same measured field
+/// that colours the gas, so hue on this sheet still means exactly one thing
+/// (§7.16.4). What is authored is how far toward it a star is taken: 0.55 of
+/// the way from white, which is about the tint spread of the reference frames'
+/// star fields, where most stars are near-white with a salmon or pale-blue
+/// cast and none is a saturated dot.
+///
+/// It costs nothing in luminance and that is why it is available: the ramp LUT
+/// is normalised to unit luminance, so a tinted star and a white star of the
+/// same rank have **identical** Rec. 709 luminance, and §7.16.4's ordering row
+/// is untouched.
+const STAR_TINT: f64 = 0.55;
 
 /// Which entropy curve the render is built from — the plate, and §7.16.6's two
 /// controls.
@@ -1380,7 +2275,24 @@ struct Sky {
 }
 
 impl Sky {
-    fn build(features: &Features, entropy: Entropy) -> Result<Self, RenderError> {
+    fn build(features: &Features, entropy: Entropy, chain: Chain) -> Result<Self, RenderError> {
+        Sky::warped(features, entropy, chain, WARP)
+    }
+
+    /// The same, with the transport's own spectrum chosen — round 5's item 3.
+    ///
+    /// §7.16.1 is explicit that this plate **inherits §7.8's construction** and
+    /// draws its own field, so a spectrum other than [`WARP`]'s is a deviation
+    /// that would need its own argument and its own re-measurement (the
+    /// layer-coupling table that chose [`LAYER_STEP`] is measured on this flow).
+    /// It is renderable here so that the question can be answered by looking
+    /// rather than by arithmetic alone, and the answer is in the notes.
+    fn warped(
+        features: &Features,
+        entropy: Entropy,
+        chain: Chain,
+        warp: Curl,
+    ) -> Result<Self, RenderError> {
         let seeds = PlateSeeds::from_features(ID, features)?;
         let runs = features.bytes.class_map.runs().map_err(|error| {
             RenderError::malformed("bytes.class_map.runs_b64", format!("{error}"))
@@ -1390,10 +2302,13 @@ impl Sky {
         // §7.16.1: the astrograph draws its own warp, from its own `"warp"`
         // layer of its own plate id. The name is the orrery's; the field is
         // not.
-        let projection = Projection::new(Noise::from_seed(&seeds.layer_seed("warp")));
+        let projection = Projection {
+            noise: Noise::from_seed(&seeds.layer_seed("warp")),
+            warp,
+        };
         let packing = packing_spans(features, &map)?;
         let curve = entropy.apply(&features.bytes.entropy, seeds.noise("permute"));
-        let field = Field::build(&axis, &runs, &curve, &packing, seeds.noise("dither"));
+        let field = Field::build(&axis, &runs, &curve, &packing, seeds.noise("dither"), chain);
         let stretch = CodeStretch::fit(&field);
         let jitter = seeds.noise("jitter");
         let (stars, stars_capped) = stars(features, &map, &axis, &projection, jitter);
@@ -1425,6 +2340,18 @@ impl Sky {
     fn spacing(&self) -> f64 {
         let count = self.stars.len().max(1) as f64;
         2.0 / count.sqrt()
+    }
+
+    /// Share of the star population inside a square crop of half-width `half`
+    /// in disc units — the crop's price in *marks*, which is the price §7.2.4's
+    /// bandwidth line is about.
+    fn stars_in_frame(&self, half: f64) -> f64 {
+        let inside = self
+            .stars
+            .iter()
+            .filter(|star| star.at.0.abs() <= half && star.at.1.abs() <= half)
+            .count();
+        inside as f64 / self.stars.len().max(1) as f64
     }
 
     /// How many stars carry vanes on this subject (§7.2.3 tier 1).
@@ -1504,6 +2431,9 @@ struct Volume {
     size: u32,
     /// Reduced-resolution edge.
     edge: usize,
+    /// Pixel coordinate of the grid's first sample, which is 0.0 unless the grid
+    /// has been widened for a perspective ray bundle.
+    origin: f64,
     /// Per layer, the source `(u, v)` in the unit square, interleaved.
     layers: Vec<Vec<f32>>,
     /// The stir time of each layer, front to back.
@@ -1511,13 +2441,32 @@ struct Volume {
 }
 
 impl Volume {
-    fn build(sky: &Sky, size: u32) -> Self {
-        Volume::at(sky, size, LAYERS, LAYER_STEP, FRONT_DEPTH)
+    fn build(sky: &Sky, size: u32, disc: f64) -> Self {
+        Volume::spread(sky, size, disc, 1.0)
     }
 
-    fn at(sky: &Sky, size: u32, count: usize, step: f64, front: f64) -> Self {
-        let edge = (size / TRANSPORT_STEP).max(2) as usize;
-        let radius_px = DISC_RADIUS * f64::from(size);
+    /// The same, with the transport grid widened by `spread` so that a
+    /// perspective ray leaving the canvas still lands on a sampled point.
+    fn spread(sky: &Sky, size: u32, disc: f64, spread: f64) -> Self {
+        Volume::at(sky, size, LAYERS, LAYER_STEP, FRONT_DEPTH, disc, spread)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn at(
+        sky: &Sky,
+        size: u32,
+        count: usize,
+        step: f64,
+        front: f64,
+        disc: f64,
+        spread: f64,
+    ) -> Self {
+        let spread = spread.max(1.0);
+        // At spread 1.0 this is `size / TRANSPORT_STEP` exactly, which is what
+        // keeps the parallel render bit-identical.
+        let edge = ((f64::from(size) * spread / f64::from(TRANSPORT_STEP)).ceil() as usize).max(2);
+        let origin = 0.5 * f64::from(size) * (1.0 - spread);
+        let radius_px = disc * f64::from(size);
         let centre = 0.5 * f64::from(size);
         let stride = f64::from(TRANSPORT_STEP);
 
@@ -1526,9 +2475,9 @@ impl Volume {
         // beyond the limb is answered with the disc point it projects onto.
         let mut position: Vec<(f64, f64)> = Vec::with_capacity(edge * edge);
         for y in 0..edge {
-            let py = ((y as f64 + 0.5) * stride - centre) / radius_px;
+            let py = ((y as f64 + 0.5) * stride + origin - centre) / radius_px;
             for x in 0..edge {
-                let px = ((x as f64 + 0.5) * stride - centre) / radius_px;
+                let px = ((x as f64 + 0.5) * stride + origin - centre) / radius_px;
                 let radius = (px * px + py * py).sqrt();
                 let (px, py) = if radius > 1.0 {
                     (px / radius, py / radius)
@@ -1544,8 +2493,8 @@ impl Volume {
         // layer count costs. That is the difference between a stack being
         // affordable and not.
         let reversed = |units: f64| Curl {
-            displacement: -WARP.displacement * units,
-            ..WARP
+            displacement: -sky.projection.warp.displacement * units,
+            ..sky.projection.warp
         };
         let approach = reversed(APPROACH_STEP);
         let back = reversed(step);
@@ -1576,6 +2525,7 @@ impl Volume {
         Volume {
             size,
             edge,
+            origin,
             layers,
             depths,
         }
@@ -1585,8 +2535,8 @@ impl Volume {
     /// grid.
     fn source(&self, layer: usize, x: f64, y: f64) -> (f64, f64) {
         let stride = f64::from(TRANSPORT_STEP);
-        let gx = (x / stride - 0.5).clamp(0.0, self.edge as f64 - 1.0);
-        let gy = (y / stride - 0.5).clamp(0.0, self.edge as f64 - 1.0);
+        let gx = ((x - self.origin) / stride - 0.5).clamp(0.0, self.edge as f64 - 1.0);
+        let gy = ((y - self.origin) / stride - 0.5).clamp(0.0, self.edge as f64 - 1.0);
         let (x0, y0) = (gx.floor() as usize, gy.floor() as usize);
         let (fx, fy) = (gx - x0 as f64, gy - y0 as f64);
         let x1 = (x0 + 1).min(self.edge - 1);
@@ -1618,9 +2568,44 @@ fn axis_at(u: f64, v: f64) -> f64 {
 /// What the prototype was asked to draw.
 #[derive(Debug, Clone, Copy)]
 struct Look {
-    chroma: f64,
+    /// The ramp's two authored ends.
+    palette: Palette,
     /// Straight through Oklab, or along the hue arc (§[`RAMP_STRAIGHT`]).
     straight: bool,
+    /// Radius of the disc as a fraction of the canvas edge — the crop.
+    disc: f64,
+    /// Convergence of the ray bundle — [`CONVERGENCE`]. Zero is round 5's
+    /// parallel stack and must reproduce it bit for bit.
+    converge: f64,
+    /// Where the reference plane sits in the stack — [`REFERENCE_PLANE`].
+    plane: f64,
+    /// Field samples per pixel per slab — [`SUPERSAMPLE`]. One is round 5.
+    supersample: u32,
+    /// Where the filmic shoulder is applied: to luminance, or per channel.
+    tone: Shoulder,
+    /// Weight of the unblurred volume integral against the haze.
+    core_weight: f64,
+    /// Multiplier on both [`HAZE`] weights.
+    haze_weight: f64,
+    /// Multiplier on the emission field's linear light.
+    gain: f64,
+    /// Optical depth at the dustiest point — [`DUST_DEPTH`].
+    dust: f64,
+    /// Shape of the absorption transfer — [`DUST_EXPONENT`].
+    dust_exponent: f64,
+    /// Ground-grain amplitude — [`GRAIN_AMPLITUDE`], or zero for the control
+    /// every condition-C figure is also quoted on.
+    grain: f64,
+    /// Ground-grain frequency — [`GRAIN_FREQUENCY`]. Carried in the look rather
+    /// than read from the constant so that [`Look::ROUND3`] is round 3's sheet
+    /// exactly rather than nearly: round 4 changed the frequency as well as the
+    /// amplitude, and a control that differs from what it controls in a way the
+    /// notes do not mention is the thing §11.8.1 rule 1 is about.
+    grain_frequency: f64,
+    /// Weight of the veiling glare, 0.0 for none.
+    glare: f64,
+    /// The point-spread function and the star tint.
+    stars: Stars,
     /// Draw the marks — stars, vanes, thunks, the entry accent.
     marks: bool,
     /// Draw the emission field.
@@ -1632,19 +2617,123 @@ struct Look {
     /// the fallback, and the one thing in this program that is **not a
     /// measurement**. Declared under §7.2.1 corollary 1.
     seeded: bool,
+    /// Amplitude of that modulation — [`WISP_AMPLITUDE`]. Swept, so that "the
+    /// noise buys no picture" is a statement about the noise and not about one
+    /// setting of it.
+    wisp: f64,
     /// Layers of the depth stack actually composited.
     layers: usize,
 }
 
+/// The star family's shape — round 4's, and round 3's beside it.
+///
+/// Every field here is a function of the star's own rank in §7.8's brightness
+/// statistic and of the mean on-screen star separation, and of nothing else, so
+/// §7.16.4's glow row ("the halo radius is a function of luminance alone, so it
+/// cannot smuggle in a second variable") holds for both.
+#[derive(Debug, Clone, Copy)]
+struct Stars {
+    /// Core sigma at the reference canvas, in pixels.
+    core_px: f64,
+    core_exponent: f64,
+    halo_share: f64,
+    halo_beta: f64,
+    halo_reach: f64,
+    spacing_high: f64,
+    max_px: f64,
+    /// How far a star's colour is taken toward the ramp — see [`STAR_TINT`].
+    tint: f64,
+}
+
+impl Stars {
+    const SHIPPED: Stars = Stars {
+        core_px: CORE_RADIUS_PX,
+        core_exponent: CORE_EXPONENT,
+        halo_share: HALO_SHARE,
+        halo_beta: HALO_BETA,
+        halo_reach: HALO_REACH,
+        spacing_high: HALO_SPACING_HIGH,
+        max_px: HALO_MAX_PX,
+        tint: STAR_TINT,
+    };
+
+    const ROUND3: Stars = Stars {
+        core_px: 0.72,
+        core_exponent: 1.9,
+        halo_share: 0.030,
+        halo_beta: 1.5,
+        halo_reach: 2.6,
+        spacing_high: 0.10,
+        max_px: 16.0,
+        tint: 0.0,
+    };
+}
+
 impl Look {
     const SHIPPED: Look = Look {
-        chroma: RAMP_CHROMA,
+        palette: Palette::SHIPPED,
         straight: RAMP_STRAIGHT,
+        disc: DISC_RADIUS,
+        converge: CONVERGENCE,
+        plane: REFERENCE_PLANE,
+        supersample: SUPERSAMPLE,
+        tone: Shoulder::Luminance,
+        core_weight: CORE_WEIGHT,
+        haze_weight: HAZE_WEIGHT,
+        gain: EMISSION_GAIN,
+        dust: DUST_DEPTH,
+        dust_exponent: DUST_EXPONENT,
+        grain: GRAIN_AMPLITUDE,
+        grain_frequency: GRAIN_FREQUENCY,
+        glare: GLARE_WEIGHT,
+        stars: Stars::SHIPPED,
         marks: true,
         field: true,
         driver: false,
         seeded: false,
+        wisp: WISP_AMPLITUDE,
         layers: LAYERS,
+    };
+
+    /// Round 3's sheet, exactly: its palette, its exponent (through
+    /// [`Chain`]), its per-channel shoulder, its crop, its haze, its gain, its
+    /// point-spread function, no glare and white stars. The control every
+    /// round-4 figure is quoted against, and it is a *render* rather than an
+    /// archived PNG so that every number in the notes is re-measured on every
+    /// run (§11.8.1 rule 1).
+    const ROUND3: Look = Look {
+        palette: Palette::ROUND3,
+        disc: ROUND3_DISC_RADIUS,
+        converge: 0.0,
+        tone: Shoulder::PerChannel,
+        core_weight: ROUND3_CORE_WEIGHT,
+        haze_weight: ROUND3_HAZE_WEIGHT,
+        gain: ROUND3_GAIN,
+        dust: ROUND3_DUST_DEPTH,
+        dust_exponent: ROUND3_DUST_EXPONENT,
+        grain: ROUND3_GRAIN_AMPLITUDE,
+        grain_frequency: ROUND3_GRAIN_FREQUENCY,
+        glare: 0.0,
+        stars: Stars::ROUND3,
+        ..Look::SHIPPED
+    };
+
+    /// **Round 4's accepted sheet, exactly**, and the first panel of every
+    /// round-5 decision sheet. Round 4 is a checkpoint the user accepted; a
+    /// round that sweeps past it owes a re-renderable origin and not a
+    /// remembered one.
+    const ROUND4: Look = Look {
+        gain: ROUND4_GAIN,
+        dust_exponent: ROUND4_DUST_EXPONENT,
+        converge: 0.0,
+        ..Look::SHIPPED
+    };
+
+    /// Round 5's accepted sheet: round 6's chain with the ray bundle parallel.
+    const ROUND5: Look = Look {
+        converge: 0.0,
+        supersample: 1,
+        ..Look::SHIPPED
     };
 
     const SEEDED: Look = Look {
@@ -1652,9 +2741,9 @@ impl Look {
         ..Look::SHIPPED
     };
 
-    fn driver(chroma: f64) -> Look {
+    fn driver(palette: Palette) -> Look {
         Look {
-            chroma,
+            palette,
             marks: false,
             driver: true,
             ..Look::SHIPPED
@@ -1665,10 +2754,17 @@ impl Look {
 /// The render: a march through the depth stack, front to back, in linear
 /// light, encoded once at the end.
 fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixmap {
+    let (light, size) = compose(sky, volume, opts, look);
+    encode(&light, sky, size, look)
+}
+
+/// Everything up to the encode: the composited linear light of the whole
+/// sheet, so a mode can measure the light rather than the pixels.
+fn compose(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> ([Vec<f32>; 3], u32) {
     let size = opts.size.min(volume.size);
     let edge = size as usize;
-    let ramp = HueRamp::shaped(look.chroma, look.straight);
-    let radius_px = DISC_RADIUS * f64::from(size);
+    let ramp = HueRamp::shaped(look.palette, look.straight);
+    let radius_px = look.disc * f64::from(size);
     let centre = 0.5 * f64::from(size);
     let scale = f64::from(size) / f64::from(REFERENCE_SIZE);
     let pixels = edge * edge;
@@ -1679,7 +2775,15 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
         vec![0.0_f32; pixels],
         vec![0.0_f32; pixels],
     ];
-    let mut starlight = vec![0.0_f32; pixels];
+    // Starlight is three planes rather than one from round 4 on, because a
+    // star now carries the ramp read at **its own** offset's entropy
+    // ([`STAR_TINT`]) — the same measured field and the same monotone map as
+    // the gas, at an authored amplitude, and at no cost in luminance.
+    let mut starlight = [
+        vec![0.0_f32; pixels],
+        vec![0.0_f32; pixels],
+        vec![0.0_f32; pixels],
+    ];
     // Transmission of everything in front of the current layer: 1.0 is clear.
     let mut clear = vec![1.0_f32; pixels];
 
@@ -1709,7 +2813,7 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
     }
 
     let weight = 1.0 / layers as f64;
-    let per_layer_dust = DUST_DEPTH / layers as f64;
+    let per_layer_dust = look.dust / layers as f64;
     // One slab's transmission as a function of ramp position, tabulated at the
     // ramp's own resolution: `exp(−k·(1−p)^e)` is two transcendentals per pixel
     // per layer, which at eight layers over 2.44 M disc pixels is 39 M calls a
@@ -1717,41 +2821,66 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
     let transmission: Vec<f64> = (0..HUE_LUT_LEN)
         .map(|index| {
             let position = index as f64 / (HUE_LUT_LEN - 1) as f64;
-            libm::exp(-per_layer_dust * libm::pow(1.0 - position, DUST_EXPONENT))
+            libm::exp(-per_layer_dust * libm::pow(1.0 - position, look.dust_exponent))
         })
         .collect();
     let spacing_px = sky.spacing() * radius_px;
+    // The rim fade only exists to keep a *visible* rim from being a hard
+    // circle; at the shipped crop there is no rim in the frame.
+    let faded = rim_visible(look.disc);
 
     // The index is the depth, and it selects from three things — the volume's
     // transports, the slab's stars and the layer count — so it stays an index.
     #[allow(clippy::needless_range_loop)]
     for layer in 0..layers {
+        // The ray bundle's scale at this depth. 1.0 for every slab when the
+        // bundle is parallel, which is what makes round 5 reproducible.
+        let ray = slab_scale(layer, layers, look.converge, look.plane);
         if look.field {
+            let taps = subsample_offsets(look.supersample);
+            let share = 1.0 / taps.len() as f64;
             for slot in 0..pixels {
                 let (x, y) = (slot % edge, slot / edge);
                 let (px, py) = (
-                    (x as f64 + 0.5 - centre) / radius_px,
-                    (y as f64 + 0.5 - centre) / radius_px,
+                    (x as f64 + 0.5 - centre) * ray / radius_px,
+                    (y as f64 + 0.5 - centre) * ray / radius_px,
                 );
                 let radius = (px * px + py * py).sqrt();
-                if radius > 1.0 {
+                // **Beyond the disc there is no medium, and beyond `FOLD_RIM`
+                // there is a two-to-one projection §7.16.3 forbids drawing.** A
+                // minified far slab can reach past both; where it does it
+                // contributes nothing, which is what "no material there" means.
+                // Clamping to the rim instead would draw the boundary fold.
+                if radius > 1.0 || (ray > 1.0 && radius > FOLD_RIM) {
                     continue;
                 }
-                let (u, v) = volume.source(layer, x as f64 + 0.5, y as f64 + 0.5);
-                let t = axis_at(u, v);
-                let mut bright = if look.driver {
-                    0.5
-                } else {
-                    sky.field.bright_at(t)
-                };
-                if look.seeded {
-                    bright *= seeded_wisp(sky.wisp, u, v, layer);
+                // The slab's emission at this pixel, averaged over the taps: the
+                // same measured field at four points inside one pixel, which is
+                // an estimate of the same integral and not a new field.
+                let mut emit = Rgb::new(0.0, 0.0, 0.0);
+                let mut mean_position = 0.0_f64;
+                for (ox, oy) in taps {
+                    let (u, v) = volume.source(
+                        layer,
+                        centre + (x as f64 + ox - centre) * ray,
+                        centre + (y as f64 + oy - centre) * ray,
+                    );
+                    let t = axis_at(u, v);
+                    let mut bright = if look.driver {
+                        0.5
+                    } else {
+                        sky.field.bright_at(t)
+                    };
+                    if look.seeded {
+                        bright *= seeded_wisp(sky.wisp, u, v, layer, look.wisp);
+                    }
+                    let position = sky.stretch.position(sky.field.entropy_at_axis(t));
+                    mean_position += share * position;
+                    emit = emit + ramp.at(position).scale(share * bright);
                 }
-                let position = sky.stretch.position(sky.field.entropy_at_axis(t));
-                let fade = rim_fade(radius);
-                let emit = ramp
-                    .at(position)
-                    .scale(bright * weight * EMISSION_GAIN * fade);
+                let position = mean_position;
+                let fade = if faded { rim_fade(radius) } else { 1.0 };
+                let emit = emit.scale(weight * look.gain * fade);
                 let transmitted = f64::from(clear[slot]);
                 light[0][slot] += (emit.r * transmitted) as f32;
                 light[1][slot] += (emit.g * transmitted) as f32;
@@ -1768,6 +2897,16 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
             }
         }
         if look.marks {
+            // A mark's colour: white taken `star_tint` of the way toward the
+            // ramp at **its own** axis position's entropy. Unit luminance
+            // either way, so this cannot move a magnitude (§7.16.4).
+            let tint = |t: f64| -> Rgb {
+                if look.stars.tint <= 0.0 {
+                    return Rgb::new(1.0, 1.0, 1.0);
+                }
+                let position = sky.stretch.position(sky.field.entropy_at_axis(t));
+                Rgb::new(1.0, 1.0, 1.0).mix(ramp.at(position), look.stars.tint)
+            };
             // The thunk cluster and the entry accent sit in the volume too,
             // at their own axis positions — an import table is a regular
             // table, and it reads as an open cluster wherever the depth order
@@ -1782,7 +2921,7 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
                     centre + point.0 * radius_px,
                     centre + point.1 * radius_px,
                     THUNK_RADIUS_PX * scale,
-                    THUNK_LIGHT,
+                    tint(*t).scale(THUNK_LIGHT),
                     &clear,
                 );
             }
@@ -1790,13 +2929,14 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
                 if ((t * layers as f64) as usize).min(layers - 1) == layer {
                     let (x, y) = sky.projection.place(MARK_ADVECTION, t, (0.5, 0.5));
                     let (cx, cy) = (centre + x * radius_px, centre + y * radius_px);
+                    let colour = tint(t);
                     splat_core(
                         &mut starlight,
                         edge,
                         cx,
                         cy,
                         CORE_RADIUS_PX * scale,
-                        ENTRY_LIGHT,
+                        colour.scale(ENTRY_LIGHT),
                         &clear,
                     );
                     for ray in 0..8 {
@@ -1809,7 +2949,7 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
                             angle,
                             ENTRY_RAY_PX * scale,
                             SPIKE_WIDTH_PX * scale,
-                            ENTRY_LIGHT * 0.35,
+                            colour.scale(ENTRY_LIGHT * 0.35),
                             &clear,
                         );
                     }
@@ -1819,20 +2959,22 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
                 let star = sky.stars[*index];
                 let cx = centre + star.at.0 * radius_px;
                 let cy = centre + star.at.1 * radius_px;
+                let colour = tint(star.depth);
                 let core_light = CORE_LIGHT_LOW
-                    + (CORE_LIGHT_HIGH - CORE_LIGHT_LOW) * libm::pow(star.level, 1.9);
+                    + (CORE_LIGHT_HIGH - CORE_LIGHT_LOW)
+                        * libm::pow(star.level, look.stars.core_exponent);
                 let halo_px = (spacing_px
                     * (HALO_SPACING_LOW
-                        + (HALO_SPACING_HIGH - HALO_SPACING_LOW)
+                        + (look.stars.spacing_high - HALO_SPACING_LOW)
                             * libm::pow(star.level, HALO_EXPONENT)))
-                .clamp(HALO_MIN_PX * scale, HALO_MAX_PX * scale);
+                .clamp(HALO_MIN_PX * scale, look.stars.max_px * scale);
                 splat_core(
                     &mut starlight,
                     edge,
                     cx,
                     cy,
-                    CORE_RADIUS_PX * scale,
-                    core_light,
+                    look.stars.core_px * scale,
+                    colour.scale(core_light),
                     &clear,
                 );
                 splat_halo(
@@ -1841,8 +2983,9 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
                     cx,
                     cy,
                     halo_px,
-                    core_light * HALO_SHARE,
+                    colour.scale(core_light * look.stars.halo_share),
                     &clear,
+                    look.stars,
                 );
                 if spiked[*index] {
                     splat_vanes(
@@ -1852,7 +2995,7 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
                         cy,
                         halo_px * SPIKE_REACH,
                         SPIKE_WIDTH_PX * scale,
-                        core_light * SPIKE_SHARE,
+                        colour.scale(core_light * SPIKE_SHARE),
                         &clear,
                     );
                 }
@@ -1865,12 +3008,13 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
     // star stays a point.
     if look.field {
         for lane in &mut light {
-            let mut summed: Vec<f32> = lane.iter().map(|v| (CORE_WEIGHT as f32) * v).collect();
+            let mut summed: Vec<f32> = lane.iter().map(|v| (look.core_weight as f32) * v).collect();
             for (sigma, weight) in HAZE {
                 let mut blurred = lane.clone();
                 blur(&mut blurred, edge, sigma * scale);
+                let weight = (weight * look.haze_weight) as f32;
                 for slot in 0..pixels {
-                    summed[slot] += (weight as f32) * blurred[slot];
+                    summed[slot] += weight * blurred[slot];
                 }
             }
             *lane = summed;
@@ -1878,16 +3022,63 @@ fn render_look(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> Pixm
     }
 
     if look.marks {
-        // Starlight is **neutral**: a star's colour is not measured, and hue
-        // on this plate means one thing (§7.16.4).
-        for lane in &mut light {
+        for (lane, plane) in light.iter_mut().zip(&starlight) {
             for slot in 0..pixels {
-                lane[slot] += starlight[slot];
+                lane[slot] += plane[slot];
             }
         }
     }
 
-    encode(&light, sky, size)
+    if look.glare > 0.0 {
+        add_glare(&mut light, edge, scale, look.glare);
+    }
+
+    (light, size)
+}
+
+/// The veiling glare: a broad, faint halo around everything bright, from
+/// scatter in the optics.
+///
+/// **This is a photographic effect and not a datum, and §7.2.1 is the reason it
+/// has to be said out loud**: every real telescope image has one, and its
+/// absence is a strong "this was computed" cue, but nothing about the binary is
+/// in it. It is declared in §7.16's *Authored* list beside the black ground and
+/// the vignette. It is a blur of the sheet's *own* light above a knee, so like
+/// the haze it spreads measured light and adds no structure of its own — and it
+/// is kept faint enough to move no ordering, which is measured rather than
+/// asserted: the Spearman rank correlation between the field and the final
+/// luminance is reported with the glare and without it.
+fn add_glare(light: &mut [Vec<f32>; 3], edge: usize, scale: f64, weight: f64) {
+    let pixels = edge * edge;
+    let mut excess = [
+        vec![0.0_f32; pixels],
+        vec![0.0_f32; pixels],
+        vec![0.0_f32; pixels],
+    ];
+    // The knee is taken on **luminance** and applied as a scale to the colour,
+    // so the glare of a rust-coloured region is rust-coloured and the knee
+    // itself introduces no hue shift.
+    for slot in 0..pixels {
+        let colour = Rgb::new(
+            f64::from(light[0][slot]),
+            f64::from(light[1][slot]),
+            f64::from(light[2][slot]),
+        );
+        let luma = colour.luma();
+        if luma <= GLARE_KNEE {
+            continue;
+        }
+        let share = (luma - GLARE_KNEE) / luma;
+        excess[0][slot] = (colour.r * share) as f32;
+        excess[1][slot] = (colour.g * share) as f32;
+        excess[2][slot] = (colour.b * share) as f32;
+    }
+    for (lane, plane) in light.iter_mut().zip(&mut excess) {
+        blur(plane, edge, GLARE_SIGMA * scale);
+        for slot in 0..pixels {
+            lane[slot] += (weight as f32) * plane[slot];
+        }
+    }
 }
 
 /// The rim fade, as a fraction of the disc radius.
@@ -1910,27 +3101,79 @@ fn rim_fade(radius: f64) -> f64 {
 /// changes is the *finest structural band*, which is exactly the band the
 /// corollary is about, and that is why it is declared rather than merely
 /// disclosed in a comment.
-fn seeded_wisp(noise: Noise, u: f64, v: f64, layer: usize) -> f64 {
+fn seeded_wisp(noise: Noise, u: f64, v: f64, layer: usize, amplitude: f64) -> f64 {
     let shift = WISP_LAYER_SHIFT * layer as f64;
     let sum = noise.fbm(u + shift, v - shift, WISP_FREQUENCY, WISP_OCTAVES);
-    let lifted = (0.5 + WISP_AMPLITUDE * sum).clamp(0.0, 2.0);
+    let lifted = (0.5 + amplitude * sum).clamp(0.0, 2.0);
     libm::pow(lifted, WISP_EXPONENT)
 }
 
 /// The plate's own ground (§11.11.5): the black sky, its grain and its
 /// vignette, with every mark and the whole emission field suppressed.
-fn render_ground(sky: &Sky, opts: RenderOpts) -> Pixmap {
+fn render_ground(sky: &Sky, opts: RenderOpts, look: Look) -> Pixmap {
     let edge = opts.size as usize;
     let light = [
         vec![0.0_f32; edge * edge],
         vec![0.0_f32; edge * edge],
         vec![0.0_f32; edge * edge],
     ];
-    encode(&light, sky, opts.size)
+    encode(&light, sky, opts.size, look)
+}
+
+/// The filmic shoulder, `1 − exp(−exposure · x)`, applied the way round 4
+/// applies it.
+///
+/// [`Shoulder::Luminance`] is the round-4 chain and the argument for it is
+/// arithmetic rather than taste. The curve is applied **once**, to Rec. 709
+/// luminance; the chroma is then re-applied at full strength by scaling the
+/// colour's own unit-luminance direction back up to the new luminance. Two
+/// properties follow and both matter here:
+///
+/// * **The output luminance is exactly `shoulder(input luminance)`.** So the
+///   final luminance is a strictly monotone function of the composited light,
+///   and — because the ramp LUT is normalised to unit luminance — of the
+///   emission field itself, whatever hue the pixel has. Round 3's per-channel
+///   curve did **not** have this property: a cyan pixel and a rust pixel
+///   carrying the same field value came out at different luminance, because the
+///   curve is nonlinear and their channel splits differ. So this change
+///   *strengthens* §7.16.4's ordering rather than costing anything against it,
+///   which the measured Spearman correlations confirm.
+/// * **Hue is preserved until the display cannot hold it.** A unit-luminance
+///   colour whose largest channel is `c` can be shown at luminance `y` only
+///   while `y·c ≤ 1`; past that something must give. The minimum concession is
+///   taken — mix toward equal-energy white by exactly the amount that brings
+///   the largest channel to 1.0, in closed form, one division — so a bright
+///   pixel desaturates only as far as the gamut forces and not as far as a
+///   concave curve happens to push it. At the very top of the scale the sRGB
+///   gamut *is* a single white point, so a fully exposed pixel is still white;
+///   what changes is that this is now the last resort instead of the default.
+fn shoulder(colour: Rgb, mode: Shoulder) -> Rgb {
+    match mode {
+        Shoulder::PerChannel => {
+            let curve = |channel: f64| 1.0 - libm::exp(-EXPOSURE * channel.max(0.0));
+            Rgb::new(curve(colour.r), curve(colour.g), curve(colour.b))
+        }
+        Shoulder::Luminance => {
+            let luma = colour.luma();
+            if !luma.is_finite() || luma <= 1e-9 {
+                return Rgb::new(0.0, 0.0, 0.0);
+            }
+            let exposed = 1.0 - libm::exp(-EXPOSURE * luma);
+            let unit = colour.scale(1.0 / luma);
+            let peak = unit.r.max(unit.g).max(unit.b);
+            let keep = if peak > 1.0 + 1e-12 {
+                ((1.0 / exposed - 1.0) / (peak - 1.0)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let mix = |channel: f64| exposed * (1.0 - keep + keep * channel);
+            Rgb::new(mix(unit.r), mix(unit.g), mix(unit.b))
+        }
+    }
 }
 
 /// Add the ground, apply the shoulder, encode once (§7.4.4).
-fn encode(light: &[Vec<f32>; 3], sky: &Sky, size: u32) -> Pixmap {
+fn encode(light: &[Vec<f32>; 3], sky: &Sky, size: u32, look: Look) -> Pixmap {
     let edge = size as usize;
     let encoder = SrgbEncoder::new();
     let mut pixmap = Pixmap::new(size, size).expect("a square canvas");
@@ -1941,27 +3184,24 @@ fn encode(light: &[Vec<f32>; 3], sky: &Sky, size: u32) -> Pixmap {
         let py = (y as f64 + 0.5 - centre) / half;
         for x in 0..edge {
             let px = (x as f64 + 0.5 - centre) / half;
-            let grain = GRAIN_AMPLITUDE
+            let grain = look.grain
                 * (0.5
                     + 0.5
                         * sky.grain.fbm(
                             (x as f64) / f64::from(size),
                             (y as f64) / f64::from(size),
-                            GRAIN_FREQUENCY,
+                            look.grain_frequency,
                             2,
                         ));
             let vignette = vignette_at(px, py);
             let slot = y * edge + x;
             let ground = grain * vignette;
-            let shoulder = |channel: f64| -> f64 {
-                let total = (channel * vignette + ground).max(0.0);
-                1.0 - libm::exp(-EXPOSURE * total)
-            };
-            let [r, g, b] = encoder.encode_rgb(Rgb::new(
-                shoulder(f64::from(light[0][slot])),
-                shoulder(f64::from(light[1][slot])),
-                shoulder(f64::from(light[2][slot])),
-            ));
+            let lit = Rgb::new(
+                f64::from(light[0][slot]).max(0.0) * vignette + ground,
+                f64::from(light[1][slot]).max(0.0) * vignette + ground,
+                f64::from(light[2][slot]).max(0.0) * vignette + ground,
+            );
+            let [r, g, b] = encoder.encode_rgb(shoulder(lit, look.tone));
             pixels[slot] = tiny_skia::ColorU8::from_rgba(r, g, b, 255).premultiply();
         }
     }
@@ -2033,12 +3273,12 @@ fn transpose(source: &[f32], target: &mut [f32], edge: usize) {
 /// **attenuated by the column of dust in front of it** — which is what makes a
 /// star sit *in* the volume rather than on top of it.
 fn splat_core(
-    plane: &mut [f32],
+    plane: &mut [Vec<f32>; 3],
     edge: usize,
     cx: f64,
     cy: f64,
     radius: f64,
-    light: f64,
+    light: Rgb,
     clear: &[f32],
 ) {
     let reach = (radius * 3.0).max(1.0);
@@ -2049,49 +3289,67 @@ fn splat_core(
             return;
         }
         let slot = y * edge + x;
-        let falloff = libm::exp(-square / (2.0 * sigma * sigma));
-        plane[slot] += (light * falloff * f64::from(clear[slot])) as f32;
+        let gain = libm::exp(-square / (2.0 * sigma * sigma)) * f64::from(clear[slot]);
+        plane[0][slot] += (light.r * gain) as f32;
+        plane[1][slot] += (light.g * gain) as f32;
+        plane[2][slot] += (light.b * gain) as f32;
     });
 }
 
-/// A halo: an analytic radial falloff with photographic wings, `1/(1+r²)^1.5`,
-/// clipped to a circle and tapered to zero at its own reach — the first cut
-/// stopped at 1.2% of its peak, which several hundred overlapping halos turn
-/// into a visible rectangular tiling.
+/// A halo: the point-spread function's wings, as a **Moffat** profile
+/// `(1 + r²/σ²)^−β`, clipped to a circle and tapered to zero at its own reach —
+/// the first cut stopped at 1.2% of its peak, which several hundred overlapping
+/// halos turn into a visible rectangular tiling.
+///
+/// **The exponent is what makes a star look photographed, and round 3's was too
+/// steep for the reach it was given.** A Gaussian core alone is a dot; what the
+/// eye reads as a star is the broad power-law skirt around it, and the reason
+/// astronomers fit Moffat rather than Gaussian is that a real PSF has far more
+/// light in the wings than a Gaussian allows. Round 3 used β = 1.5 out to 2.6 σ
+/// with 3% of the star's light in the halo, so at viewing size the wings were
+/// under the visibility floor and every star was the same near-uniform dot.
+/// Round 4 flattens β to [`HALO_BETA`], reaches to [`HALO_REACH`] σ and puts
+/// [`HALO_SHARE`] of the light there. The profile is still a function of the
+/// star's own statistic and of nothing else (§7.16.4's glow row).
+#[allow(clippy::too_many_arguments)]
 fn splat_halo(
-    plane: &mut [f32],
+    plane: &mut [Vec<f32>; 3],
     edge: usize,
     cx: f64,
     cy: f64,
     radius: f64,
-    light: f64,
+    light: Rgb,
     clear: &[f32],
+    shape: Stars,
 ) {
-    let reach = radius * 2.6;
+    let reach = radius * shape.halo_reach;
     let sigma = radius.max(0.5);
-    let floor = libm::pow(1.0 + (reach * reach) / (sigma * sigma), -1.5);
-    let gain = light / (1.0 - floor);
+    let floor = libm::pow(1.0 + (reach * reach) / (sigma * sigma), -shape.halo_beta);
+    let scale = 1.0 / (1.0 - floor);
     for_box(edge, cx, cy, reach, |x, y, dx, dy| {
         let square = dx * dx + dy * dy;
         if square > reach * reach {
             return;
         }
         let slot = y * edge + x;
-        let falloff = libm::pow(1.0 + square / (sigma * sigma), -1.5);
-        plane[slot] += (gain * (falloff - floor) * f64::from(clear[slot])) as f32;
+        let falloff = libm::pow(1.0 + square / (sigma * sigma), -shape.halo_beta);
+        let gain = scale * (falloff - floor) * f64::from(clear[slot]);
+        plane[0][slot] += (light.r * gain) as f32;
+        plane[1][slot] += (light.g * gain) as f32;
+        plane[2][slot] += (light.b * gain) as f32;
     });
 }
 
 /// Four diffraction vanes — a cross, as a four-vane spider throws it.
 #[allow(clippy::too_many_arguments)]
 fn splat_vanes(
-    plane: &mut [f32],
+    plane: &mut [Vec<f32>; 3],
     edge: usize,
     cx: f64,
     cy: f64,
     reach: f64,
     width: f64,
-    light: f64,
+    light: Rgb,
     clear: &[f32],
 ) {
     for vane in 0..4 {
@@ -2103,14 +3361,14 @@ fn splat_vanes(
 /// One ray: a line of light that fades along its length and across its width.
 #[allow(clippy::too_many_arguments)]
 fn splat_ray(
-    plane: &mut [f32],
+    plane: &mut [Vec<f32>; 3],
     edge: usize,
     cx: f64,
     cy: f64,
     angle: f64,
     reach: f64,
     width: f64,
-    light: f64,
+    light: Rgb,
     clear: &[f32],
 ) {
     let (ux, uy) = (libm::cos(angle), libm::sin(angle));
@@ -2124,7 +3382,10 @@ fn splat_ray(
         let slot = y * edge + x;
         let taper = 1.0 - along / reach;
         let falloff = libm::exp(-(across * across) / (2.0 * sigma * sigma));
-        plane[slot] += (light * falloff * taper * taper * f64::from(clear[slot])) as f32;
+        let gain = falloff * taper * taper * f64::from(clear[slot]);
+        plane[0][slot] += (light.r * gain) as f32;
+        plane[1][slot] += (light.g * gain) as f32;
+        plane[2][slot] += (light.b * gain) as f32;
     });
 }
 
@@ -2203,9 +3464,19 @@ const PLATEAU_CODES: f64 = 2.0;
 const PATCH_LUMINANCE: f64 = RAMP_LIGHTNESS * RAMP_LIGHTNESS * RAMP_LIGHTNESS;
 
 /// Which patch each pixel belongs to, or `-1` outside the disc.
-fn patch_map(size: u32) -> Vec<i16> {
+///
+/// **Round 4's crop changes what this can see, and it is reported rather than
+/// absorbed.** §7.16.6 partitions *the disc* into 64 equal-area patches, and
+/// round 3's disc was wholly inside the frame, so all 64 were measurable. At
+/// [`DISC_RADIUS`] 0.75 the frame is inside the disc instead, so the patches
+/// near the rim are partly or wholly off-canvas: the conditions are computed
+/// over the patches that survive, and condition A's `patches` column is the
+/// count. Every round-4 gate figure is therefore quoted twice — once on the
+/// shipped crop and once at round 3's geometry — so the crop's effect on the
+/// instrument is separable from its effect on the picture.
+fn patch_map(size: u32, disc: f64) -> Vec<i16> {
     let edge = size as usize;
-    let radius_px = DISC_RADIUS * f64::from(size);
+    let radius_px = disc * f64::from(size);
     let centre = 0.5 * f64::from(size);
     let mut map = vec![-1_i16; edge * edge];
     for y in 0..edge {
@@ -2354,10 +3625,33 @@ fn median_pairwise(colours: &[[f64; 3]]) -> f64 {
     }
 }
 
+/// The chroma below which a pixel's **hue is not a measurement of anything**,
+/// in Oklch.
+///
+/// Round 4's palette is a third of round 3's at its cool end and its tone chain
+/// puts far more of the disc in the shadows, and condition B reads the hue of
+/// every inked pixel off the finished 8-bit sheet. A pixel at chroma 0.005 has
+/// its hue decided by the last bit of two sRGB channels: the statistic is still
+/// computed, and what it measures there is quantisation. §11.8.1 rule 5's
+/// instruction is to **state the metric's domain and then measure inside it**
+/// rather than to widen the bar, so B is reported twice — as §7.16.6 defines it
+/// over every inked pixel, and over the pixels where hue exists — with the
+/// permuted control measured the same way both times.
+///
+/// 0.02 is a quarter of the reference photographs' median chroma and a seventh
+/// of this ramp's warm end.
+const HUE_FLOOR: f64 = 0.02;
+
 /// Condition B: the between-patch variance share of the hue channel, read as a
 /// signed delta from the ramp's red end so the ramp's 170° arc is a monotone
 /// scalar with no wrap in it.
 fn condition_b(plate: &Pixmap, ground: &Pixmap, patches: &[i16]) -> f64 {
+    condition_b_above(plate, ground, patches, 0.0)
+}
+
+/// Condition B restricted to pixels of at least `floor` Oklch chroma — see
+/// [`HUE_FLOOR`].
+fn condition_b_above(plate: &Pixmap, ground: &Pixmap, patches: &[i16], floor: f64) -> f64 {
     let pixels = plate.pixels();
     let mask = inked(plate, ground);
     let mut sums = vec![0.0_f64; PATCHES];
@@ -2374,6 +3668,9 @@ fn condition_b(plate: &Pixmap, ground: &Pixmap, patches: &[i16]) -> f64 {
             f64::from(pixel.blue()) / 255.0,
         );
         let oklch = palette::Oklch::<f64>::from_color_unclamped(srgb);
+        if oklch.chroma < floor {
+            continue;
+        }
         let hue = exeviz_render::palette::signed_hue_delta(RAMP_HUE_LOW, oklch.hue.into_degrees());
         let index = *patch as usize;
         sums[index] += hue;
@@ -2466,6 +3763,449 @@ fn condition_c(plate: &Pixmap, patches: &[i16]) -> (f64, f64, f64) {
         100.0 * flat_all as f64 / counted as f64,
         100.0 * lit as f64 / counted as f64,
     )
+}
+
+// ===========================================================================
+// Round 4's own instruments: the ordering, the highlight, and the crop's cost
+// ===========================================================================
+
+/// Round 4's ladder, one change at a time from round 3's sheet to round 4's.
+///
+/// It exists because the round's whole method is that the later changes may be
+/// unnecessary once the earlier ones land, and the only way to know is to look
+/// at each rung. Every rung is a render, so the notes' claims about which
+/// change did what are re-measurable rather than remembered.
+fn round4_ladder() -> Vec<(&'static str, Chain, Look)> {
+    let r3 = Chain {
+        exponent: ROUND3_EXPONENT,
+        floor: 0.0,
+    };
+    let lifted = Chain::SHIPPED;
+    let step1 = Look {
+        tone: Shoulder::Luminance,
+        ..Look::ROUND3
+    };
+    // The exponent and the gain are **one** decision and go on one rung: the
+    // exponent decides where the field's own distribution sits and the gain
+    // decides how far into the shoulder it is driven, and changing either alone
+    // measures nothing about the picture.
+    let step2 = Look {
+        gain: EMISSION_GAIN,
+        ..step1
+    };
+    let step3 = Look {
+        palette: Palette::SHIPPED,
+        ..step2
+    };
+    let step4 = Look {
+        core_weight: CORE_WEIGHT,
+        haze_weight: HAZE_WEIGHT,
+        ..step3
+    };
+    let step5 = Look {
+        disc: DISC_RADIUS,
+        ..step4
+    };
+    let step6 = Look {
+        stars: Stars::SHIPPED,
+        ..step5
+    };
+    let step7 = Look {
+        grain: GRAIN_AMPLITUDE,
+        grain_frequency: GRAIN_FREQUENCY,
+        ..step6
+    };
+    vec![
+        ("r0-round3", r3, Look::ROUND3),
+        ("r1-luminance", r3, step1),
+        ("r2-midtones", lifted, step2),
+        ("r3-palette", lifted, step3),
+        ("r4-sharper", lifted, step4),
+        ("r5-fullbleed", lifted, step5),
+        ("r6-stars", lifted, step6),
+        ("r7-grain", lifted, step7),
+        ("r8-glare", lifted, Look::SHIPPED),
+    ]
+}
+
+/// Rec. 709 luminance of a composed linear-light frame.
+fn luma_of(light: &[Vec<f32>; 3]) -> Vec<f64> {
+    (0..light[0].len())
+        .map(|slot| {
+            Rgb::new(
+                f64::from(light[0][slot]),
+                f64::from(light[1][slot]),
+                f64::from(light[2][slot]),
+            )
+            .luma()
+        })
+        .collect()
+}
+
+/// A strided sample of the pixels inside the disc *and* inside the canvas.
+///
+/// Strided because the statistic taken on it is a rank correlation, which wants
+/// a sort: every third pixel each way is 271 k samples at 2048², which is a
+/// distribution and not a picture.
+fn disc_pixels(size: u32, disc: f64) -> Vec<usize> {
+    let edge = size as usize;
+    let radius_px = disc * f64::from(size);
+    let centre = 0.5 * f64::from(size);
+    let mut out = Vec::new();
+    let mut y = 1_usize;
+    while y + 1 < edge {
+        let py = (y as f64 + 0.5 - centre) / radius_px;
+        let mut x = 1_usize;
+        while x + 1 < edge {
+            let px = (x as f64 + 0.5 - centre) / radius_px;
+            if px * px + py * py <= 1.0 {
+                out.push(y * edge + x);
+            }
+            x += 3;
+        }
+        y += 3;
+    }
+    out
+}
+
+/// Fractional ranks of a sample, ties averaged.
+fn ranks(values: &[f64]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|a, b| {
+        values[*a]
+            .partial_cmp(&values[*b])
+            .unwrap_or(core::cmp::Ordering::Equal)
+    });
+    let mut out = vec![0.0_f64; values.len()];
+    let mut index = 0_usize;
+    while index < order.len() {
+        let mut end = index + 1;
+        while end < order.len()
+            && values[order[end]].total_cmp(&values[order[index]]) == core::cmp::Ordering::Equal
+        {
+            end += 1;
+        }
+        let mean = 0.5 * ((index + end - 1) as f64);
+        for slot in &order[index..end] {
+            out[*slot] = mean;
+        }
+        index = end;
+    }
+    out
+}
+
+/// **The measurement §7.16.4's surviving claim asks for**: the Spearman rank
+/// correlation between the volume integral and the sheet's luminance.
+///
+/// §7.16.4's brightness row says brightness is the orrery's tone field, and
+/// round 2 corrected "bin for bin" to *the ordering*. Round 3 asserted that
+/// every step of its chain was monotone and did not measure the composite,
+/// which is rule 1's own lesson one level down — the per-pixel steps are
+/// monotone and **the haze is not**, because a blur is a spatial average and a
+/// dark pixel beside a bright filament comes out brighter than a dark pixel in
+/// the middle of a dark region. So the number was never 1.000 and this reports
+/// what it actually is, stage by stage, with round 4's glare among the stages
+/// so that its cost is visible beside the haze's rather than argued about.
+fn spearman_at(left: &[f64], right: &[f64], slots: &[usize]) -> f64 {
+    let a: Vec<f64> = slots.iter().map(|slot| left[*slot]).collect();
+    let b: Vec<f64> = slots.iter().map(|slot| right[*slot]).collect();
+    pearson(&ranks(&a), &ranks(&b))
+}
+
+/// The highlight's colour and structure: mean sRGB saturation of the brightest
+/// luminance decile, and the share of that decile whose 3 × 3 luminance
+/// neighbourhood spans under [`PLATEAU_CODES`].
+///
+/// The pair that identifies a bleached highlight, and the reason round 4 needed
+/// its own instrument: the literal share of the disc at 254 or above is **0.00 –
+/// 0.01%** on three of round 3's four subjects, so a clipping counter would have
+/// reported no defect at all on the sheet whose right lobe is a featureless
+/// white slab. What is wrong there is not that the codes ran out; it is that a
+/// concave curve applied per channel took the colour out (`sat@top` 0.032
+/// against 0.547 at the median) and compressed the structure below visibility
+/// (88.8% of the decile flat) while staying under the maximum.
+fn highlight_colour(plate: &Pixmap, slots: &[usize]) -> (f64, f64) {
+    let luminance = flatness::luma_plane(plate);
+    let edge = plate.width() as usize;
+    let mut sorted: Vec<f64> = slots.iter().map(|slot| luminance[*slot]).collect();
+    if sorted.is_empty() {
+        return (0.0, 0.0);
+    }
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    let knee = sorted[((0.90 * (sorted.len() - 1) as f64) as usize).min(sorted.len() - 1)];
+    let pixels = plate.pixels();
+    let (mut saturation, mut flat, mut count) = (0.0_f64, 0_u64, 0_u64);
+    for slot in slots {
+        if luminance[*slot] < knee {
+            continue;
+        }
+        count += 1;
+        let pixel = pixels[*slot].demultiply();
+        let top = pixel.red().max(pixel.green()).max(pixel.blue());
+        let bottom = pixel.red().min(pixel.green()).min(pixel.blue());
+        if top > 0 {
+            saturation += f64::from(top - bottom) / f64::from(top);
+        }
+        let (x, y) = (slot % edge, slot / edge);
+        let mut low = f64::MAX;
+        let mut high = f64::MIN;
+        for dy in 0..3 {
+            for dx in 0..3 {
+                let value = luminance[(y + dy - 1) * edge + (x + dx - 1)];
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+        if high - low < PLATEAU_CODES {
+            flat += 1;
+        }
+    }
+    let count = count.max(1) as f64;
+    (saturation / count, 100.0 * flat as f64 / count)
+}
+
+/// The share of the unit disc a square crop of half-width `half` retains.
+///
+/// The crop's price in data, in closed form where there is one and by
+/// quadrature where the corners cut the rim: `4·∫₀^min(half,1) min(half,
+/// √(1−x²)) dx / π`.
+fn disc_kept(half: f64) -> f64 {
+    if half <= 0.0 {
+        return 0.0;
+    }
+    let limit = half.min(1.0);
+    let steps = 200_000_usize;
+    let mut area = 0.0_f64;
+    for step in 0..steps {
+        let x = limit * (step as f64 + 0.5) / steps as f64;
+        area += (1.0 - x * x).max(0.0).sqrt().min(half);
+    }
+    area *= 4.0 * limit / steps as f64;
+    (area / core::f64::consts::PI).min(1.0)
+}
+
+/// A cheap order-sensitive digest of a pixmap, for equality claims.
+///
+/// Not a cryptographic hash and not asked to be: it is used to assert that two
+/// renders are the same render, and a 64-bit mix over every byte in order is
+/// enough for that. The sweep prints the comparison rather than the digest.
+fn digest_of(plate: &Pixmap) -> u64 {
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    for pixel in plate.pixels() {
+        let pixel = pixel.demultiply();
+        for byte in [pixel.red(), pixel.green(), pixel.blue()] {
+            state ^= u64::from(byte);
+            state = state.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    state
+}
+
+/// The share of the frame that a perspective bundle's **far** slab pushes off the
+/// medium — past the disc, or past [`FOLD_RIM`] into the two-to-one boundary.
+///
+/// The price of convergence, and it is reported with every sweep row rather than
+/// discovered afterwards: where a minified slab reaches beyond the disc there is
+/// no material, so that slab contributes nothing there, and the sheet loses one
+/// eighth of its light in the corners.
+fn off_disc_share(look: Look, size: u32) -> f64 {
+    let ray = slab_scale(LAYERS - 1, LAYERS, look.converge, look.plane);
+    let edge = size as usize;
+    let centre = 0.5 * f64::from(size);
+    let radius_px = look.disc * f64::from(size);
+    let (mut off, mut total) = (0_u64, 0_u64);
+    let mut y = 0_usize;
+    while y < edge {
+        let py = (y as f64 + 0.5 - centre) * ray / radius_px;
+        let mut x = 0_usize;
+        while x < edge {
+            let px = (x as f64 + 0.5 - centre) * ray / radius_px;
+            let radius = (px * px + py * py).sqrt();
+            total += 1;
+            if radius > 1.0 || (ray > 1.0 && radius > FOLD_RIM) {
+                off += 1;
+            }
+            x += 4;
+        }
+        y += 4;
+    }
+    off as f64 / total.max(1) as f64
+}
+
+/// The four configurations round 5 puts in front of the user.
+///
+/// Two axes, crossed: round 4's tone chain against round 5's honest structural
+/// one, and the honest field against the seeded one. The seeded pair is measured
+/// on **both** tone chains because round 3's decline was taken on a chain that no
+/// longer exists, and a re-run on one chain would answer a narrower question than
+/// the one that was asked.
+fn round5_panels() -> Vec<(&'static str, Chain, Look)> {
+    vec![
+        ("r4", Chain::ROUND4, Look::ROUND4),
+        ("r5-honest", Chain::SHIPPED, Look::SHIPPED),
+        (
+            "r4-seeded",
+            Chain::ROUND4,
+            Look {
+                seeded: true,
+                ..Look::ROUND4
+            },
+        ),
+        (
+            "r5-seeded",
+            Chain::SHIPPED,
+            Look {
+                seeded: true,
+                ..Look::SHIPPED
+            },
+        ),
+    ]
+}
+
+/// How far apart two sheets are, in sRGB code values: `(median, p99, max, share
+/// moving two codes or more)` over the maximum channel difference.
+///
+/// Round 3's own measurement of the seeded twin, kept in the same form so the two
+/// rounds' figures are comparable.
+fn difference(left: &Pixmap, right: &Pixmap) -> (f64, f64, f64, f64) {
+    let (a, b) = (left.pixels(), right.pixels());
+    let mut deltas: Vec<f64> = Vec::with_capacity(a.len());
+    let mut moved = 0_u64;
+    for (one, two) in a.iter().zip(b) {
+        let (one, two) = (one.demultiply(), two.demultiply());
+        let delta = [
+            (i32::from(one.red()) - i32::from(two.red())).abs(),
+            (i32::from(one.green()) - i32::from(two.green())).abs(),
+            (i32::from(one.blue()) - i32::from(two.blue())).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        if delta >= 2 {
+            moved += 1;
+        }
+        deltas.push(f64::from(delta));
+    }
+    deltas.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    let pick = |p: f64| deltas[((p * (deltas.len() - 1) as f64) as usize).min(deltas.len() - 1)];
+    (
+        pick(0.50),
+        pick(0.99),
+        deltas.last().copied().unwrap_or(0.0),
+        100.0 * moved as f64 / deltas.len().max(1) as f64,
+    )
+}
+
+/// The shape of a finished sheet, in the terms the reference photographs were
+/// measured in.
+///
+/// Round 5's brief asks three questions of every intermittency sweep point —
+/// what happened to condition C, to the share of the disc below the
+/// star-visibility floor, and to the *whole* chroma distribution rather than its
+/// median — so they are taken together, on the disc, in one pass.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    /// sRGB code luminance at p5 / p50 / p95.
+    luma: [f64; 3],
+    /// Oklch chroma at p5 / p50 / p95 / p99.
+    chroma: [f64; 4],
+    /// Share of the disc under [`LIT_CODES`] — sky a star could be seen in.
+    dark: f64,
+}
+
+fn sheet_shape(plate: &Pixmap, slots: &[usize]) -> Shape {
+    let luminance = flatness::luma_plane(plate);
+    let pixels = plate.pixels();
+    let mut lumas: Vec<f64> = Vec::with_capacity(slots.len());
+    let mut chromas: Vec<f64> = Vec::with_capacity(slots.len());
+    let mut dark = 0_u64;
+    for slot in slots {
+        let value = luminance[*slot];
+        lumas.push(value);
+        if value < LIT_CODES {
+            dark += 1;
+        }
+        let pixel = pixels[*slot].demultiply();
+        let srgb = palette::Srgb::new(
+            f64::from(pixel.red()) / 255.0,
+            f64::from(pixel.green()) / 255.0,
+            f64::from(pixel.blue()) / 255.0,
+        );
+        chromas.push(palette::Oklch::<f64>::from_color_unclamped(srgb).chroma);
+    }
+    let sort = |values: &mut Vec<f64>| {
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    };
+    sort(&mut lumas);
+    sort(&mut chromas);
+    let pick = |values: &[f64], p: f64| -> f64 {
+        if values.is_empty() {
+            return 0.0;
+        }
+        values[((p * (values.len() - 1) as f64) as usize).min(values.len() - 1)]
+    };
+    Shape {
+        luma: [pick(&lumas, 0.05), pick(&lumas, 0.50), pick(&lumas, 0.95)],
+        chroma: [
+            pick(&chromas, 0.05),
+            pick(&chromas, 0.50),
+            pick(&chromas, 0.95),
+            pick(&chromas, 0.99),
+        ],
+        dark: 100.0 * dark as f64 / slots.len().max(1) as f64,
+    }
+}
+
+/// Condition C on a **box-averaged** copy of the sheet, at 1/`factor` the side.
+///
+/// The confound this round is asked to keep flagging: condition C is
+/// resolution-dependent, so a figure at 2048² and a figure at the size a press
+/// image is published at are different numbers about the same picture. Averaging
+/// 2 × 2 blocks is the honest band-limiting step — it is what a downscale is —
+/// and reporting both from one render makes the dependence visible in every
+/// sweep row instead of in a footnote.
+fn condition_c_at(plate: &Pixmap, disc: f64, factor: u32) -> f64 {
+    let small = box_average(plate, factor);
+    let map = patch_map(small.width(), disc);
+    condition_c(&small, &map).0
+}
+
+/// Average `factor` × `factor` blocks of sRGB codes into one pixel.
+fn box_average(plate: &Pixmap, factor: u32) -> Pixmap {
+    let factor = factor.max(1);
+    let side = (plate.width() / factor).max(1);
+    let mut out = Pixmap::new(side, side).expect("a square canvas");
+    let source = plate.pixels();
+    let edge = plate.width() as usize;
+    let target = out.pixels_mut();
+    for y in 0..side as usize {
+        for x in 0..side as usize {
+            let mut sums = [0_u32; 3];
+            let mut count = 0_u32;
+            for dy in 0..factor as usize {
+                for dx in 0..factor as usize {
+                    let (sx, sy) = (x * factor as usize + dx, y * factor as usize + dy);
+                    if sx >= edge || sy >= edge {
+                        continue;
+                    }
+                    let pixel = source[sy * edge + sx].demultiply();
+                    sums[0] += u32::from(pixel.red());
+                    sums[1] += u32::from(pixel.green());
+                    sums[2] += u32::from(pixel.blue());
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            target[y * side as usize + x] = tiny_skia::ColorU8::from_rgba(
+                (sums[0] / count) as u8,
+                (sums[1] / count) as u8,
+                (sums[2] / count) as u8,
+                255,
+            )
+            .premultiply();
+        }
+    }
+    out
 }
 
 // ===========================================================================
@@ -2597,7 +4337,7 @@ fn measure_flow(projection: &Projection, units: u32) -> FlowReport {
 /// Returns `(median source separation in px at this canvas, Pearson
 /// correlation of the two layers' brightness, correlation of their hue)`.
 fn layer_coupling(sky: &Sky, size: u32, step: f64) -> (f64, f64, f64) {
-    let volume = Volume::at(sky, size, 2, step, FRONT_DEPTH);
+    let volume = Volume::at(sky, size, 2, step, FRONT_DEPTH, DISC_RADIUS, 1.0);
     let radius_px = DISC_RADIUS * f64::from(size);
     let centre = 0.5 * f64::from(size);
     let stride = (size / 96).max(1) as usize;
@@ -2740,8 +4480,13 @@ impl Plate for AstrographProto {
     }
 
     fn render(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
-        let sky = Sky::build(features, Entropy::Measured)?;
-        let volume = Volume::build(&sky, opts.size);
+        let sky = Sky::build(features, Entropy::Measured, Chain::SHIPPED)?;
+        let volume = Volume::spread(
+            &sky,
+            opts.size,
+            Look::SHIPPED.disc,
+            ray_spread(LAYERS, Look::SHIPPED.converge, Look::SHIPPED.plane),
+        );
         let mut caps = CapReport::none();
         caps.record_if(sky.stars_capped, "astrograph_stars");
         Ok(RenderOutput {
@@ -2751,8 +4496,8 @@ impl Plate for AstrographProto {
     }
 
     fn ground(&self, features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
-        let sky = Sky::build(features, Entropy::Measured)?;
-        Ok(RenderOutput::new(render_ground(&sky, *opts)))
+        let sky = Sky::build(features, Entropy::Measured, Chain::SHIPPED)?;
+        Ok(RenderOutput::new(render_ground(&sky, *opts, Look::SHIPPED)))
     }
 }
 
@@ -2788,15 +4533,15 @@ fn main() {
     );
 
     let opts = RenderOpts::new(size, true);
-    let patches = patch_map(size);
-    let sky = Sky::build(&features, Entropy::Measured).expect("the sky builds");
+    let patches = patch_map(size, Look::SHIPPED.disc);
+    let sky = Sky::build(&features, Entropy::Measured, Chain::SHIPPED).expect("the sky builds");
 
     // Scoring somebody else's PNGs — round 1's, under round 2's condition C.
     if extra == "score" {
         for path in args.iter().skip(4) {
             match read_png(path) {
                 Ok(pixmap) => {
-                    let map = patch_map(pixmap.width());
+                    let map = patch_map(pixmap.width(), Look::SHIPPED.disc);
                     let (lit, all, share) = condition_c(&pixmap, &map);
                     println!(
                         "{:<34} C = {lit:6.2}% of the lit disc ({share:5.2}% lit), {all:6.2}% of \
@@ -2806,6 +4551,36 @@ fn main() {
                 }
                 Err(error) => eprintln!("{path}: {error}"),
             }
+        }
+        return;
+    }
+
+    // Condition B, re-scored on sheets that already exist, inside and outside
+    // its own domain — see `HUE_FLOOR`. No render: the argument is
+    // `<plate.png> <permuted.png> [disc radius]`, and the mask is the disc
+    // rather than §11.11.5's ink because at the shipped crop the two agree to
+    // 0.03% of the frame.
+    if extra == "scoreb" {
+        let (Some(left), Some(right)) = (args.get(4), args.get(5)) else {
+            eprintln!("scoreb needs <plate.png> <permuted.png> [disc]");
+            std::process::exit(2);
+        };
+        let disc: f64 = args
+            .get(6)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(Look::SHIPPED.disc);
+        let plate = read_png(left).expect("the plate PNG reads");
+        let permuted = read_png(right).expect("the control PNG reads");
+        let map = patch_map(plate.width(), disc);
+        let dark = Pixmap::new(plate.width(), plate.height()).expect("a square canvas");
+        for floor in [0.0_f64, HUE_FLOOR] {
+            let a = condition_b_above(&plate, &dark, &map, floor);
+            let b = condition_b_above(&permuted, &dark, &map, floor);
+            println!(
+                "{:<26} chroma floor {floor:.3}: B = {a:6.2}% against {b:6.2}%, margin {:6.2}",
+                short(left),
+                a - b
+            );
         }
         return;
     }
@@ -2877,7 +4652,7 @@ fn main() {
         return;
     }
 
-    let ramp = HueRamp::new(RAMP_CHROMA);
+    let ramp = HueRamp::new(Palette::SHIPPED);
     let (low, mid, high) = ramp.realised_chroma();
     println!(
         "{stem}: {} stars ({} vaned), {} thunks, code share {:.1}% (all three classes), claimed \
@@ -2899,15 +4674,17 @@ fn main() {
         100.0 * sky.stretch.code_occupancy,
     );
     println!(
-        "{stem}: authored chroma {RAMP_CHROMA:.3}; realised after gamut mapping {low:.3} (red) \
-         {mid:.3} (mid) {high:.3} (teal)",
+        "{stem}: authored chroma {:.3} (rust) → {:.3} (pale cyan); realised after gamut mapping \
+         {low:.3} (rust) {mid:.3} (thinnest) {high:.3} (cyan)",
+        Palette::SHIPPED.low.chroma,
+        Palette::SHIPPED.high.chroma,
     );
     println!(
         "{stem}: {} communities, {} with three or more placed members, median rms radius {:.3} \
          of the disc — reported, not drawn (§7.16.3)",
         sky.communities.total, sky.communities.drawn_size, sky.communities.median_rms,
     );
-    let volume = Volume::build(&sky, size);
+    let volume = volume_for(&sky, size, Look::SHIPPED);
     let (tone_q, bright_q, widened) = sky.field.range();
     println!(
         "{stem}: engraved tone p5/p50/p95 {:.4} / {:.4} / {:.4} (a factor of {:.1}); stretched \
@@ -2936,12 +4713,12 @@ fn main() {
         features.bytes.entropy.values_q.len() as f64 / PATCHES as f64,
     );
 
-    let volume = Volume::build(&sky, size);
+    let volume = volume_for(&sky, size, Look::SHIPPED);
 
     if extra == "look" {
         // The stack sweep, as pictures: how many layers, and how far apart.
         // The `stack` mode says which are legal; this one says which reads.
-        let map = patch_map(size);
+        let map = patch_map(size, Look::SHIPPED.disc);
         for (count, step) in [
             (1_usize, 0.10_f64),
             (4, 0.10),
@@ -2951,7 +4728,15 @@ fn main() {
             (16, 0.10),
             (8, 0.75),
         ] {
-            let volume = Volume::at(&sky, size, count, step, FRONT_DEPTH);
+            let volume = Volume::at(
+                &sky,
+                size,
+                count,
+                step,
+                FRONT_DEPTH,
+                Look::SHIPPED.disc,
+                1.0,
+            );
             let look = Look {
                 layers: count,
                 ..Look::SHIPPED
@@ -2977,21 +4762,1029 @@ fn main() {
     }
 
     if extra == "driver" || extra == "sweep" {
-        println!("{:<10} {:>10} {:>10}", "chroma", "A (codes)", "B (%)");
-        for chroma in [0.0, 0.01, 0.02, 0.04, 0.08, 0.12] {
-            let pixmap = render_look(&sky, &volume, opts, Look::driver(chroma));
-            let ground = render_ground(&sky, opts);
+        // §7.16.6's calibration table, re-measured on round 4's ramp. The
+        // sweep is over a **factor** on both authored chromas rather than over
+        // one chroma, because the two ends no longer share one (see
+        // [`Palette`]); factor 1.0 is the shipped palette.
+        println!(
+            "{:<10} {:>10} {:>10} {:>10}",
+            "factor", "rust C", "A (codes)", "B (%)"
+        );
+        for factor in [0.0, 0.09, 0.18, 0.36, 0.72, 1.0, 1.4] {
+            let palette = Palette::SHIPPED.scaled(factor);
+            let look = Look::driver(palette);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let ground = render_ground(&sky, opts, look);
             let a = condition_a(&pixmap, &ground, &patches);
             let b = condition_b(&pixmap, &ground, &patches);
-            println!("{chroma:<10.2} {:>10.2} {:>10.2}", a.median, b);
+            println!(
+                "{factor:<10.2} {:>10.3} {:>10.2} {:>10.2}",
+                palette.low.chroma, a.median, b
+            );
             if extra == "driver" {
-                let path = format!("{outdir}/{stem}-driver-c{:.0}.png", chroma * 1000.0);
+                let path = format!("{outdir}/{stem}-driver-c{:.0}.png", factor * 1000.0);
                 write_png(&pixmap, &features, &path);
             }
         }
         return;
     }
 
+    // Round 4's picture sweep: one change at a time, from round 3's sheet to
+    // round 4's, each written out so the choice is by eye and not by argument.
+    if extra == "r4" {
+        // Keyed on the bit pattern: the disc radii in the ladder are literals
+        // carried through unchanged, so this is an identity test and not a
+        // tolerance question.
+        let mut done: Vec<(u64, Volume)> = Vec::new();
+        for (name, chain, look) in round4_ladder() {
+            let sky = Sky::build(&features, Entropy::Measured, chain).expect("the sky builds");
+            let key = look.disc.to_bits();
+            if !done.iter().any(|(disc, _)| *disc == key) {
+                done.push((key, volume_for(&sky, size, look)));
+            }
+            let volume = &done
+                .iter()
+                .find(|(disc, _)| *disc == key)
+                .expect("the volume was just built")
+                .1;
+            let pixmap = render_look(&sky, volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let (c, _, lit) = condition_c(&pixmap, &map);
+            println!("{name:<22} C {c:6.2}% of a {lit:5.1}%-lit disc");
+            write_png(&pixmap, &features, &format!("{outdir}/{stem}-{name}.png"));
+        }
+        return;
+    }
+
+    // The crop sweep (§7.16.7's "full-bleed", finally obeyed): what each disc
+    // radius costs in sky and in stars, and what it looks like.
+    if extra == "crop" {
+        println!(
+            "{:<8} {:>10} {:>12} {:>12} {:>10} {:>10} {:>10}",
+            "disc",
+            "diam/edge",
+            "disc kept %",
+            "stars kept %",
+            "patches",
+            "rim shown",
+            "fold shown"
+        );
+        // `FRAC_1_SQRT_2` is the radius at which the frame's corner first
+        // reaches the rim, and is in the sweep because that is the interesting
+        // point rather than because it is a round number.
+        for disc in [
+            0.43_f64,
+            0.50,
+            0.575,
+            0.675,
+            core::f64::consts::FRAC_1_SQRT_2,
+            0.75,
+            0.85,
+        ] {
+            let look = Look {
+                disc,
+                ..Look::SHIPPED
+            };
+            let volume = volume_for(&sky, size, look);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, disc);
+            let ground = render_ground(&sky, opts, look);
+            let a = condition_a(&pixmap, &ground, &map);
+            let half = 0.5 / disc;
+            let corner = 0.5 * core::f64::consts::SQRT_2 / disc;
+            println!(
+                "{disc:<8.4} {:>10.3} {:>12.2} {:>12.2} {:>10} {:>10} {:>10}",
+                2.0 * disc,
+                100.0 * disc_kept(half),
+                100.0 * sky.stars_in_frame(half),
+                a.patches,
+                rim_visible(disc),
+                corner > FOLD_RIM,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-crop{:.0}.png", disc * 1000.0),
+            );
+        }
+        return;
+    }
+
+    // The grain, and **rule 6's control on it**: the same sheet with the grain
+    // suppressed, so that the share of condition C's improvement which is the
+    // grain covering the defect rather than the picture removing it is visible
+    // rather than inferred.
+    if extra == "grain" {
+        println!(
+            "{:<12} {:>7} {:>9} {:>8}",
+            "amplitude", "C%", "flat@top", "M"
+        );
+        for grain in [
+            0.0_f64,
+            ROUND3_GRAIN_AMPLITUDE,
+            0.0045,
+            GRAIN_AMPLITUDE,
+            0.012,
+        ] {
+            let look = Look {
+                grain,
+                ..Look::SHIPPED
+            };
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            println!(
+                "{grain:<12.4} {:>7.2} {:>9.2} {:>8.2}",
+                condition_c(&pixmap, &map).0,
+                highlight_colour(&pixmap, &inside).1,
+                flatness::measure_plate(&pixmap, opts, FurnitureMode::None).median_sigma,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-grain{:.0}.png", grain * 10_000.0),
+            );
+        }
+        return;
+    }
+
+    // The extinction sweep. §7.16.3's amendment made this available in round 3
+    // and round 3 then spent almost none of it.
+    if extra == "dust" {
+        println!(
+            "{:<10} {:>7} {:>7} {:>7} {:>7} {:>8}",
+            "dust", "p5", "p50", "p95", "C%", "flat@top"
+        );
+        for dust in [3.6_f64, 5.5, 7.5, 10.0, 14.0] {
+            let look = Look {
+                dust,
+                ..Look::SHIPPED
+            };
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let luminance = flatness::luma_plane(&pixmap);
+            let mut sorted: Vec<f64> = inside.iter().map(|slot| luminance[*slot]).collect();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            let pick =
+                |p: f64| sorted[((p * (sorted.len() - 1) as f64) as usize).min(sorted.len() - 1)];
+            println!(
+                "{dust:<10.1} {:>7.0} {:>7.0} {:>7.0} {:>7.2} {:>8.2}",
+                pick(0.05),
+                pick(0.50),
+                pick(0.95),
+                condition_c(&pixmap, &map).0,
+                highlight_colour(&pixmap, &inside).1,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-dust{:.0}.png", dust * 10.0),
+            );
+        }
+        return;
+    }
+
+    // The point-spread sweep. Judged on 1:1 crops rather than on the whole
+    // sheet, because a star is a few pixels wide and a 900 px view of a 2048²
+    // sheet cannot show one.
+    if extra == "psf" {
+        println!(
+            "{:<28} {:>7} {:>8}",
+            "core px, share, beta, exp", "C%", "flat@top"
+        );
+        for (core_px, halo_share, halo_beta, core_exponent) in [
+            (0.72_f64, 0.030_f64, 1.50_f64, 1.9_f64),
+            (1.15, 0.085, 1.22, 3.4),
+            (1.15, 0.170, 1.22, 3.4),
+            (1.15, 0.085, 1.05, 3.4),
+            (1.50, 0.085, 1.22, 3.4),
+            (1.15, 0.085, 1.22, 5.0),
+        ] {
+            let look = Look {
+                stars: Stars {
+                    core_px,
+                    halo_share,
+                    halo_beta,
+                    core_exponent,
+                    ..Stars::SHIPPED
+                },
+                ..Look::SHIPPED
+            };
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            println!(
+                "{core_px:<8.2} {halo_share:<7.3} {halo_beta:<6.2} {core_exponent:<5.1} \
+                 {:>7.2} {:>8.2}",
+                condition_c(&pixmap, &map).0,
+                highlight_colour(&pixmap, &inside).1,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!(
+                    "{outdir}/{stem}-p{:.0}-s{:.0}-b{:.0}-x{:.0}.png",
+                    core_px * 100.0,
+                    halo_share * 1000.0,
+                    halo_beta * 100.0,
+                    core_exponent * 10.0
+                ),
+            );
+        }
+        return;
+    }
+
+    // The balance sweep: how much of the sheet is the sharp volume integral and
+    // how much is its own glow, and how colourful the ramp is.
+    //
+    // These three are swept together because they trade against each other in
+    // the same defect. Round 3's sheet was 74% blurred emission, which smooths
+    // the *hue* field as well as the luminance and is half of why its colour
+    // reads as two territories of paint; but the blur is also the only thing on
+    // the sheet that makes bright gas **glow**, and a sheet with none of it
+    // reads as flat paint of a different kind. And the chroma decides whether
+    // the eye reads the swirl as gas or as ink: §7.16.6's bar is 6 code values
+    // and round 3 cleared it by a factor of six, so there is room to spend.
+    if extra == "mix" {
+        println!(
+            "{:<22} {:>7} {:>8} {:>9} {:>7} {:>7}",
+            "core, haze, chroma", "C%", "sat@top", "flat@top", "A", "B%"
+        );
+        for (core, haze, chroma) in [
+            (0.86_f64, 0.34_f64, 1.00_f64),
+            (0.70, 0.60, 1.00),
+            (0.55, 0.85, 1.00),
+            (0.86, 0.34, 0.60),
+            (0.70, 0.60, 0.60),
+            (0.55, 0.85, 0.60),
+            (0.86, 0.34, 0.35),
+            (0.70, 0.60, 0.35),
+            (0.55, 0.85, 0.35),
+        ] {
+            let look = Look {
+                core_weight: core,
+                haze_weight: haze,
+                palette: Palette::SHIPPED.scaled(chroma),
+                ..Look::SHIPPED
+            };
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let ground = render_ground(&sky, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let (sat, flat) = highlight_colour(&pixmap, &inside);
+            println!(
+                "{core:<6.2} {haze:<7.2} {chroma:<7.2} {:>7.2} {:>8.3} {:>9.2} {:>7.2} {:>7.2}",
+                condition_c(&pixmap, &map).0,
+                sat,
+                flat,
+                condition_a(&pixmap, &ground, &map).median,
+                condition_b(&pixmap, &ground, &map),
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!(
+                    "{outdir}/{stem}-c{:.0}-h{:.0}-k{:.0}.png",
+                    core * 100.0,
+                    haze * 100.0,
+                    chroma * 100.0
+                ),
+            );
+        }
+        return;
+    }
+
+    // Round 5's deliverable: the four configurations the user decides between,
+    // each measured with every instrument this prototype has, and each written
+    // out so the decision is by eye with the numbers beside it.
+    //
+    // **Round 3 declined the seeded field on a measurement that round 4 voided.**
+    // It moved a median of 10 sRGB codes and changed the gate almost nothing — on
+    // a sheet whose median Oklab chroma was 0.006–0.012 with a fifth of its disc
+    // at literally zero chroma. There was almost no picture there for noise to
+    // move. This re-runs it against a tone chain that has one.
+    if extra == "decide" {
+        println!(
+            "{:<22} {:>7} {:>8} {:>7} {:>7} {:>7} {:>8} {:>8} {:>8} {:>7}",
+            "configuration", "C%", "C@half", "p5", "p50", "p95", "C p50", "flat@top", "rho", "A"
+        );
+        let mut sheets: Vec<(String, Pixmap)> = Vec::new();
+        for (name, chain, look) in round5_panels() {
+            let sky = Sky::build(&features, Entropy::Measured, chain).expect("the sky builds");
+            let volume = volume_for(&sky, size, look);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let ground = render_ground(&sky, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let shape = sheet_shape(&pixmap, &inside);
+            // The ordering, on this configuration's own field: the integral with
+            // no haze, no glare and no marks, against the finished luminance.
+            let bare = Look {
+                core_weight: 1.0,
+                haze_weight: 0.0,
+                glare: 0.0,
+                marks: false,
+                ..look
+            };
+            let (integral, _) = compose(&sky, &volume, opts, bare);
+            let field = luma_of(&integral);
+            let sheet: Vec<f64> = flatness::luma_plane(&pixmap);
+            println!(
+                "{name:<22} {:>7.2} {:>8.2} {:>7.0} {:>7.0} {:>7.0} {:>8.4} {:>8.2} {:>8.5} \
+                 {:>7.2}",
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                shape.luma[0],
+                shape.luma[1],
+                shape.luma[2],
+                shape.chroma[1],
+                highlight_colour(&pixmap, &inside).1,
+                spearman_at(&field, &sheet, &inside),
+                condition_a(&pixmap, &ground, &map).median,
+            );
+            write_png(&pixmap, &features, &format!("{outdir}/{stem}-{name}.png"));
+            sheets.push((name.to_owned(), pixmap));
+        }
+        // Round 3's own measurement of the seeded twin, re-run: how far does the
+        // noise actually move the pixels, now that there are pixels to move?
+        for (honest, seeded) in [(0_usize, 2_usize), (1, 3)] {
+            let (median, p99, max, moved) = difference(&sheets[honest].1, &sheets[seeded].1);
+            println!(
+                "{} → {}: the seeded field moves a median of {median:.0} sRGB codes, p99 {p99:.0}, \
+                 max {max:.0}, with {moved:.1}% of the disc moving 2 codes or more",
+                sheets[honest].0, sheets[seeded].0,
+            );
+        }
+        return;
+    }
+
+    // Round 5, half one, item 1: **intermittency**. A steeper monotone transfer
+    // concentrates the bright material into knots and leaves the rest faint,
+    // which is what the reference frames look like; a floor keeps "faint" from
+    // becoming "absent", which is what they also look like. Both are monotone,
+    // and the floor is additive so it cannot move the ordering at all.
+    //
+    // Reported with the three things the brief asks for — condition C, the share
+    // of the disc below the star-visibility floor, and the chroma distribution —
+    // plus the luminance percentiles, because a sweep that improves C by going
+    // dark is not an improvement.
+    if extra == "intermit" {
+        println!(
+            "{:<16} {:>6} {:>6} {:>6} {:>7} {:>7} {:>8} {:>8} {:>8}",
+            "exponent, floor, gain", "p5", "p50", "p95", "dark%", "C%", "C@1280", "C p50", "C p99"
+        );
+        for (exponent, floor, gain) in [
+            (ROUND4_EXPONENT, 0.0, ROUND4_GAIN),
+            (3.60, 0.0, 1.15),
+            (5.00, 0.0, 1.75),
+            (6.50, 0.0, 2.45),
+            (8.00, 0.0, 3.30),
+            // The floor, kept in the sweep as the control for a change round 5
+            // proposed and its own measurement rejected.
+            (5.00, EMISSION_FLOOR, 1.75),
+            (5.00, 0.10, 1.75),
+        ] {
+            let chain = Chain { exponent, floor };
+            let sky = Sky::build(&features, Entropy::Measured, chain).expect("the sky builds");
+            let look = Look {
+                gain,
+                ..Look::SHIPPED
+            };
+            let volume = volume_for(&sky, size, look);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let shape = sheet_shape(&pixmap, &inside);
+            println!(
+                "{exponent:<5.2} {floor:<5.3} {gain:<5.2} {:>6.0} {:>6.0} {:>6.0} {:>7.2} \
+                 {:>7.2} {:>8.2} {:>8.4} {:>8.4}",
+                shape.luma[0],
+                shape.luma[1],
+                shape.luma[2],
+                shape.dark,
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                shape.chroma[1],
+                shape.chroma[3],
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!(
+                    "{outdir}/{stem}-i{:.0}-f{:.0}-g{:.0}.png",
+                    exponent * 100.0,
+                    floor * 1000.0,
+                    gain * 100.0
+                ),
+            );
+        }
+        return;
+    }
+
+    // Is the seeded answer a fact about the noise or about one setting of it?
+    // Round 3's amplitude was chosen against round 3's tone chain, so it is swept
+    // here rather than inherited.
+    if extra == "wisp" {
+        println!(
+            "{:<12} {:>7} {:>8} {:>7} {:>7} {:>8} {:>8} {:>8} {:>10}",
+            "amplitude", "C%", "C@half", "p50", "p95", "C p50", "flat@top", "rho", "moves(med)"
+        );
+        let honest = render_look(&sky, &volume, opts, Look::SHIPPED);
+        for wisp in [0.0_f64, 1.40, WISP_AMPLITUDE, 4.50, 7.00] {
+            let look = Look {
+                seeded: wisp > 0.0,
+                wisp,
+                ..Look::SHIPPED
+            };
+            let bare = Look {
+                core_weight: 1.0,
+                haze_weight: 0.0,
+                glare: 0.0,
+                marks: false,
+                ..look
+            };
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let (integral, _) = compose(&sky, &volume, opts, bare);
+            let field = luma_of(&integral);
+            let sheet: Vec<f64> = flatness::luma_plane(&pixmap);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let shape = sheet_shape(&pixmap, &inside);
+            println!(
+                "{wisp:<12.2} {:>7.2} {:>8.2} {:>7.0} {:>7.0} {:>8.4} {:>8.2} {:>8.5} {:>10.0}",
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                shape.luma[1],
+                shape.luma[2],
+                shape.chroma[1],
+                highlight_colour(&pixmap, &inside).1,
+                spearman_at(&field, &sheet, &inside),
+                difference(&honest, &pixmap).0,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-w{:.0}.png", wisp * 100.0),
+            );
+        }
+        return;
+    }
+
+    // Round 6's second move: **resolve the field instead of moving it**. One
+    // sample per pixel must reproduce round 5 bit for bit; four should raise the
+    // level-set statistic at the scales where it is short and nowhere else.
+    if extra == "resolve" {
+        let control = {
+            let narrow = volume_for(&sky, size, Look::ROUND5);
+            render_look(&sky, &narrow, opts, Look::ROUND5)
+        };
+        let digest = digest_of(&control);
+        println!(
+            "{:<8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7}",
+            "samples", "C%", "C@half", "p50", "p95", "rho", "moves"
+        );
+        for samples in [1_u32, 2, 4] {
+            let look = Look {
+                converge: 0.0,
+                supersample: samples,
+                ..Look::SHIPPED
+            };
+            let volume = volume_for(&sky, size, look);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let shape = sheet_shape(&pixmap, &inside);
+            let bare = Look {
+                core_weight: 1.0,
+                haze_weight: 0.0,
+                glare: 0.0,
+                marks: false,
+                ..look
+            };
+            let (integral, _) = compose(&sky, &volume, opts, bare);
+            let field = luma_of(&integral);
+            let sheet: Vec<f64> = flatness::luma_plane(&pixmap);
+            println!(
+                "{samples:<8} {:>8.2} {:>8.2} {:>8.0} {:>8.0} {:>8.5} {:>7.0}",
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                shape.luma[1],
+                shape.luma[2],
+                spearman_at(&field, &sheet, &inside),
+                difference(&control, &pixmap).0,
+            );
+            if samples == 1 {
+                println!(
+                    "  one sample against round 5: {}",
+                    if digest_of(&pixmap) == digest {
+                        "**bit-identical**"
+                    } else {
+                        "DIFFERENT"
+                    }
+                );
+            }
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-s{samples}.png"),
+            );
+        }
+        return;
+    }
+
+    // Round 6's diagnosis: **the comb**. A perspective bundle offsets consecutive
+    // slabs radially by `r · c / (L − 1)` on screen, and round 3's spacing
+    // measurement already established the rule this breaks — consecutive slabs
+    // must land closer together than a filament or the stack is N pictures
+    // averaged rather than a volume. At the frame corner of a 1024² sheet,
+    // `r ≈ 700 px`, so at `c = 0.25` over eight slabs the offset is **25 px**,
+    // which is a radial smear.
+    //
+    // If that is the mechanism, the comb's amplitude must fall as `c/(L−1)` falls,
+    // and it must fall the same way whether `c` shrinks or `L` grows. The stack's
+    // *depth span* is held at round 3's 0.70 units throughout, so only the sample
+    // count changes.
+    if extra == "combs" {
+        println!(
+            "{:<16} {:>10} {:>9} {:>8} {:>8} {:>9}",
+            "converge, layers", "offset px", "C%", "C@half", "rho", "moves"
+        );
+        let control = {
+            let narrow = volume_for(&sky, size, Look::ROUND5);
+            render_look(&sky, &narrow, opts, Look::ROUND5)
+        };
+        for (converge, count) in [
+            (0.06_f64, LAYERS),
+            (0.12, LAYERS),
+            (0.25, LAYERS),
+            (0.25, 16_usize),
+            (0.25, 32),
+            (0.55, 32),
+        ] {
+            let look = Look {
+                converge,
+                layers: count,
+                ..Look::SHIPPED
+            };
+            // Hold the stack's depth span at round 3's, so the only thing the
+            // layer count changes is how finely the ray is sampled.
+            let step = LAYER_STEP * (LAYERS - 1) as f64 / (count.max(2) - 1) as f64;
+            let volume = Volume::at(
+                &sky,
+                size,
+                count,
+                step,
+                FRONT_DEPTH,
+                look.disc,
+                ray_spread(count, converge, look.plane),
+            );
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let bare = Look {
+                core_weight: 1.0,
+                haze_weight: 0.0,
+                glare: 0.0,
+                marks: false,
+                ..look
+            };
+            let (integral, _) = compose(&sky, &volume, opts, bare);
+            let field = luma_of(&integral);
+            let sheet: Vec<f64> = flatness::luma_plane(&pixmap);
+            let corner = 0.5 * core::f64::consts::SQRT_2 * f64::from(size);
+            println!(
+                "{converge:<6.2} {count:<9} {:>10.1} {:>9.2} {:>8.2} {:>8.5} {:>9.0}",
+                corner * converge / (count.max(2) - 1) as f64,
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                spearman_at(&field, &sheet, &inside),
+                difference(&control, &pixmap).0,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-v{:.0}-L{count}.png", converge * 100.0),
+            );
+        }
+        return;
+    }
+
+    // Round 6: the ray bundle's convergence, swept — and the first thing it does
+    // is prove that a parallel bundle is round 5's sheet **bit for bit**, because
+    // a sweep whose zero point is not the accepted render is a sweep of something
+    // else.
+    if extra == "converge" {
+        // The control's grid must be the **narrow** one: widening the transport
+        // grid moves every sample position, so a parallel render on a widened
+        // grid is not bit-identical to round 5 either. That is worth knowing and
+        // is why this builds its own.
+        let narrow = volume_for(&sky, size, Look::ROUND5);
+        let control = render_look(&sky, &narrow, opts, Look::ROUND5);
+        let digest = digest_of(&control);
+        write_png(
+            &control,
+            &features,
+            &format!("{outdir}/{stem}-c0-control.png"),
+        );
+        println!(
+            "{:<10} {:>7} {:>9} {:>9} {:>9} {:>8} {:>8} {:>7} {:>9}",
+            "conv, plane", "spread", "near s", "far s", "off-disc%", "C%", "C@half", "rho", "moves"
+        );
+        for (converge, plane) in [
+            (0.0_f64, REFERENCE_PLANE),
+            (0.25, REFERENCE_PLANE),
+            (0.55, REFERENCE_PLANE),
+            (0.90, REFERENCE_PLANE),
+            (1.40, REFERENCE_PLANE),
+            // The two arrangements that minify, kept in the sweep because the
+            // cost of minification is the reason the reference plane is where it
+            // is, and a cost nobody can re-measure is a cost nobody can check.
+            (0.55, 0.5),
+            (0.55, 0.0),
+        ] {
+            let look = Look {
+                converge,
+                plane,
+                ..Look::SHIPPED
+            };
+            let volume = volume_for(&sky, size, look);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let bare = Look {
+                core_weight: 1.0,
+                haze_weight: 0.0,
+                glare: 0.0,
+                marks: false,
+                ..look
+            };
+            let (integral, _) = compose(&sky, &volume, opts, bare);
+            let field = luma_of(&integral);
+            let sheet: Vec<f64> = flatness::luma_plane(&pixmap);
+            let (median, _, _, _) = difference(&control, &pixmap);
+            println!(
+                "{converge:<5.2} {plane:<4.1} {:>7.3} {:>9.3} {:>9.3} {:>9.2} {:>8.2} {:>8.2} \
+                 {:>7.5} {:>9.0}",
+                ray_spread(LAYERS, converge, look.plane),
+                slab_scale(0, LAYERS, converge, look.plane),
+                slab_scale(LAYERS - 1, LAYERS, converge, look.plane),
+                100.0 * off_disc_share(look, size),
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                spearman_at(&field, &sheet, &inside),
+                median,
+            );
+            if converge == 0.0 && plane == REFERENCE_PLANE {
+                let same = digest_of(&pixmap) == digest;
+                println!(
+                    "  parallel bundle against round 5: {}",
+                    if same {
+                        "**bit-identical**"
+                    } else {
+                        "DIFFERENT — the sweep's zero point is not round 5"
+                    }
+                );
+            }
+            write_png(
+                &pixmap,
+                &features,
+                &format!(
+                    "{outdir}/{stem}-v{:.0}-p{:.0}.png",
+                    converge * 100.0,
+                    plane * 10.0
+                ),
+            );
+        }
+        return;
+    }
+
+    // Round 5's answer to "our teal reads electric": it is not the top of the
+    // chroma distribution, it is the middle.
+    //
+    // Measured against the references, this plate's chroma distribution is
+    // sharply peaked near neutral with a thin tail — p50/p95 of 0.028/0.081 on
+    // `kernel32` against the Pillars' 0.043/0.077 and Carina's 0.050/0.107, and a
+    // maximum of 0.092 against their 0.154–0.171. **Our top end does not
+    // overshoot theirs; our middle undershoots it**, so a saturated pixel sits
+    // against a near-neutral surround and reads as electric on local contrast.
+    //
+    // The lever that raises the middle **without** a third anchor, and therefore
+    // without amending §7.16.5's "two chosen colours and a stretch between them":
+    // the straight Oklab segment's closest approach to the neutral axis is set by
+    // how nearly *opposite* the two hues are. At 34° and 197° — 163° apart — it
+    // passes 0.010 from neutral, so two thirds of the ramp is nearly grey. Moving
+    // the cool end round bows the same segment away from the axis.
+    if extra == "hue" {
+        println!(
+            "{:<10} {:>9} {:>8} {:>8} {:>8} {:>8} {:>7}",
+            "cool hue", "min C", "C p25", "C p50", "C p95", "A", "C%"
+        );
+        for hue in [197.0_f64, 185.0, 172.0, 160.0, 148.0] {
+            let palette = Palette {
+                high: RampEnd {
+                    hue,
+                    ..Palette::SHIPPED.high
+                },
+                ..Palette::SHIPPED
+            };
+            let look = Look {
+                palette,
+                ..Look::SHIPPED
+            };
+            let ramp = HueRamp::new(palette);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let ground = render_ground(&sky, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let shape = sheet_shape(&pixmap, &inside);
+            println!(
+                "{hue:<10.0} {:>9.4} {:>8.4} {:>8.4} {:>8.4} {:>8.2} {:>7.2}",
+                ramp.realised_chroma().1,
+                shape.chroma[0],
+                shape.chroma[1],
+                shape.chroma[2],
+                condition_a(&pixmap, &ground, &map).median,
+                condition_c(&pixmap, &map).0,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!("{outdir}/{stem}-h{hue:.0}.png"),
+            );
+        }
+        return;
+    }
+
+    // Round 5, half one, item 2: the **shape** of the absorption, not its
+    // amount. See `DUST_EXPONENT`.
+    if extra == "dustexp" {
+        println!(
+            "{:<14} {:>6} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9}",
+            "depth, exponent", "p5", "p50", "p95", "dark%", "C%", "C@1280", "flat@top"
+        );
+        for (dust, exponent) in [
+            (DUST_DEPTH, ROUND4_DUST_EXPONENT),
+            (DUST_DEPTH, 3.50),
+            (DUST_DEPTH, 5.00),
+            (DUST_DEPTH, 7.00),
+            (12.0, 5.00),
+            (18.0, 7.00),
+            (30.0, 9.00),
+        ] {
+            let look = Look {
+                dust,
+                dust_exponent: exponent,
+                ..Look::SHIPPED
+            };
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let map = patch_map(size, look.disc);
+            let inside = disc_pixels(size, look.disc);
+            let shape = sheet_shape(&pixmap, &inside);
+            println!(
+                "{dust:<6.1} {exponent:<7.2} {:>6.0} {:>6.0} {:>6.0} {:>7.2} {:>7.2} {:>8.2} \
+                 {:>9.2}",
+                shape.luma[0],
+                shape.luma[1],
+                shape.luma[2],
+                shape.dark,
+                condition_c(&pixmap, &map).0,
+                condition_c_at(&pixmap, look.disc, 2),
+                highlight_colour(&pixmap, &inside).1,
+            );
+            write_png(
+                &pixmap,
+                &features,
+                &format!(
+                    "{outdir}/{stem}-k{:.0}-e{:.0}.png",
+                    dust * 10.0,
+                    exponent * 100.0
+                ),
+            );
+        }
+        return;
+    }
+
+    // Round 5, half one, item 3: **does the transport fold at fine scales, and
+    // may it?** No render — the answer is arithmetic, and if a spectrum folds it
+    // is rejected before anything is drawn.
+    if extra == "spectra" {
+        println!(
+            "{:<26} {:>9} {:>9} {:>10} {:>12} {:>10} {:>9} {:>9}",
+            "persistence, lacunarity, oct",
+            "fold@h",
+            "fold@h/64",
+            "min detJ",
+            "rms|detJ-1|",
+            "med sep px",
+            "p99 sep",
+            "over 1px%"
+        );
+        for (persistence, lacunarity, octaves) in [
+            (WARP.persistence, WARP.lacunarity, WARP.octaves),
+            (0.62, 2.0, 4),
+            (0.80, 3.0, 4),
+            (0.90, 3.0, 4),
+            (0.62, 3.0, 6),
+            (0.80, 2.0, 6),
+        ] {
+            let curl = Curl {
+                persistence,
+                lacunarity,
+                octaves,
+                ..WARP
+            };
+            let probe = Projection {
+                noise: sky.projection.noise,
+                warp: curl,
+            };
+            let report = measure_flow(&probe, 4);
+            let fine = measure_flow_at(&probe, 4, 1.0 / 262_144.0);
+            let (median, p99, over) = source_separation(&probe, 4, size);
+            println!(
+                "{persistence:<12.2} {lacunarity:<11.2} {octaves:<2} {:>9.4} {:>9.4} {:>10.4} \
+                 {:>12.5} {:>10.3} {:>9.3} {:>9.2}",
+                report.folded, fine.folded, report.min_det, report.rms_residual, median, p99, over,
+            );
+            let probe_sky = Sky::warped(&features, Entropy::Measured, Chain::SHIPPED, curl)
+                .expect("the sky builds");
+            let probe_volume = volume_for(&probe_sky, size, Look::SHIPPED);
+            let pixmap = render_look(&probe_sky, &probe_volume, opts, Look::SHIPPED);
+            write_png(
+                &pixmap,
+                &features,
+                &format!(
+                    "{outdir}/{stem}-p{:.0}-l{:.0}-o{octaves}.png",
+                    persistence * 100.0,
+                    lacunarity * 100.0
+                ),
+            );
+        }
+        return;
+    }
+
+    // The exposure sweep. The target is not a taste: three Hubble press images
+    // measured in sRGB code luminance run p5/p50/p95 of **39/81/128** (the 2015
+    // Pillars), **53/103/188** (the Carina panorama) and **26/70/99** (the
+    // Lagoon), and round 3's sheet runs 4/85/243 — the same median through a
+    // range four times as wide, which is what "no black and no white in a press
+    // image" means in numbers.
+    if extra == "dose" {
+        println!(
+            "{:<18} {:>6} {:>6} {:>6} {:>7} {:>8} {:>9} {:>7}",
+            "exponent, gain", "p5", "p50", "p95", "C%", "sat@top", "flat@top", "hot%"
+        );
+        for exponent in [1.45_f64, 1.85, 2.40, 3.20] {
+            let chain = Chain {
+                exponent,
+                floor: Chain::SHIPPED.floor,
+            };
+            let sky = Sky::build(&features, Entropy::Measured, chain).expect("the sky builds");
+            let volume = Volume::build(&sky, size, Look::SHIPPED.disc);
+            for gain in [0.55_f64, 0.75, 1.05] {
+                let look = Look {
+                    gain,
+                    ..Look::SHIPPED
+                };
+                let pixmap = render_look(&sky, &volume, opts, look);
+                let map = patch_map(size, look.disc);
+                let inside = disc_pixels(size, look.disc);
+                let (sat, flat) = highlight_colour(&pixmap, &inside);
+                let luminance = flatness::luma_plane(&pixmap);
+                let mut sorted: Vec<f64> = inside.iter().map(|slot| luminance[*slot]).collect();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                let pick = |p: f64| {
+                    sorted[((p * (sorted.len() - 1) as f64) as usize).min(sorted.len() - 1)]
+                };
+                let hot = 100.0
+                    * inside
+                        .iter()
+                        .filter(|slot| {
+                            let pixel = pixmap.pixels()[**slot].demultiply();
+                            pixel.red().max(pixel.green()).max(pixel.blue()) >= 254
+                        })
+                        .count() as f64
+                    / inside.len().max(1) as f64;
+                println!(
+                    "{exponent:<6.2} {gain:<11.2} {:>6.0} {:>6.0} {:>6.0} {:>7.2} {:>8.3} {:>9.2} {:>7.2}",
+                    pick(0.05),
+                    pick(0.50),
+                    pick(0.95),
+                    condition_c(&pixmap, &map).0,
+                    sat,
+                    flat,
+                    hot,
+                );
+                write_png(
+                    &pixmap,
+                    &features,
+                    &format!(
+                        "{outdir}/{stem}-e{:.0}-g{:.0}.png",
+                        exponent * 100.0,
+                        gain * 100.0
+                    ),
+                );
+            }
+        }
+        return;
+    }
+
+    // The ordering measurement §7.16.4's surviving claim needs, and the one
+    // round 3 asserted without taking: the Spearman rank correlation between
+    // the volume integral and the sheet's own luminance, stage by stage.
+    if extra == "tone" {
+        let bare = Look {
+            core_weight: 1.0,
+            haze_weight: 0.0,
+            glare: 0.0,
+            marks: false,
+            ..Look::SHIPPED
+        };
+        let (integral, _) = compose(&sky, &volume, opts, bare);
+        let field = luma_of(&integral);
+        let inside = disc_pixels(size, Look::SHIPPED.disc);
+        println!(
+            "{:<26} {:>12} {:>12} {:>12} {:>12}",
+            "stage", "rho(light)", "rho(sheet)", "sat@top", "flat@top%"
+        );
+        for (name, look) in [
+            ("integral only", bare),
+            (
+                "+ haze",
+                Look {
+                    marks: false,
+                    glare: 0.0,
+                    ..Look::SHIPPED
+                },
+            ),
+            (
+                "+ glare",
+                Look {
+                    marks: false,
+                    ..Look::SHIPPED
+                },
+            ),
+            ("+ marks (shipped)", Look::SHIPPED),
+            (
+                "round 3's chain",
+                Look {
+                    tone: Shoulder::PerChannel,
+                    ..Look::SHIPPED
+                },
+            ),
+        ] {
+            let (light, _) = compose(&sky, &volume, opts, look);
+            let composed = luma_of(&light);
+            let pixmap = render_look(&sky, &volume, opts, look);
+            let sheet = flatness::luma_plane(&pixmap);
+            let (sat, flat) = highlight_colour(&pixmap, &inside);
+            println!(
+                "{name:<26} {:>12.5} {:>12.5} {:>12.3} {:>12.2}",
+                spearman_at(&field, &composed, &inside),
+                spearman_at(&field, &sheet, &inside),
+                sat,
+                flat,
+            );
+        }
+        return;
+    }
+
+    // The gate. §7.16.6's two conditions plus round 2's third, on the plate
+    // and on both controls, with and without the marks.
+    //
+    // **Two geometries, and the second is not decoration.** Round 4 crops the
+    // disc, so the 64-patch partition §7.16.6 defines on the *disc* loses the
+    // patches that fall outside the frame; every figure is therefore taken
+    // twice, once on the shipped crop and once at round 3's disc radius, so
+    // that a change in the number can be attributed to the picture or to the
+    // instrument but not left ambiguous between them. Pass `full` as the fifth
+    // argument for the uncropped geometry.
+    //
+    // The seeded twin is **not** rendered here. Round 3 built it, measured it
+    // and declined it, and that decision stands (§7.16's seed list); it is
+    // still one argument away — `seeded` — so the decision remains checkable
+    // rather than merely recorded.
+    let disc = if args.iter().any(|arg| arg == "full") {
+        ROUND3_DISC_RADIUS
+    } else {
+        Look::SHIPPED.disc
+    };
+    let with_seeded = args.iter().any(|arg| arg == "seeded");
+    let patches = patch_map(size, disc);
+    let volume = volume_for(
+        &sky,
+        size,
+        Look {
+            disc,
+            ..Look::SHIPPED
+        },
+    );
+    println!(
+        "disc radius {disc:.4} of the canvas edge — {:.1}% of the disc in frame, {:.1}% of the \
+         stars",
+        100.0 * disc_kept(0.5 / disc),
+        100.0 * sky.stars_in_frame(0.5 / disc),
+    );
     println!(
         "{:<16} {:>9} {:>9} {:>7} {:>7} {:>8} {:>8} {:>7} {:>7}",
         "variant", "A", "A(code)", "B%", "C%", "patches", "ink%", "M", "F%"
@@ -2999,19 +5792,21 @@ fn main() {
     let mut plate_a = [0.0_f64; 2];
     let mut plate_b = [0.0_f64; 2];
     let mut plate_c = [0.0_f64; 2];
+    let mut flat_a = [0.0_f64; 2];
     let mut permuted_b = [0.0_f64; 2];
     let mut seeded_a = [0.0_f64; 2];
     let mut seeded_b = [0.0_f64; 2];
     let mut seeded_c = [0.0_f64; 2];
     for (lane, marks) in [(0_usize, true), (1_usize, false)] {
         for variant in [Entropy::Measured, Entropy::Flattened, Entropy::Permuted] {
-            let sky = Sky::build(&features, variant).expect("the sky builds");
+            let sky = Sky::build(&features, variant, Chain::SHIPPED).expect("the sky builds");
             let look = Look {
                 marks,
+                disc,
                 ..Look::SHIPPED
             };
             let pixmap = render_look(&sky, &volume, opts, look);
-            let ground = render_ground(&sky, opts);
+            let ground = render_ground(&sky, opts, look);
             let a = condition_a(&pixmap, &ground, &patches);
             let b = condition_b(&pixmap, &ground, &patches);
             let c = condition_c(&pixmap, &patches).0;
@@ -3023,6 +5818,9 @@ fn main() {
                 plate_a[lane] = a.median;
                 plate_b[lane] = b;
                 plate_c[lane] = c;
+            }
+            if variant == Entropy::Flattened {
+                flat_a[lane] = a.median;
             }
             if variant == Entropy::Permuted {
                 permuted_b[lane] = b;
@@ -3039,18 +5837,22 @@ fn main() {
                 measured.flat_percent,
             );
         }
+        if !with_seeded {
+            continue;
+        }
         // The fallback, rendered beside the honest one so the choice is by eye
         // and not by argument: the same stack, modulated by seeded fractal
         // noise in material coordinates. Its own controls are rendered too,
         // because a fallback that cannot be measured is not an option.
         for variant in [Entropy::Measured, Entropy::Permuted] {
-            let sky = Sky::build(&features, variant).expect("the sky builds");
+            let sky = Sky::build(&features, variant, Chain::SHIPPED).expect("the sky builds");
             let look = Look {
                 marks,
+                disc,
                 ..Look::SEEDED
             };
             let pixmap = render_look(&sky, &volume, opts, look);
-            let ground = render_ground(&sky, opts);
+            let ground = render_ground(&sky, opts, look);
             let a = condition_a(&pixmap, &ground, &patches);
             let b = condition_b(&pixmap, &ground, &patches);
             let c = condition_c(&pixmap, &patches).0;
@@ -3079,15 +5881,19 @@ fn main() {
         }
     }
     for (lane, what) in [(0_usize, "sheet"), (1_usize, "field")] {
+        if with_seeded {
+            println!(
+                "{stem} seeded ({what}): A = {:.2}, B margin = {:.2}, C = {:.2}% — the fallback, \
+                 whose finest structural band is not a measurement",
+                seeded_a[lane], seeded_b[lane], seeded_c[lane],
+            );
+        }
         println!(
-            "{stem} seeded ({what}): A = {:.2}, B margin = {:.2}, C = {:.2}% — the fallback, \
-             whose finest structural band is not a measurement",
-            seeded_a[lane], seeded_b[lane], seeded_c[lane],
-        );
-        println!(
-            "{stem} ({what}): A = {:.2} of {JOIN_BAR:.0} — {}; B = {:.2}% against {:.2}%, margin \
-             {:.2} of {WIRING_MARGIN:.0} — {}; C = {:.2}% of {PLATEAU_CEILING:.0}% — {}",
+            "{stem} ({what}): A = {:.2} of {JOIN_BAR:.0} (flattened control {:.2}) — {}; B = \
+             {:.2}% against {:.2}%, margin {:.2} of {WIRING_MARGIN:.0} — {}; C = {:.2}% of \
+             {PLATEAU_CEILING:.0}% — {}",
             plate_a[lane],
+            flat_a[lane],
             verdict(plate_a[lane] >= JOIN_BAR),
             plate_b[lane],
             permuted_b[lane],

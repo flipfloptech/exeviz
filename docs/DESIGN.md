@@ -3294,6 +3294,83 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    not. The rule is about the partition and not about threads: a plate that tiles, banks or
    double-buffers its own work owes the same test, and a plate that draws in one pass owes nothing.
 
+#### 11.8.2 The mutation harness, and the debt PR 33b leaves on it
+
+§11.8.1 rule 1 requires every assertion to be mutation-checked and the failing numbers
+quoted where the next reader will see them. Nothing in this document said how, and PR 33b
+is the first PR to do it with a *program* rather than by hand — twenty-one mutations
+across eleven tests, plus two neutral controls. The program is **not committed**: it is
+`mutate.py`, kept with that PR's notes, because it is apparatus and not product. **It has
+known debt, and this is where a reader arriving at PR 33c meets it**, since that PR needs
+mutation testing again for the second plate and for the cross-plate registration test
+(§7.16.1).
+
+**The diagnosis, which is one sentence and not a list of symptoms.** The harness makes a
+four-clause claim — *this named test ran; it failed; it failed by assertion; and the
+failure was caused by the edit* — and it establishes clauses 1 to 3 by **scraping
+human-readable `cargo test` output**, one regular expression per clause. Eleven defects
+were found in it across four review passes; four of them (a substring name match, a
+non-compiling mutation scored as a catch, a mutation of the test rather than of the
+mechanism, an `#[ignore]`d test reported as passing) are that one design decision paying
+out, and each cost exactly one more regex. Clause 4 is never attempted at all.
+
+**The repair has two halves and neither is optional.** Take clauses 1 to 3 from
+structured output — `cargo test --message-format=json`, or `cargo nextest` — so the event,
+the test's name and the panic's `file:line` are *fields*. And keep a **negative
+self-test**, because the first half is still an enumeration: PR 33b's two neutral controls
+begin this and do not finish it, being source edits that must leave a test green. The
+review extended them by stubbing the verdict channel stuck at failure, at which point
+both breaking mutations still reported a catch and both controls failed — a defect no
+number of breaking mutations can see.
+
+**The exit criteria, recorded so that nobody re-derives them.** Exhausted means an
+adversarial pass that lands nothing in the scraping family *and* a negative self-test in
+place; wrong beyond repair means one further defect in that family, in which case the
+answer is the rewrite and not a twelfth regex. As a datum against both: two review rounds
+attacked that family five times and landed **zero**, and landed two outside it. Scope the
+rewrite to clauses 1 to 3 and do not expect it to fix either of those two.
+
+**The two open defects, with their measurements, because they are cheap and specific.**
+
+- **A gate refusal mid-run leaves the tree mutated.** The thermal gate raises, the test
+  runner calls it, and the apply/run/restore triple has no `try/finally`, so an edit
+  outlives the process — measured, `M exeviz-render/src/field/sky.rs` carrying
+  `side: 1_u64 << order.min(63)`. It is loud and self-limiting, because the next run's
+  tree-wide precondition refuses and names the file. Four lines: `try/finally`.
+- **The harness cannot tell that the assertion which fired is the one the mutation was
+  aimed at.** `to_disc` scaled in `y` and *labelled* a stage-3 wiring mutation reports a
+  catch on `t=0 escapes the disc`, while the wiring the named test defends is provably
+  untouched — both sides of its assertions call the same mutated function and still agree.
+  Every scraped clause was scraped correctly, so structured output does not fix this; it
+  is clause 4. The fix is a declared expected panic site compared against the `file:line`
+  the JSON format hands over, so it belongs *with* the rewrite. §11.8.1 rule 2 already
+  carries the human half of the same discipline.
+
+**Where the artefacts are, and what a clone gets.** The harness and its logs are in the
+author's scratch directory and the review's attack copies are under `.design2/`; **both
+are per-machine, and `.design2/` is excluded by `.git/info/exclude`, which is per-clone.**
+What survives a fresh clone is this subsection and the mutation citations in the doc
+comments themselves — which is the point of writing the numbers into the tests rather than
+into a report. A future author who wants the program should ask for it before assuming a
+checkout contains it.
+
+**This is PR 33c's cost, not a standing tax**, and it is not a blocker on PR 33b for a
+reason worth stating: the harness is not evidence for anything that PR's release rests on.
+Neutrality there stands on five independent instruments — `full_pixel_goldens_match`, the
+cross-process sweep, a bit-comparison against the pre-promotion source, the recorded
+vector's provenance and a prototype's sixty-six digests — and the harness's only product
+is the citations, whose load-bearing ones were re-derived by hand. **A defect in how an
+instrument will behave on a future run cannot retroactively weaken a number already
+checked another way.** It gets no row in rule 1's table for the same reason: nothing here
+falsifies a claim this document made, and the table counts falsified claims about the
+artifact under design rather than disclosed limits of the apparatus.
+
+*(One datum on the shape of the family, since it argues against reading it as one
+program's flaw: the review's own board wrapper reported a gate refusal eight times and
+exited 0 having run nothing, on a bad `sed`. That is the eleventh instrument defect
+recorded in this PR and the first belonging to a reviewer rather than to an author. A
+wrapper that reports success it did not earn is a genre, not a bug.)*
+
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 
 A CI script enforces golden↔version coupling in both directions, with an ownership rule that accounts for upstream inputs.
@@ -4470,7 +4547,7 @@ Four rules, applied to every plate PR:
 - **PR 30 — `exeviz diff`.** Exactly as specified in §8.2; zero new analysis, since everything reuses §5.3's per-function hashes.
 - **PR 31 — raw salvage.** `--raw-salvage` per §4.10 and §8.2, now gated by `Tier` rather than by a plate name: the six byte-tier plates render, code-tier plates are a usage error, and each byte-tier plate's degraded form gets a fixture and a golden.
 - **PR 32 — stripped-binary improvements.** Prologue-scan pattern tuning and thunk-chain resolution hardening. The second of those is **explicitly an identity change** — thunk resolution is phase-1 canonical machinery — so it lands with a `NORMALIZATION_VERSION` + `ANALYSIS_VERSION` bump and regenerates fingerprint, feature **and every image** golden. With thirteen plates that blast radius is thirteen times what it was when this item was first written, which is an argument for doing it early in a release cycle or not at all.
-- **PR 33 — astrograph (§7.16).** *Depends on:* PR 15 (the orrery, whose projection it shares) and PR 11. Last, and in three commits rather than one, because the order is the finding of the round that produced it (§11.8.1 rule 1, rows 13–15). **33a: the prototype.** Take the shipped orrery, replace its ink with light — continuous luminance, an entropy hue channel, a glow — and render `ls`, `kernel32`, `bat` and the sparse fixture at 2048². §7.16.6's condition is decided here and nowhere else: if the entropy channel does not read, the plate is withdrawn and this PR ends. **33b: the promotion** — *landed* — its own commit on the PR 15a / PR 16a pattern: `Axis`, `is_code_class`, `to_disc` and `Projection` move to `field::sky` with the fold order a parameter and the two weights left in both plates, and the orrery's **12 pixel goldens, 4 provenance goldens and 4 flatness rows** come back byte-identical, full leg run rather than assumed. Not a `FOUNDATION_VERSION` event. (The counts read 11 and 2 here and in §7.16.1 until the PR that had to satisfy them counted the tables — §11.8.1 rule 1's row 31. The prototype's second copy of all four items is deleted in the same commit, and its 66 recorded digests reproduce.) **33c: the plate**, its registry line, its palette, its goldens, its flatness row, and the cross-plate test that both plates project one offset to bit-identical disc coordinates.
+- **PR 33 — astrograph (§7.16).** *Depends on:* PR 15 (the orrery, whose projection it shares) and PR 11. Last, and in three commits rather than one, because the order is the finding of the round that produced it (§11.8.1 rule 1, rows 13–15). **33a: the prototype.** Take the shipped orrery, replace its ink with light — continuous luminance, an entropy hue channel, a glow — and render `ls`, `kernel32`, `bat` and the sparse fixture at 2048². §7.16.6's condition is decided here and nowhere else: if the entropy channel does not read, the plate is withdrawn and this PR ends. **33b: the promotion** — *landed* — its own commit on the PR 15a / PR 16a pattern: `Axis`, `is_code_class`, `to_disc` and `Projection` move to `field::sky` with the fold order a parameter and the two weights left in both plates, and the orrery's **12 pixel goldens, 4 provenance goldens and 4 flatness rows** come back byte-identical, full leg run rather than assumed. Not a `FOUNDATION_VERSION` event. (The counts read 11 and 2 here and in §7.16.1 until the PR that had to satisfy them counted the tables — §11.8.1 rule 1's row 31. The prototype's second copy of all four items is deleted in the same commit, and its 66 recorded digests reproduce.) **33c: the plate**, its registry line, its palette, its goldens, its flatness row, and the cross-plate test that both plates project one offset to bit-identical disc coordinates. It also inherits **§11.8.2's mutation-harness debt** — 33b did its mutation checking with a program rather than by hand, and 33c needs the same for the second plate and for that cross-plate test, so the rewrite scoped there is this PR's cost and is priced before it starts.
 
 ### Parallelism, honestly
 

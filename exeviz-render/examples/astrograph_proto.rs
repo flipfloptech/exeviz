@@ -336,12 +336,17 @@
 //! their content is and not that they read as photographs. **The band must be
 //! read with the slope.** What does *not* survive is this comment's first
 //! explanation, "which is what a slope of +0.50 means": one characteristic scale
-//! is the **+1** regime above — the arcs measure +0.75…+1.29 at 1–2% of the band
-//! — and the blobs whose profile resembles `ls` read +0.80…+0.94. What `ls`
-//! matches is a **structure floor with broad-band content above it**: the floor
-//! ~8 px field's slope is +0.51 exactly and it decelerates coarsely as `ls` does,
-//! at 1.4× the level. Whether that floor *is* the transport's 1.78 px separation
-//! is **not established** and is not claimed. §11.8.1 rule 1's row 26.
+//! is the **+1** regime above — the arcs measure +0.75…+1.29, at 1–2% of the band
+//! at `s` = 2 rising to 3–35% at `s` = 32 — and the blobs whose profile resembles
+//! `ls` read +0.80…+0.94. What `ls` matches is a **structure floor with broad-band
+//! content above it**: the floor ~8 px field's slope is +0.51 exactly and it sits
+//! at **1.4–1.7×** `ls`'s level, the ratio near-constant across the ladder
+//! (1.49 / 1.61 / 1.72 / 1.66 / 1.42). Whether that floor *is* the transport's
+//! 1.78 px separation is **not established** and is not claimed. §11.8.1 rule 1's
+//! rows 26, 28 — the second for the "at every scale" this comment carried, and
+//! the "1.4×" here was a spread quoted as its own minimum, which is the review's
+//! finding 35 and the defect the pass that wrote it had just corrected in
+//! DESIGN's encode figure.
 //!
 //! An earlier version of this comment said "at `s` ≥ 8 this plate's contours are
 //! as convoluted as a press image's" and "the gap is confined to the finest two
@@ -363,7 +368,8 @@
 //! render is round 5's **bit-identical**, asserted by the `converge` mode.
 //!
 //! **It is a zoom blur, and the reason is round 3's spacing finding in the radial
-//! direction.** The stack's layers are 0.985 correlated — that is what makes eight
+//! direction.** The stack's layers are 0.983 correlated (0.955–0.983 over the four
+//! subjects) — that is what makes eight
 //! of them read as one medium — and perspective displaces near-identical layers
 //! radially by `r·c/(L−1)`, which is **26 px at the corner of a 1024² frame** at a
 //! convergence of 0.25 over eight slabs. Eight near-copies summed along a radial
@@ -504,13 +510,23 @@ const LAYERS: usize = 8;
 /// Stir-time spacing between layers, in flow units.
 ///
 /// **Small, and that is the measurement of this round.** The `stack` mode
-/// reports what a step buys: at 0.75 units consecutive layers are 21.6 px
-/// apart at 2048², which is far wider than a filament, so eight of them are
-/// eight independent pictures averaged — the sum keeps the coarse structure,
-/// loses the fine, and because the hue channel averages too it comes out
-/// pastel. At 0.1 units they are 2.9 px apart and 0.985 correlated in
-/// brightness: neighbouring depths resemble each other, distant ones less so,
-/// which is what a ray through a real medium meets.
+/// reports what a step buys: at 0.75 units consecutive layers are **46.4 px**
+/// apart at 2048² on `kernel32` (23.2 px at 1024²), which is far wider than a
+/// filament, so eight of them are eight independent pictures averaged — the sum
+/// keeps the coarse structure, loses the fine, and because the hue channel
+/// averages too it comes out pastel. At the shipped 0.1 they are **6.2 px** apart
+/// at 2048² (3.1 px at 1024²) and **0.983** correlated in brightness — 0.955 to
+/// 0.983 over the four subjects: neighbouring depths resemble each other, distant
+/// ones less so, which is what a ray through a real medium meets.
+///
+/// **These three figures were 21.6 px, 2.9 px and 0.985 until the fourth review
+/// pass re-ran the mode**, and both separations were labelled "at 2048²" while
+/// being 2.15× smaller than the mode's 2048² output and 7% off its 1024² output —
+/// round 3's numbers, at round 3's stir times, at a canvas the comment misnamed.
+/// Found by taking the review's blocker-32 question to the whole mode list rather
+/// than to the one mode it named. The claim they support is unaffected: the layers
+/// are near-identical at the shipped step either way, which is what makes a
+/// perspective bundle over them a zoom blur. §11.8.1 rule 1's row 29.
 const LAYER_STEP: f64 = 0.10;
 
 /// Stir time of the **front** layer, in flow units.
@@ -2884,8 +2900,12 @@ impl Look {
     /// [`Chain`]), its per-channel shoulder, its crop, its haze, its gain, its
     /// point-spread function, no glare and white stars. The control every
     /// round-4 figure is quoted against, and it is a *render* rather than an
-    /// archived PNG so that every number in the notes is re-measured on every
-    /// run (§11.8.1 rule 1).
+    /// archived PNG so that this rung is re-measured on every run rather than
+    /// remembered (§11.8.1 rule 1). **Not "every number in the notes", which is
+    /// what this sentence used to say:** only this rung and `r1-luminance` are
+    /// round 3's chain, and [`round4_ladder`] carries the retraction and both
+    /// columns of figures. The review's finding 37 is that a reader arriving here
+    /// could not see it.
     ///
     /// **"Exactly" is the word that produced blocker 1 one layer up, and the
     /// re-review's finding 29 is that it was still unbacked here.** Two of the
@@ -4284,7 +4304,7 @@ const ACCEPTED_2048: [(&str, u64); 4] = [
 ///
 /// The ladder's canvas is 1024², which is the size its figures are quoted at
 /// (`IMPL_SUMMARY.md`'s nine-rung table); the decision panels are at 2048².
-const PRESERVED_PANELS: [(&str, &str, u32, u64); 34] = [
+const PRESERVED_PANELS: [(&str, &str, u32, u64); 66] = [
     ("ls", "r4", 2048, 0xb711_3820_87e2_38f0),
     ("ls", "r5-honest", 2048, 0xd678_d6af_19c4_ca05),
     ("ls", "r4-seeded", 2048, 0xf455_61df_0d6d_5201),
@@ -4324,6 +4344,51 @@ const PRESERVED_PANELS: [(&str, &str, u32, u64); 34] = [
     ("bat", "r6-stars", 1024, 0x8af0_5838_f616_caba),
     ("bat", "r7-grain", 1024, 0x6332_7245_1d3f_0e75),
     ("bat", "r8-glare", 1024, 0x0d00_6515_b633_6636),
+    // The seven rungs of the `driver` calibration sweep, on the three subjects
+    // §7.16.6 quotes. The numbers that sweep prints are checked against
+    // [`CALIBRATION`] as well: a digest says the pixels have not moved and the
+    // calibration says the *document* still agrees with them, and blocker 32 was
+    // the second of those failing while nothing checked either.
+    ("ls", "driver-c0", 2048, 0x6d17_02ed_1655_b0df),
+    ("ls", "driver-c90", 2048, 0x7e47_7a41_e891_d81e),
+    ("ls", "driver-c180", 2048, 0xb74a_b08d_464a_cd8b),
+    ("ls", "driver-c360", 2048, 0x2637_f185_6aa2_081c),
+    ("ls", "driver-c720", 2048, 0x50c2_452d_83f2_bb67),
+    ("ls", "driver-c1000", 2048, 0x9c4b_6db4_1813_6683),
+    ("ls", "driver-c1400", 2048, 0x9b8b_1a93_2074_240a),
+    ("kernel32", "driver-c0", 2048, 0xfa1a_bb02_ce0c_9dd9),
+    ("kernel32", "driver-c90", 2048, 0xc865_9b51_483a_cf7e),
+    ("kernel32", "driver-c180", 2048, 0xabb7_9b12_3313_dbb2),
+    ("kernel32", "driver-c360", 2048, 0x5d22_7bd4_57ba_26e4),
+    ("kernel32", "driver-c720", 2048, 0xec08_2c4b_3e24_d9ec),
+    ("kernel32", "driver-c1000", 2048, 0x7f4f_6ca6_3911_5f84),
+    ("kernel32", "driver-c1400", 2048, 0x2b29_f5ac_68d9_4232),
+    ("bat", "driver-c0", 2048, 0x0fad_0451_2226_84ba),
+    ("bat", "driver-c90", 2048, 0x99fc_3a9c_476a_9403),
+    ("bat", "driver-c180", 2048, 0x5a9e_c5f9_e4a8_4961),
+    ("bat", "driver-c360", 2048, 0xe88c_4c03_abc5_5be1),
+    ("bat", "driver-c720", 2048, 0x08d4_875f_0973_054b),
+    ("bat", "driver-c1000", 2048, 0x9e72_3ffb_fb81_8ba4),
+    ("bat", "driver-c1400", 2048, 0x6e19_ffd1_4aed_86f4),
+    // The five rungs of the `hue` ramp sweep, which `Palette::SHIPPED`'s own doc
+    // comment quotes four figures from. The 172° rung is the shipped ramp and its
+    // digest is `ACCEPTED_2048`'s kernel32 entry to the bit, which is the sweep and
+    // the accepted sheet agreeing about what "shipped" means.
+    ("kernel32", "h197", 2048, 0x9dad_a532_8d53_6a56),
+    ("kernel32", "h185", 2048, 0x2156_eaff_3f90_3dbd),
+    ("kernel32", "h172", 2048, 0xe81d_71f9_ce1c_960f),
+    ("kernel32", "h160", 2048, 0xf217_ea72_8203_750d),
+    ("kernel32", "h148", 2048, 0xb876_2ffb_ceca_ecd8), // The gate's six panels — the plate, both controls, with and without the
+    // marks. This is the measurement §7.16.6 ships or does not ship the plate on
+    // and it was the sixth number-printing mode with nothing checking it. The
+    // `plate` panel's digest is `ACCEPTED_2048`'s kernel32 entry, so the gate and
+    // the accepted sheet are the same render.
+    ("kernel32", "plate", 2048, 0xe81d_71f9_ce1c_960f),
+    ("kernel32", "flat", 2048, 0x62d8_b446_646d_bc24),
+    ("kernel32", "permuted", 2048, 0x80d9_d1d4_c0c4_6584),
+    ("kernel32", "plate-field", 2048, 0xd50d_4c4f_fa76_f647),
+    ("kernel32", "flat-field", 2048, 0x2ba6_1503_8054_87d3),
+    ("kernel32", "permuted-field", 2048, 0x3462_6205_d3e8_127d),
 ];
 
 /// The accepted digest for a subject at this canvas, if one is recorded.
@@ -4335,6 +4400,93 @@ fn accepted_digest(stem: &str, size: u32) -> Option<u64> {
         .iter()
         .find(|(name, _)| *name == stem)
         .map(|(_, digest)| *digest)
+}
+
+/// §7.16.6's condition-A calibration table, as the **document** prints it:
+/// `(subject, factor, canvas, A in codes, B unrestricted)`.
+///
+/// **The other half of the rule the review's blocker 32 asked for.** A digest says
+/// the pixels have not moved; it does not say the *document* still agrees with
+/// them, and the defect was exactly that — §7.16.6 quoted a column the mode had
+/// stopped producing, for two rounds, in the plate's ship/no-ship procedure. So
+/// the numbers the design prints live here too and the `driver` mode compares them
+/// at the precision the design prints them at. A mismatch means one of two things
+/// and both need a human: the ramp moved, or the table was edited without
+/// re-measuring.
+///
+/// Condition B is recorded on every row, though the document quotes only the
+/// factor-0.00 cell — the achromatic floor that is rule 1 row 21's headline. The
+/// rest are recorded because they are measured anyway and a recorded number
+/// cannot rot silently, which is the whole argument of this table.
+const CALIBRATION: [(&str, f64, u32, f64, f64); 21] = [
+    ("ls", 0.00, 2048, 0.00, 44.21),
+    ("ls", 0.09, 2048, 1.99, 37.49),
+    ("ls", 0.18, 2048, 3.95, 38.46),
+    ("ls", 0.36, 2048, 7.84, 38.74),
+    ("ls", 0.72, 2048, 10.78, 39.65),
+    ("ls", 1.00, 2048, 11.70, 40.25),
+    ("ls", 1.40, 2048, 13.18, 40.73),
+    ("kernel32", 0.00, 2048, 0.00, 44.20),
+    ("kernel32", 0.09, 2048, 3.08, 76.66),
+    ("kernel32", 0.18, 2048, 6.11, 77.37),
+    ("kernel32", 0.36, 2048, 11.94, 77.58),
+    ("kernel32", 0.72, 2048, 16.61, 77.48),
+    ("kernel32", 1.00, 2048, 20.87, 77.39),
+    ("kernel32", 1.40, 2048, 26.12, 77.43),
+    ("bat", 0.00, 2048, 0.00, 44.21),
+    ("bat", 0.09, 2048, 2.04, 37.50),
+    ("bat", 0.18, 2048, 4.06, 38.25),
+    ("bat", 0.36, 2048, 8.06, 38.47),
+    ("bat", 0.72, 2048, 11.75, 39.07),
+    ("bat", 1.00, 2048, 13.42, 39.38),
+    ("bat", 1.40, 2048, 15.68, 39.73),
+];
+
+/// §7.16.4's ordering ladder, as the **document** prints it: `(subject, stage,
+/// canvas, ρ against the composited light, ρ against the encoded sheet)`.
+///
+/// The same rule as [`CALIBRATION`], applied to the other table §7.16 quotes from a
+/// mode. §7.16.4's amended row is stated in these numbers — "0.9640 over the
+/// emission field and 0.9285 with every term of the chain on (0.92578 once the
+/// sheet is encoded)" — and the fourth review pass found `driver`'s copy of the same
+/// arrangement 41% stale, so this one is checked too rather than trusted for being
+/// younger.
+const TONE_LADDER: [(&str, &str, u32, f64, f64); 5] = [
+    ("kernel32", "integral only", 2048, 1.00000, 0.99588),
+    ("kernel32", "+ haze", 2048, 0.96400, 0.96160),
+    ("kernel32", "+ glare", 2048, 0.95263, 0.95014),
+    ("kernel32", "+ marks (shipped)", 2048, 0.92850, 0.92578),
+    ("kernel32", "round 3's chain", 2048, 0.92850, 0.92576),
+];
+
+/// The ordering figures the document records for one stage, if there are any.
+fn tone_stage(stem: &str, stage: &str, size: u32) -> Option<(f64, f64)> {
+    TONE_LADDER
+        .iter()
+        .find(|(name, which, canvas, _, _)| *name == stem && *which == stage && *canvas == size)
+        .map(|(_, _, _, light, sheet)| (*light, *sheet))
+}
+
+/// The calibration the document records for one row of the sweep, if there is one.
+fn calibration(stem: &str, factor: f64, size: u32) -> Option<(f64, f64)> {
+    CALIBRATION
+        .iter()
+        .find(|(name, at, canvas, _, _)| {
+            *name == stem && (*at - factor).abs() < 1e-9 && *canvas == size
+        })
+        .map(|(_, _, _, a, b)| (*a, *b))
+}
+
+/// Whether a measurement and a figure the document prints are **the same number at
+/// the precision the document prints it**.
+///
+/// Formatted rather than arithmetic, for two reasons that agree: §10's wall bans
+/// both strict float comparison and `powi`, and the claim being checked is
+/// literally about printed cells — §7.16.6 prints 2 decimals and §7.16.4 prints 5,
+/// and a check tighter than the claim would fail on a change the document cannot
+/// express.
+fn prints_as(value: f64, quoted: f64, places: usize) -> bool {
+    format!("{value:.places$}") == format!("{quoted:.places$}")
 }
 
 /// The recorded digest for one preserved render, if there is one.
@@ -5161,14 +5313,31 @@ fn main() {
     }
 
     if extra == "driver" || extra == "sweep" {
-        // §7.16.6's calibration table, re-measured on round 4's ramp. The
-        // sweep is over a **factor** on both authored chromas rather than over
-        // one chroma, because the two ends no longer share one (see
-        // [`Palette`]); factor 1.0 is the shipped palette.
+        // §7.16.6's condition-A calibration table — the join gate's own
+        // calibration — swept over a **factor** on both authored chromas rather
+        // than over one chroma, because the two ends no longer share one (see
+        // [`Palette`]). Factor 1.0 is `Palette::SHIPPED`, whatever that
+        // currently is: this mode always measures the *shipped* ramp and never
+        // a particular round's.
+        //
+        // **That sentence is the whole of the review's blocker 32 and the reason
+        // this mode now asserts.** Its previous comment said "re-measured on
+        // round 4's ramp" one line above `Palette::SHIPPED.scaled(factor)`, and
+        // round 5 moved the ramp's cool end 197° → 172°, which compressed the
+        // authored ends from 163° apart to 138° and took A at factor 1.00 from
+        // 35.6 to 20.87 codes on `kernel32` — 41% — while §7.16.6 went on
+        // quoting round 4's column. It was the one number-printing mode the
+        // third repair pass left out of [`PRESERVED_PANELS`]' assertion list,
+        // and it is the mode that produces the gate's calibration and rule 1
+        // row 21's headline figure. Both halves of the rule now apply: the
+        // renders have digests, and the **numbers the design prints** are
+        // checked against [`CALIBRATION`] here, so the document and the mode
+        // cannot disagree silently again.
         println!(
-            "{:<10} {:>10} {:>10} {:>10}",
-            "factor", "rust C", "A (codes)", "B (%)"
+            "{:<10} {:>10} {:>10} {:>10} {:>12} {:>20}",
+            "factor", "rust C", "A (codes)", "B (%)", "B\u{2265}0.02", "digest"
         );
+        let mut checked = 0_usize;
         for factor in [0.0, 0.09, 0.18, 0.36, 0.72, 1.0, 1.4] {
             let palette = Palette::SHIPPED.scaled(factor);
             let look = Look::driver(palette);
@@ -5176,14 +5345,51 @@ fn main() {
             let ground = render_ground(&sky, opts, look);
             let a = condition_a(&pixmap, &ground, &patches);
             let b = condition_b(&pixmap, &ground, &patches);
+            let restricted = condition_b_above(&pixmap, &ground, &patches, HUE_FLOOR);
+            let digest = digest_of(&pixmap);
+            let hex = format!("0x{digest:016x}");
             println!(
-                "{factor:<10.2} {:>10.3} {:>10.2} {:>10.2}",
-                palette.low.chroma, a.median, b
+                "{factor:<10.2} {:>10.3} {:>10.2} {b:>10.2} {restricted:>12.2} {hex:>20}",
+                palette.low.chroma, a.median,
             );
+            if let Some((quoted_a, quoted_b)) = calibration(&stem, factor, size) {
+                // Compared at the precision the document prints, because that is
+                // the claim: §7.16.6's cell and this row are the same number.
+                if !prints_as(a.median, quoted_a, 2) || !prints_as(b, quoted_b, 2) {
+                    eprintln!(
+                        "FAIL: {stem} at factor {factor:.2} measures A {:.2}, B {b:.2} and \
+                         \u{a7}7.16.6's table says A {quoted_a:.2}, B {quoted_b:.2} — the join \
+                         gate's calibration and the mode that produces it disagree",
+                        a.median
+                    );
+                    std::process::exit(1);
+                }
+                checked += 1;
+            }
+            let name = format!("driver-c{:.0}", factor * 1000.0);
+            match accepted_panel(&stem, &name, size) {
+                Some(expected) if expected != digest => {
+                    eprintln!(
+                        "FAIL: {stem}'s {name} render is 0x{digest:016x} and the archived one is \
+                         0x{expected:016x} — the calibration sweep's pixels have drifted"
+                    );
+                    std::process::exit(1);
+                }
+                Some(_) => {}
+                None => println!("  {name}: **unguarded** — no archived render at {size}\u{b2}"),
+            }
             if extra == "driver" {
                 let path = format!("{outdir}/{stem}-driver-c{:.0}.png", factor * 1000.0);
                 write_png(&pixmap, &features, &path);
             }
+        }
+        if checked == 0 {
+            println!(
+                "  no calibration is recorded for {stem} at {size}\u{b2} — \u{a7}7.16.6's table is \
+                 quoted at 2048\u{b2} on ls, kernel32 and bat"
+            );
+        } else {
+            println!("  {checked} rows agree with \u{a7}7.16.6's calibration table");
         }
         return;
     }
@@ -6050,6 +6256,31 @@ fn main() {
                 condition_a(&pixmap, &ground, &map).median,
                 condition_c(&pixmap, &map).0,
             );
+            // The fifth number-printing mode, found by asking the review's
+            // question of the whole list rather than of one mode: `Palette::SHIPPED`'s
+            // own doc comment quotes this sweep ("it passes 0.024", "median chroma
+            // rises from 0.020 to 0.023", "condition A costs one code of its 28"),
+            // and nothing checked it. All four figures reproduced when this pass
+            // re-ran them — 0.0099 → 0.0236 min chroma, 0.0198 → 0.0227 median,
+            // A 28.33 → 27.23 — so the guard records what is right rather than
+            // repairing what was wrong, which is the cheaper of the two orders.
+            let digest = digest_of(&pixmap);
+            let name = format!("h{hue:.0}");
+            match accepted_panel(&stem, &name, size) {
+                Some(expected) if expected != digest => {
+                    eprintln!(
+                        "FAIL: {stem}'s {name} sweep row is 0x{digest:016x} and the archived \
+                         one is 0x{expected:016x} — the ramp sweep behind the shipped \
+                         palette's own quoted figures has drifted"
+                    );
+                    std::process::exit(1);
+                }
+                Some(_) => {}
+                None => {
+                    let hex = format!("0x{digest:016x}");
+                    println!("  {name}: **unguarded** at {size}\u{b2}, digest {hex}");
+                }
+            }
             write_png(
                 &pixmap,
                 &features,
@@ -6281,13 +6512,28 @@ fn main() {
             let pixmap = render_look(&sky, &volume, opts, look);
             let sheet = flatness::luma_plane(&pixmap);
             let (sat, flat) = highlight_colour(&pixmap, &inside);
-            println!(
-                "{name:<26} {:>12.5} {:>12.5} {:>12.3} {:>12.2}",
+            let (light_rho, sheet_rho) = (
                 spearman_at(&field, &composed, &inside),
                 spearman_at(&field, &sheet, &inside),
-                sat,
-                flat,
             );
+            println!("{name:<26} {light_rho:>12.5} {sheet_rho:>12.5} {sat:>12.3} {flat:>12.2}");
+            // §7.16.4's row is stated in these two columns, so they are checked
+            // against the document at the precision the document prints —
+            // blocker 32's lesson applied to the other table §7.16 quotes from a
+            // mode rather than from an archive.
+            if let Some((quoted_light, quoted_sheet)) = tone_stage(&stem, name, size) {
+                if !prints_as(light_rho, quoted_light, 5) || !prints_as(sheet_rho, quoted_sheet, 5)
+                {
+                    eprintln!(
+                        "FAIL: {stem}'s {name} stage measures {light_rho:.5} / {sheet_rho:.5} \
+                         and \u{a7}7.16.4's ladder says {quoted_light:.5} / {quoted_sheet:.5} — \
+                         the ordering claim and the mode that measures it disagree"
+                    );
+                    std::process::exit(1);
+                }
+            } else {
+                println!("  {name}: **unguarded** at {size}\u{b2}");
+            }
         }
         return;
     }
@@ -6356,6 +6602,27 @@ fn main() {
             let measured = flatness::measure_plate(&pixmap, opts, FurnitureMode::None);
             let suffix = if marks { "" } else { "-field" };
             let name = format!("{}{suffix}", variant.tag());
+            // **The gate is the plate's ship/no-ship measurement, and it was the
+            // sixth number-printing mode with no assertion** — found by asking
+            // the review's blocker-32 question of the whole list instead of one
+            // mode. Guarded on the same terms as everything else: a recorded
+            // digest per panel, an explicit "unguarded" when there is none.
+            let digest = digest_of(&pixmap);
+            match accepted_panel(&stem, &name, size) {
+                Some(expected) if expected != digest => {
+                    eprintln!(
+                        "FAIL: {stem}'s {name} gate panel is 0x{digest:016x} and the archived one \
+                         is 0x{expected:016x} — the measurement this plate ships or does not ship \
+                         on has drifted"
+                    );
+                    std::process::exit(1);
+                }
+                Some(_) => {}
+                None => {
+                    let hex = format!("0x{digest:016x}");
+                    println!("  {name}: **unguarded** at {size}\u{b2}, digest {hex}");
+                }
+            }
             write_png(&pixmap, &features, &format!("{outdir}/{stem}-{name}.png"));
             if variant == Entropy::Measured {
                 plate_a[lane] = a.median;

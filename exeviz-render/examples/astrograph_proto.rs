@@ -287,6 +287,13 @@
 //! with one another to 0.02. The references therefore occupy a band with **two**
 //! sides, which is the property condition C never had.
 //!
+//! **Its medians are resolution-stable and its slope is not**, which is finding 6
+//! and is the reason every comparison is pinned at 1280 px: over 2048 → 640 px the
+//! `s` ≥ 8 medians hold to **±0.02** and the fitted slope swings **+0.35 → +0.12**,
+//! about three times the +0.08…+0.10 gap it is used to measure. Condition C over
+//! renders at 2048 / 1024 / 512 moves **27.52 / 16.12 / 7.89** — a factor of 3.5
+//! over 4×, and 1.7 per doubling, not "3× over 2×" as the first draft said.
+//!
 //! **What it says: the structural deficit is confined to the finest two octaves.**
 //! At `s` ≥ 8 px this plate's contours are as convoluted as a press image's; at
 //! `s` = 2–4 px they are a third to a half as convoluted. Round 5's
@@ -316,9 +323,10 @@
 //! needs of the order of eighty slabs, at ten times the per-pixel cost of a plate
 //! already an order of magnitude over budget.
 //!
-//! **Both image statistics preferred the blur** — condition C from 16.12% to
-//! 11.28%, and the new statistic's summary slope from +0.23 to +0.02, *toward* the
-//! references. The new statistic's **ladder** was right (fine curvature up, coarse
+//! **Both image statistics preferred the blur** — at 1024² condition C went from
+//! 16.12% to 11.28%, and at 2048² the new statistic's summary slope went from
+//! +0.24 to +0.02, *toward* the references, while its `s` = 2 median rose **+48%**
+//! and its `s` = 32 median fell below the reference band. The new statistic's **ladder** was right (fine curvature up, coarse
 //! curvature down, which is what a radial smear is); the number summarising the
 //! ladder was not. That is §11.8.1 rule 1's row 23 and rule 6's third catch on
 //! this plate.
@@ -334,15 +342,32 @@
 //!
 //! ## The verdict the round exists to produce
 //!
-//! Four mechanisms were measured against the fine-scale deficit — perspective,
-//! supersampling, the haze balance, and round 5's seeded noise — and **none moves
-//! it by more than 5% against a factor-of-two shortfall.** The plate's coarse
-//! structure and its fine structure are bought with the same knob: the flow must
-//! stir far enough to make filaments at all, and that same stirring pushes the
-//! finest octave below the pixel. It is the same shape of finding as round 5's
-//! "the references are narrow in tone *and* rich in structure and this plate
-//! cannot be both", one level down, and it is the plate's honest identity rather
-//! than a tuning problem.
+//! Four mechanisms were measured against the fine-scale deficit, which is a
+//! shortfall of **1.7× to 3.5×** depending on subject. Three of them move it by
+//! at most **+21%**; the fourth moves it **+48%** and does so by destroying the
+//! coarse octaves. At `s` = 2, from the shipped sheet:
+//!
+//! | mechanism | change at s = 2 | what else it does |
+//! |---|---|---|
+//! | 4× supersampling | **0%** | nothing — a median of 0 sRGB codes |
+//! | the haze rebalanced to 0.86/0.34 | **+4.7%** | flat@top 78.6% → 73.1% |
+//! | the seeded field, shipped amplitude | **+1.2% to +19.8%** by subject | slope moves on three of four |
+//! | the seeded field, best amplitude (1.4) | +17.0% (`kernel32`), +20.9% (`ls`) | no overshoot at any scale |
+//! | perspective, `c` = 0.55 minified | **+48%** | s = 32 falls 0.216 → 0.181, **below** the band |
+//!
+//! **The claim this table replaces said "none moves it by more than 5%", which
+//! was `kernel32`'s +4.7% read as a summary of the range and perspective's +48%
+//! left out of the group it belongs to.** The conclusion is unchanged and the
+//! arithmetic it was stated in was wrong; the review's blocker 3 is that
+//! distinction, and it is the right one to insist on, because a rejection that
+//! quotes the friendliest member of a range is invisible when it is wrong.
+//!
+//! The plate's coarse structure and its fine structure are bought with the same
+//! knob: the flow must stir far enough to make filaments at all, and that same
+//! stirring pushes the finest octave below the pixel. It is the same shape of
+//! finding as round 5's "the references are narrow in tone *and* rich in
+//! structure and this plate cannot be both", one level down, and it is the
+//! plate's honest identity rather than a tuning problem.
 
 // ===========================================================================
 // A note on the sweep modes
@@ -1188,10 +1213,14 @@ struct Palette {
 }
 
 impl Palette {
-    /// Round 4's: a deep rust at the cold end, a pale cyan-white at the hot
-    /// one. Hue 34° rather than 25° because the references' warm tone is ochre
-    /// rather than crimson, and 197° at a third of the chroma because theirs is
-    /// a pale gas and not a dye.
+    /// The shipped ramp: a deep rust at the cold end, a pale cyan-white at the
+    /// hot one. Hue 34° rather than round 3's 25° because the references' warm
+    /// tone is ochre rather than crimson, and a third of the chroma at the cool
+    /// end because theirs is a pale gas and not a dye.
+    ///
+    /// The cool end is **172°** and was 197° in round 4; see the comment on the
+    /// field and [`Palette::ROUND4`], which preserves the earlier value because
+    /// a checkpoint that cannot be re-rendered is a remembered one.
     const SHIPPED: Palette = Palette {
         low: RampEnd {
             lightness: RAMP_LIGHTNESS,
@@ -1222,6 +1251,32 @@ impl Palette {
             // and 148° drifts to sage before the rust has anything to sit
             // against. Condition A costs one code of its 28 (bar: 6).
             hue: 172.0,
+        },
+    };
+
+    /// **Round 4's, kept because round 5 moved the cool end and round 4 is a
+    /// checkpoint the user accepted.**
+    ///
+    /// Its absence was the review's first blocker and it is the same defect
+    /// round 4 found in its own round-3 control one level down: `Look::ROUND4`
+    /// was spelled `{ gain, dust_exponent, ..Look::SHIPPED }`, so it inherited
+    /// round *5*'s palette, and the "round 4" column of the round-5 decision
+    /// table was a hybrid that was never accepted — 93.3% of its pixels
+    /// differing from the archived sheet by a median of 8 sRGB codes. The
+    /// lesson round 4 wrote down after the grain frequency ("until the
+    /// frequency was carried in the look too the control was *nearly* round 3
+    /// and the notes said 'exactly'") applies verbatim, and the check that now
+    /// enforces it is [`accepted_digest`].
+    const ROUND4: Palette = Palette {
+        low: RampEnd {
+            lightness: RAMP_LIGHTNESS,
+            chroma: 0.132,
+            hue: 34.0,
+        },
+        high: RampEnd {
+            lightness: RAMP_LIGHTNESS,
+            chroma: 0.045,
+            hue: 197.0,
         },
     };
 
@@ -1993,13 +2048,53 @@ fn volume_for(sky: &Sky, size: u32, look: Look) -> Volume {
     )
 }
 
+/// Which sampler draws the medium.
+///
+/// **Two paths on purpose, and the reason is the review's second blocker.** The
+/// branch claimed that "at zero convergence the render is round 5's bit for bit,
+/// asserted rather than assumed", and it was neither: the comparison was a
+/// `println!` between a control and a sweep row whose `Look` values were
+/// *field-identical*, so both sides went through the same arithmetic and any
+/// error in it cancelled. The reviewer proved it by patching [`slab_scale`]'s
+/// zero-convergence return to `1.0 + 1e-9`: the render changed, the check still
+/// printed "bit-identical", and the process still exited 0.
+///
+/// So the parallel sampler is now round 5's coordinate arithmetic **written out
+/// separately** — no scale factor, no fold clip — and the `converge` mode
+/// renders both and byte-compares with a nonzero exit. The equality is between
+/// two expressions rather than between one expression and itself, which means a
+/// mutation to `slab_scale`, to the multiplication, or to the pinhole clip all
+/// fail it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bundle {
+    /// Rounds 2–5: every ray samples the same point of the disc at every depth.
+    Parallel,
+    /// Round 6's rejected pinhole bundle.
+    Pinhole,
+}
+
 /// The screen-space scale of slab `index` of `count` at convergence `c`.
 fn slab_scale(index: usize, count: usize, converge: f64, plane: f64) -> f64 {
     if count < 2 || converge == 0.0 {
         return 1.0;
     }
-    1.0 + converge * (index as f64 / (count - 1) as f64 - plane.clamp(0.0, 1.0))
+    // Clamped away from zero and below. At convergence 1.40 with the reference
+    // plane at the back the unclamped formula returns **−0.400** for the near
+    // slab — a mirrored slab, which is a pinhole behind the film rather than in
+    // front of it — and the sweep printed that row without comment. The path is
+    // rejected, so this is a guard on a rejected path rather than a fix to a
+    // shipped one, but a sweep that prints a nonsensical row is a sweep whose
+    // other rows are harder to trust.
+    let scale = 1.0 + converge * (index as f64 / (count - 1) as f64 - plane.clamp(0.0, 1.0));
+    scale.max(MIN_SLAB_SCALE)
 }
+
+/// The smallest screen-space scale a slab may have.
+///
+/// A slab magnified past this is sampling a patch of the disc smaller than
+/// [`MIN_SLAB_SCALE`] of the frame, which is a blur and not a picture; at zero or
+/// below it is a mirrored slab and is meaningless. See [`slab_scale`].
+const MIN_SLAB_SCALE: f64 = 0.05;
 
 /// How far outside the canvas the widest slab reaches, as a factor.
 fn ray_spread(count: usize, converge: f64, plane: f64) -> f64 {
@@ -2579,6 +2674,8 @@ struct Look {
     converge: f64,
     /// Where the reference plane sits in the stack — [`REFERENCE_PLANE`].
     plane: f64,
+    /// Which of the two independently written samplers draws the medium.
+    bundle: Bundle,
     /// Field samples per pixel per slab — [`SUPERSAMPLE`]. One is round 5.
     supersample: u32,
     /// Where the filmic shoulder is applied: to luminance, or per channel.
@@ -2676,6 +2773,7 @@ impl Look {
         disc: DISC_RADIUS,
         converge: CONVERGENCE,
         plane: REFERENCE_PLANE,
+        bundle: Bundle::Parallel,
         supersample: SUPERSAMPLE,
         tone: Shoulder::Luminance,
         core_weight: CORE_WEIGHT,
@@ -2722,10 +2820,17 @@ impl Look {
     /// round-5 decision sheet. Round 4 is a checkpoint the user accepted; a
     /// round that sweeps past it owes a re-renderable origin and not a
     /// remembered one.
+    ///
+    /// The palette is named explicitly and not inherited, which is the whole
+    /// point: inheriting it from [`Look::SHIPPED`] is what made this control
+    /// wrong for a whole round. Anything a later round moves has to be pinned
+    /// here as well, and [`accepted_digest`] is the check that says so.
     const ROUND4: Look = Look {
+        palette: Palette::ROUND4,
         gain: ROUND4_GAIN,
         dust_exponent: ROUND4_DUST_EXPONENT,
         converge: 0.0,
+        supersample: 1,
         ..Look::SHIPPED
     };
 
@@ -2841,30 +2946,45 @@ fn compose(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> ([Vec<f3
             let share = 1.0 / taps.len() as f64;
             for slot in 0..pixels {
                 let (x, y) = (slot % edge, slot / edge);
-                let (px, py) = (
-                    (x as f64 + 0.5 - centre) * ray / radius_px,
-                    (y as f64 + 0.5 - centre) * ray / radius_px,
-                );
-                let radius = (px * px + py * py).sqrt();
-                // **Beyond the disc there is no medium, and beyond `FOLD_RIM`
-                // there is a two-to-one projection §7.16.3 forbids drawing.** A
-                // minified far slab can reach past both; where it does it
-                // contributes nothing, which is what "no material there" means.
-                // Clamping to the rim instead would draw the boundary fold.
-                if radius > 1.0 || (ray > 1.0 && radius > FOLD_RIM) {
+                // The two samplers, written out rather than sharing a scale
+                // factor of 1.0 — see [`Bundle`]. **Beyond the disc there is no
+                // medium, and beyond `FOLD_RIM` there is a two-to-one
+                // projection §7.16.3 forbids drawing**: a minified far slab can
+                // reach past both, and where it does it contributes nothing,
+                // which is what "no material there" means. Clamping to the rim
+                // instead would draw the boundary fold.
+                let (px, py, outside) = match look.bundle {
+                    Bundle::Parallel => {
+                        let px = (x as f64 + 0.5 - centre) / radius_px;
+                        let py = (y as f64 + 0.5 - centre) / radius_px;
+                        let radius = (px * px + py * py).sqrt();
+                        (px, py, radius > 1.0)
+                    }
+                    Bundle::Pinhole => {
+                        let px = (x as f64 + 0.5 - centre) * ray / radius_px;
+                        let py = (y as f64 + 0.5 - centre) * ray / radius_px;
+                        let radius = (px * px + py * py).sqrt();
+                        (px, py, radius > 1.0 || (ray > 1.0 && radius > FOLD_RIM))
+                    }
+                };
+                if outside {
                     continue;
                 }
+                let radius = (px * px + py * py).sqrt();
                 // The slab's emission at this pixel, averaged over the taps: the
                 // same measured field at four points inside one pixel, which is
                 // an estimate of the same integral and not a new field.
                 let mut emit = Rgb::new(0.0, 0.0, 0.0);
                 let mut mean_position = 0.0_f64;
                 for (ox, oy) in taps {
-                    let (u, v) = volume.source(
-                        layer,
-                        centre + (x as f64 + ox - centre) * ray,
-                        centre + (y as f64 + oy - centre) * ray,
-                    );
+                    let (u, v) = match look.bundle {
+                        Bundle::Parallel => volume.source(layer, x as f64 + ox, y as f64 + oy),
+                        Bundle::Pinhole => volume.source(
+                            layer,
+                            centre + (x as f64 + ox - centre) * ray,
+                            centre + (y as f64 + oy - centre) * ray,
+                        ),
+                    };
                     let t = axis_at(u, v);
                     let mut bright = if look.driver {
                         0.5
@@ -3984,6 +4104,38 @@ fn disc_kept(half: f64) -> f64 {
     (area / core::f64::consts::PI).min(1.0)
 }
 
+/// The digest of each subject's **accepted round-5 sheet** at the reference
+/// canvas, as a committed constant.
+///
+/// The second half of the review's blocker 2. The old check compared a render
+/// against an in-process re-render, so it could only have caught in-process
+/// nondeterminism; it never compared against round 5 at all, and the substantive
+/// claim rested on a human comparing hashes outside the code. These are that
+/// comparison, in the program, with a nonzero exit behind it.
+///
+/// They are [`digest_of`] over the archived sheets in `gallery/v2/` — which is
+/// scratch and untracked, so the *numbers* are committed here and the pictures
+/// are not. Regenerate with the `digest` mode if a later round intends to move
+/// them, and if a later round moves them **without** intending to, this is what
+/// says so.
+const ACCEPTED_2048: [(&str, u64); 4] = [
+    ("ls", 0xd678_d6af_19c4_ca05),
+    ("kernel32", 0xe81d_71f9_ce1c_960f),
+    ("bat", 0xa731_847c_d043_38a8),
+    ("sparse", 0xccfb_c668_72e7_96c6),
+];
+
+/// The accepted digest for a subject at this canvas, if one is recorded.
+fn accepted_digest(stem: &str, size: u32) -> Option<u64> {
+    if size != REFERENCE_SIZE {
+        return None;
+    }
+    ACCEPTED_2048
+        .iter()
+        .find(|(name, _)| *name == stem)
+        .map(|(_, digest)| *digest)
+}
+
 /// A cheap order-sensitive digest of a pixmap, for equality claims.
 ///
 /// Not a cryptographic hash and not asked to be: it is used to assert that two
@@ -4758,6 +4910,20 @@ fn main() {
     if extra == "one" {
         let pixmap = render_look(&sky, &volume, opts, Look::SHIPPED);
         write_png(&pixmap, &features, &format!("{outdir}/{stem}-one.png"));
+        // The cheapest place the checkpoint assertion can live, so that the
+        // default single-sheet render checks it: the shipped look must still
+        // draw the sheet the user accepted.
+        if let Some(expected) = accepted_digest(&stem, size) {
+            let digest = digest_of(&pixmap);
+            if digest != expected {
+                eprintln!(
+                    "FAIL: {stem} at {size}\u{b2} renders 0x{digest:016x} and the accepted sheet \
+                     is 0x{expected:016x}"
+                );
+                std::process::exit(1);
+            }
+            println!("{stem}: reproduces the accepted sheet, 0x{expected:016x}");
+        }
         return;
     }
 
@@ -5231,6 +5397,27 @@ fn main() {
         return;
     }
 
+    // Print [`digest_of`] for finished PNGs, so that `ACCEPTED_2048` is
+    // regenerated rather than transcribed.
+    if extra == "digest" {
+        for path in args.iter().skip(4) {
+            match read_png(path) {
+                Ok(pixmap) => println!(
+                    "0x{:016x}  {}x{}  {}",
+                    digest_of(&pixmap),
+                    pixmap.width(),
+                    pixmap.height(),
+                    short(path)
+                ),
+                Err(error) => {
+                    eprintln!("{path}: {error}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        return;
+    }
+
     // Round 6's second move: **resolve the field instead of moving it**. One
     // sample per pixel must reproduce round 5 bit for bit; four should raise the
     // level-set statistic at the scales where it is short and nowhere else.
@@ -5377,11 +5564,43 @@ fn main() {
     if extra == "converge" {
         // The control's grid must be the **narrow** one: widening the transport
         // grid moves every sample position, so a parallel render on a widened
-        // grid is not bit-identical to round 5 either. That is worth knowing and
-        // is why this builds its own.
-        let narrow = volume_for(&sky, size, Look::ROUND5);
+        // grid is not bit-identical to round 5 either.
+        //
+        // And it is built through [`Volume::build`] — round 5's own constructor,
+        // whose spread is a literal 1.0 — rather than through `volume_for`,
+        // which asks [`ray_spread`] and therefore [`slab_scale`]. That
+        // distinction is not fussiness: running the reviewer's mutation against
+        // the first version of this check found a **second** shared-input
+        // channel that neither of us had listed. Perturbing `slab_scale`'s
+        // zero-convergence return by 1e-9 changes `ray_spread` to
+        // 1.000_000_000_1, which changes the *grid's* edge from 256 to 257 at
+        // 512² and shifts its origin — for the control as much as for the
+        // treatment, so both moved together and the comparison passed while the
+        // sheet changed. A cross-check is only as independent as its most shared
+        // input, and the way to find the shared one is to run the mutation.
+        let narrow = Volume::build(&sky, size, Look::ROUND5.disc);
         let control = render_look(&sky, &narrow, opts, Look::ROUND5);
         let digest = digest_of(&control);
+        // **The first of the two assertions, and it is an assertion.** The
+        // control is drawn by the parallel sampler; where a committed digest
+        // exists for this subject and canvas it must reproduce round 5's
+        // accepted sheet, or the process fails.
+        match accepted_digest(&stem, size) {
+            Some(expected) if expected != digest => {
+                eprintln!(
+                    "FAIL: {stem} at {size}\u{b2} renders 0x{digest:016x} and round 5's accepted \
+                     sheet is 0x{expected:016x}"
+                );
+                std::process::exit(1);
+            }
+            Some(expected) => println!(
+                "the parallel sampler reproduces round 5's accepted sheet: 0x{expected:016x}"
+            ),
+            None => println!(
+                "no accepted digest is recorded for {stem} at {size}\u{b2} \u{2014} the \
+                 cross-check below is the whole of the assertion at this canvas"
+            ),
+        }
         write_png(
             &control,
             &features,
@@ -5406,6 +5625,7 @@ fn main() {
             let look = Look {
                 converge,
                 plane,
+                bundle: Bundle::Pinhole,
                 ..Look::SHIPPED
             };
             let volume = volume_for(&sky, size, look);
@@ -5436,14 +5656,24 @@ fn main() {
                 median,
             );
             if converge == 0.0 && plane == REFERENCE_PLANE {
-                let same = digest_of(&pixmap) == digest;
+                // **The second assertion, and the non-vacuous one.** `pixmap` is
+                // drawn here by the *pinhole* sampler at zero convergence and
+                // `control` by the *parallel* one; the two are separately written
+                // expressions (see [`Bundle`]), so this equality is falsified by
+                // any error in the perspective arithmetic — `slab_scale`, the
+                // multiplication, or the fold clip.
+                if digest_of(&pixmap) != digest || pixmap.data() != control.data() {
+                    let (median, p99, max, moved) = difference(&control, &pixmap);
+                    eprintln!(
+                        "FAIL: the pinhole sampler at zero convergence is not the parallel \
+                         sampler — median {median:.0} codes, p99 {p99:.0}, max {max:.0}, \
+                         {moved:.2}% of the frame moved 2 codes or more"
+                    );
+                    std::process::exit(1);
+                }
                 println!(
-                    "  parallel bundle against round 5: {}",
-                    if same {
-                        "**bit-identical**"
-                    } else {
-                        "DIFFERENT — the sweep's zero point is not round 5"
-                    }
+                    "  the pinhole sampler at zero convergence is bit-identical to the \
+                     parallel one"
                 );
             }
             write_png(

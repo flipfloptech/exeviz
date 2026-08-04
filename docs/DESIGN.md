@@ -2340,7 +2340,7 @@ The evidence for the join is weaker than R1 claimed and stronger than R2 measure
 >
 > **What does not survive is the attribution.** A single characteristic scale is the **+1** regime this subsection's own table names, and the arcs measure it: +0.75 to +1.29, at **1–2%** of the band's lower edge at `s` = 2 and rising to **3–35%** by `s` = 32 — the fine end is where the twenty-fold gap to `ls`'s 35% sits, and an earlier draft of this sentence said "1–2% at every scale", which is row 25's own error in the row after it (the review's finding 33; rule 1's row 28). Among the band-limited blobs the members whose *profile* resembles `ls` read **+0.80 to +0.94**; among those blobs the only member reading +0.51 is the 3 px field, which sits at 120–353% — the opposite end of the instrument. And a scale-free field is flat (+0.06 to +0.12). So "+0.50 means one scale" is false in three families at once.
 >
-> **What the two thin subjects' ladders do match is a *floor*, not a scale**, and this is the replacement claim, stated with its own limits. Low-pass noise — no content below a floor `R`, content at every scale above it — is the only family here that reproduces `ls`'s slope and its level together: the floor ~8 px member reads **+0.51**, `ls`'s exactly, and the ratio between them is near-constant across the whole ladder — `ls` is **0.58–0.71×** the floor-8 field (sparse 0.76–0.85×), which is the same slope with a lower intercept, i.e. the same distribution of structure with less of it. **The second feature needs stating more carefully than an earlier draft of this paragraph did.** Over `s` = 16 → 32 the floored and scale-free fields flatten or fall (−7% to +13%, floor-8 itself −1%) while the arcs rise 122–400% and the 20 and 50 px blobs 32% and 76%; `ls` rises **16%** and sparse **2%**, so `ls` sits with the floored fields — but the 8 px blob rises **11%**, so *coarse-end deceleration alone does not separate every single-scale field from `ls`*, and it is the slope and the constant ratio that do. That draft said "every single-scale field keeps climbing steeply"; one of nine does not, and this correction is ours rather than the review's. So the honest description of `ls` is **broad-band content above a structure floor, weighted toward coarse scales** — which is a respectable thing for a stirred field to be, and is not a single scale.
+> **What the two thin subjects' ladders do match is a *floor*, not a scale**, and this is the replacement claim, stated with its own limits. Low-pass noise — no content below a floor `R`, content at every scale above it — is the only family here that reproduces `ls`'s slope and its level together: the floor ~8 px member reads **+0.51**, `ls`'s exactly, and the ratio between them is near-constant across the whole ladder — `ls` is **0.58–0.71×** the floor-8 field (sparse 0.76–0.85×), which is the same slope with a lower intercept, i.e. the same distribution of structure with less of it. **The claim rests on those two legs and on no third, which took three drafts to get right.** The third draft's leg was the coarse-end rise, and measured over all twenty members it does not discriminate at all. As a share of the band's lower edge from `s` = 16 to `s` = 32 (`shape.py --single-scale` prints the column): the nine single-scale members rise **+11.3% to +477.8%**, the eleven floored and scale-free members **−15.7% to +53.4%**, and those two ranges **overlap between +11.3% and +53.4%** — with `ls` at **+16.4%** and sparse at **+1.9%** sitting inside the overlap. The 8 px blob rises +11.3%, *less* than `ls`; the 32 px floor rises +53.4%, far more. So the rise cannot place either thin subject in either family and is not evidence here; the first draft of this sentence said "every single-scale field keeps climbing steeply", the second said the floored fields "flatten or fall (−7% to +13%)" — a range no population supports, and one that excluded the +16.4% it was being used to place — and the third says what the ladder says, which is that this quantity is silent. That is the review's finding 38 and §11.8.1 rule 1's row 30. So the honest description of `ls` is **broad-band content above a structure floor, weighted toward coarse scales** — which is a respectable thing for a stirred field to be, and is not a single scale.
 >
 > **And what is not established, said rather than implied:** that the floor is the transport's. It is consistent with round 5's source-separation measurement — a field stirred until adjacent pixels sample material 1.78 px apart has a smallest structure size by construction — but a floor fitted at 1280 px against a separation measured at 2048² is not the same quantity, and no experiment here converts one into the other. `ls`'s +0.51 remains the quantitative form of "marbled endpaper" as a *description* of its ladder; the mechanism behind the floor is unmeasured and is marked so.
 >
@@ -2830,14 +2830,14 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    **And the rule PR 21 added, which is rule 1 applied to this document rather
    than to a test: a sentence written to *replace* a falsified one is itself a
    claim, and gets the same treatment — measured at the shipped constants, and
-   its numbers carried into every place that repeats them.** **Twenty-nine design
+   its numbers carried into every place that repeats them.** **Thirty design
    claims have now been falsified by measurement**, and the number is a count
    of this document rather than the previous number plus one — PR 23 was
    asked to recount after incrementing five to six and omitting three, two of
    them from the PR that wrote this clause, and PR 24 recounted the table
    below before adding to it; PR 33a's fourth round recounted it again before
    adding rows 20 and 21, its fifth added row 22, its sixth rows 23 and 24, and
-   its review passes rows 25 to 29 — all ten of those are **its own section's** — row 22 being the first in this table
+   its review passes rows 25 to 30 — all eleven of those are **its own section's** — row 22 being the first in this table
    to falsify another row's *replacement*, which rule 1's own clause says is a
    claim, and row 23 the first to falsify not a number but the *scope* a
    permission was read as having:
@@ -2873,6 +2873,7 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    | 27 | §7.16.6's **condition-A calibration table** — the join gate's own calibration, introduced as "re-measured … on the palette that will actually be proofed" — and with it the same subsection's condition-B null and rule 1's own row 21. The `driver` mode that produces them sweeps `Palette::SHIPPED`, round 5 moved its cool end 197° → 172°, and nothing re-measured: at factor 1.00, A reads **11.70 / 20.87 / 13.42** codes against the table's 23.2 / 35.6 / 24.2, out by **41–50%**, and the margin over the bar of 6 is **1.95–3.5×** and not "four to six". B's achromatic null reads **44.20%** against row 21's 27.14%, over **23** grey levels and not 26 — with the premise re-checked and intact, so that finding is unchanged and larger. It was the one number-printing mode outside `PRESERVED_PANELS`' assertion list, and its own comment said "re-measured on round 4's ramp" one line above the shipped palette | §7.16.6, §11.8.1 row 21, PR 33a R4 review |
    | 28 | the arcs' share of the band in the sentence that repaired row 26 — "at **1–2%** of the band's lower edge **at every scale**" — true at `s` = 2 and nowhere else: the same family reads 0–3% / 0–6% / 1–13% / **3–35%** at `s` = 4 / 8 / 16 / 32, so the quoted ceiling is out by seventeen times at the coarse end. The comparison it supports is untouched (1–2% against `ls`'s 35% at `s` = 2, a factor of twenty) and it is **row 25's own lesson — a figure true at one scale quoted as true at every scale — in the row written to record row 25** | §7.16.6, PR 33a R4 review |
    | 29 | §7.16.3's layer-coupling figures, quoted in three places and produced by the one mode this pass's inventory checked first: "at the shipped 0.10 the layers are **0.985 correlated in brightness**", with `LAYER_STEP`'s comment adding "2.9 px apart" at 0.1 and "21.6 px apart **at 2048²**" at 0.75. Re-run: **0.983** on `kernel32` and 0.955–0.983 over the four subjects, and the separations are **6.2 px** and **46.4 px** at 2048² — 2.15× the quoted pair, which are round 3's numbers at a canvas the comment misnames. The claim they support is untouched, since near-identical layers are what makes a perspective bundle a zoom blur at either figure | §7.16.3, PR 33a R4 review |
+   | 30 | the range in the sentence that repaired row 26's *third* leg: the floored and scale-free fields "flatten or fall **(−7% to +13%)**" over `s` = 16 → 32. Measured as a share of the band over the eleven members that phrase covers, the range is **−15.7% to +53.4%** — the 32 px floor rises 53% — and over the four the table displays, −8.5% to +13.3%; **−7% is none of them**. It also excluded `ls`'s own **+16.4%**, which the sentence was using it to place. Measured over all twenty members the quantity does not discriminate: single-scale +11.3…+477.8%, floored and scale-free −15.7…+53.4%, **overlapping between +11.3% and +53.4%** with both thin subjects inside the overlap. The claim it was a third leg for stands on the other two (a slope matched exactly at a level no other member shares, and a constant ratio) | §7.16.6, PR 33a R5 review |
 
    **And the clause PR 24 added, which is about the *instrument* rather than
    about the claim: before a sentence is written, the instrument that would
@@ -2892,12 +2893,12 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    needed correcting in turn, after PR 21 (twice) and PR 23, and the first
    where the reason was the instrument rather than the measurement.
 
-   Rows 12–29 are one plate's design, six prototype rounds and four reviews, which is
+   Rows 12–30 are one plate's design, six prototype rounds and five reviews, which is
    a record nobody should want, and the lesson in them is not the one their author
    expected. Row 12 is the first claim
    falsified **before** the thing it described was built — a sentence in §3
    about a plate nobody had written, measured out of existence for the price
-   of a throwaway script — and it is the cheapest of the twenty-nine for exactly
+   of a throwaway script — and it is the cheapest of the thirty for exactly
    that reason. Rows 13–15 are the expensive kind and they are all the same
    mistake: **a design specified without a prototype measured its own
    substitute for one, and every substitute was scored by an instrument the
@@ -2994,7 +2995,7 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    coarse-scale curvature down; the single slope fitted through that ladder moved
    toward the reference photographs and read as an improvement.
 
-   **Row 24 is the oldest of the ten and the plainest: a budget that was priced
+   **Row 24 is the oldest of the eleven and the plainest: a budget that was priced
    and missed by an order of magnitude.** It sat unrecorded for three rounds
    because a budget reads as a requirement rather than a claim, and §7.16.7's
    sentence is a *calculation* — "~0.3 s for the composite and ~0.4 s for the
@@ -3082,6 +3083,22 @@ follow inherit them; a reviewer is entitled to ask for each one by name.
    from it, and the only two cures are to check it mechanically or to date it.** The
    plate's remaining unguarded modes are listed in the PR notes with what each of
    them is quoted for, which is the cheapest form of dating.
+
+   **Row 30 is counted separately from row 28 rather than folded into it, and the
+   precedent is this table's own rows 10 and 11**: two sentences with two sets of
+   numbers, each measured separately, are two occurrences. It is the *third*
+   instance of one shape in three consecutive review passes — row 25 compared two
+   ranges across scales, row 28 quoted a figure true at one scale as true at every
+   scale, row 30 quoted a range that no population supported and that excluded the
+   value it was placing — and the shape is worth naming once more because each
+   instance was written by an author repairing the previous one. **The defence rows
+   28 and 30 share is one line: a quantifier or a range is a measurement, so name
+   the population it is over and print it.** Row 30's addition is the *population*
+   half: "−7% to +13%" was a range over an unnamed set, and the moment the set was
+   named — eleven members, or the four the table shows — neither reading contained
+   the stated bounds. The repair also demonstrates the cheapest possible ending for
+   this shape: the quantity turned out to be silent, so the sentence now says so and
+   the claim rests on the two legs that measure.
 
    Rows 6 and 7 are the two the increment missed, and both were PR 22's own;
    row 8 is a *declaration* rather than a sentence, which is why it went

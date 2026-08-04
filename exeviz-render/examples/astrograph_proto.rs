@@ -427,33 +427,90 @@
 //! plate's honest identity rather than a tuning problem.
 
 // ===========================================================================
-// A note on the sweep modes
+// A note on the sweep modes — and on which of them is checked
 // ===========================================================================
 //
-// `flow` / `stack` — rounds 2 and 3's flow and layer-spacing measurements.
-// `r4`             — round 4's ladder, one change at a time (see `round4_ladder`).
-// `dose`           — the tone chain against the reference percentiles.
-// `mix`            — the sharp/haze/chroma balance.
-// `dust`           — the extinction depth.
-// `psf`            — the star profile.
-// `grain`          — the grain, with rule 6's control on it.
-// `crop`           — the full-bleed sweep, with what each crop costs in data.
-// `tone`           — the ordering, stage by stage.
-// `driver`         — §7.16.6's calibration table on round 4's ramp.
-// `gate` (default) — A, B and C on the plate and both controls, both lanes.
+// **The criterion, because five review passes produced four instances of one
+// defect**: a mode whose figures `docs/DESIGN.md` quotes, or which a doc comment in
+// this file states as current, is asserted — by a recorded digest per render, or by
+// the document's own cells recorded here and compared at the precision the document
+// prints them at, or both. Everything else prints numbers a reader is free to
+// re-measure and nothing claims otherwise. Where a mode is guarded it says so at
+// runtime; where it is not, it prints `**unguarded**` rather than passing silently,
+// so this list cannot be the only place a future reader learns the difference.
+//
+// Blocker 32 is why the criterion is spelled out: §7.16.6's join-gate calibration
+// sat 41–50% stale for two rounds because `driver` was the one number-printing mode
+// nobody had put on the list, and the line below said "on round 4's ramp" while the
+// code swept the shipped one.
+//
+//   mode           produces                                    quoted   checked by
+//   ---------------------------------------------------------------------------
+// `flow`           the advection and `det J` measurements       D        nothing —
+//                  §7.8's straight-run instrument                        and it is
+//                                                                        the only
+//                                                                        D-quoted
+//                                                                        mode no
+//                                                                        one has
+//                                                                        re-run
+// `stack`          layer spacing against separation and         D        nothing;
+//                  correlation                                           re-run in
+//                                                                        the R4
+//                                                                        review and
+//                                                                        corrected
+//                                                                        (row 29)
+// `r4`             round 4's ladder, one change at a time       N        18 digests
+//                  (see `round4_ladder`)
+// `dose`           the tone chain against the reference         N        nothing
+//                  percentiles
+// `mix`            the sharp/haze/chroma balance                N        nothing
+// `dust`           the extinction depth                         N        nothing
+// `psf`            the star profile                             N        nothing
+// `grain`          the grain, with rule 6's control on it       N        nothing
+// `crop`           the full-bleed sweep and what each crop      D        nothing;
+//                  costs in data                                         its 56.6%
+//                                                                        is a closed
+//                                                                        form
+// `tone`           the ordering, stage by stage                 D        `TONE_LADDER`
+// `driver`         §7.16.6's calibration table on **the         D        21 digests +
+//                  shipped ramp**, whatever that currently is            `CALIBRATION`
+// `gate` (default) A, B and C on the plate and both             D        6 digests
+//                  controls, both lanes
 //
 // Round 5's:
-// `intermit`       — the emission transfer's steepness and floor.
-// `dustexp`        — the absorption transfer's shape.
-// `spectra`        — the transport's spectrum, folding measured before rendering.
-// `hue`            — the ramp's cool end against the mid-ramp chroma.
-// `wisp`           — the seeded field's amplitude.
-// `decide`         — the four configurations, every instrument on each.
+// `intermit`       the emission transfer's steepness and floor  N        nothing
+// `dustexp`        the absorption transfer's shape              N        nothing
+// `spectra`        the transport's spectrum, folding measured   D        nothing;
+//                  before rendering                                     1.780 px
+//                                                                       re-run and
+//                                                                       exact
+// `hue`            the ramp's cool end against the mid-ramp     S        5 digests
+//                  chroma
+// `wisp`           the seeded field's amplitude                 D        nothing;
+//                                                                       +17.0%
+//                                                                       confirmed
+//                                                                       independently
+// `decide`         the four configurations, every instrument    D        16 digests
+//                  on each
 //
 // Round 6's:
-// `converge`       — the ray bundle's convergence and reference plane.
-// `combs`          — the comb's amplitude against convergence and slab count.
-// `resolve`        — field samples per pixel, against round 5 bit for bit.
+// `converge`       the ray bundle's convergence and reference   D        sheet digest
+//                  plane                                                + two
+//                                                                        bit-compares
+// `combs`          the comb's amplitude against convergence     N        nothing
+//                  and slab count
+// `resolve`        field samples per pixel, against round 5     D        nothing;
+//                  bit for bit                                          27.52 /
+//                                                                       27.74 /
+//                                                                       27.94
+//                                                                       confirmed
+// `score`/`scoreb` re-scores existing PNGs — no render          N        n/a
+// `digest`         prints digests for re-recording              —        n/a
+// `look`           one line about one look                      —        n/a
+//
+// D = a figure of its output appears in `docs/DESIGN.md`; N = in the PR notes;
+// S = in a doc comment in this file. Sixty-six digests in [`PRESERVED_PANELS`],
+// twenty-one calibration rows in [`CALIBRATION`] and five in [`TONE_LADDER`].
 //
 // The level-set statistic is `gallery/shape.py`, which reads finished PNGs.
 

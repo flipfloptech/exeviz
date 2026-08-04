@@ -20,7 +20,7 @@
 //! **Covered is not the same as *watched*.** [`field`](crate::field),
 //! [`tone`](crate::tone) and [`font::nib`](crate::font::nib) have **no
 //! consumer in the tree** until PR 15; their unit vectors are their entire
-//! coverage, and a bump of this constant before then regenerates 132 goldens
+//! coverage, and a bump of this constant before then regenerates 143 goldens
 //! that cannot detect a change in any of them. Every other module in the list
 //! is exercised by the tapestry's own goldens on every run. A foundation
 //! author changing one of the three unwatched modules should expect the golden

@@ -1071,7 +1071,19 @@ fn no_plate_got_flatter() {
 /// instruments exist for §11.11.4's mass-re-cut case: a `FOUNDATION_VERSION`
 /// or upstream bump legitimately regenerates ~132 pixel rows at once (§11.9),
 /// no reviewer can eyeball them, and rows that are *all* being re-cut cannot
-/// object to their own movement. That is the moment a plate can silently get
+/// object to their own movement.
+///
+/// **That `~132` is stale and cannot be corrected here, which is worth a
+/// sentence rather than a silent mismatch.** §11.9's figure is 143 and the
+/// committed table holds 152 rows at twelve plates; PR 33b carried 143 into the
+/// six other places the tree repeats the number and left these two, because the
+/// same string is frozen inside `flatness.txt`'s committed header and
+/// [`the_committed_table_headers_are_what_their_generators_write`] compares the
+/// two line by line — measured: changing this one alone fails that test with
+/// `left: "# regenerates ~132 …"` against `right: "# regenerates ~143 …"`. So
+/// the pair moves when `flatness.txt` is next regenerated and not before, since
+/// a promotion proved pixel-neutral may not touch a golden. Dated here rather
+/// than left to rot (§11.8.1 rule 1's row 29). That is the moment a plate can silently get
 /// worse, and this is what still has an opinion then.
 ///
 /// # Grip, on plates that are not the one it came from

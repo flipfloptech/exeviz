@@ -92,7 +92,7 @@
 //!   cannot move any.
 //!
 //! These are numerics, not art. §11.9's table is the reason the line is drawn
-//! there: a one-line change to shared render code regenerates **all 132 pixel
+//! there: a one-line change to shared render code regenerates **all 143 pixel
 //! goldens**, so foundation code should be things that are *right* rather than
 //! things that are *tuned*.
 //!

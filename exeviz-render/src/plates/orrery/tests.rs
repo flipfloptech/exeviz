@@ -2044,10 +2044,14 @@ fn the_fold_is_a_textured_band_and_not_a_pile_up() {
 ///
 /// Mutation: changing [`project::FOLD_ORDER`] to 6 fails with `a star and a
 /// stipple dot at t = 0 land 14.6 px apart at 2048², over the 0.7 px a lattice
-/// cell allows`. That mutation is also how [`project::FOLD_SIDE`] came to be
+/// cell allows`. That mutation is also how `project::FOLD_SIDE` came to be
 /// derived from the order rather than written beside it: with the two spelled
 /// independently, changing the order alone left every relationship between
-/// marks exactly right and this test green.
+/// marks exactly right and this test green. That constant no longer exists —
+/// `field::sky::Projection::new` derives the side — and this citation was a
+/// rustdoc *link* to it until review, which is a stale citation neither of the
+/// tree's two guards can see: the lint wall's citation check needs three
+/// underscores and rustdoc never compiles `#[cfg(test)]`.
 ///
 /// What the test does **not** check, stated so nobody reads more into it: that
 /// the stipple loop reads the *same* `Projection` object as the stars. That is

@@ -16,7 +16,7 @@
 //! (`KEEP`), how short a course may be and still be drawn, what happens to a
 //! closed basin, and the meander laid over the staircase afterwards are
 //! cartographic decisions with no second consumer among the twelve. §11.9
-//! prices a shared one at 132 goldens against 11.
+//! prices a shared one at 143 goldens against 11.
 //!
 //! # The staircase, recorded because it is re-inventable
 //!

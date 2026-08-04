@@ -13,12 +13,12 @@
 //! | [`hilbert`] | the curve: index → grid coordinates, **both directions** | the tapestry, promoted unchanged when the orrery became its second consumer (PR 15); the inverse arrived with cartography (PR 16) |
 //! | [`ink`] | bilinear splatting, the additive coverage buffer, the distance-estimated polyline | orrery (splat) and murmuration (streak) |
 //! | [`light`] | linear-light colour, the sRGB transfer, the encode LUT | loom |
-//! | [`sky`] | the planisphere coordinate system: the weighted offset axis and its inverse, the code-class predicate, the Shirley–Chiu square→disc, and the composer that applies the fold and the flow | the orrery, promoted unchanged when the astrograph became its second consumer (PR 33b) |
+//! | [`sky`] | the planisphere coordinate system: the weighted offset axis and its inverse, the code-class predicate, the Shirley–Chiu square→disc, and the composer that applies the fold and the flow | the orrery, promoted when the astrograph became its second consumer, with **one behavioural change** — the lattice side is derived from the fold order rather than spelled beside it (§7.16.1) (PR 33b) |
 //!
 //! # Why this is foundation and not plate
 //!
 //! §7.2.6 draws the line at "numerics that are *right*, not art that is
-//! *tuned*", and §11.9 prices it: **a one-line change here regenerates all 132
+//! *tuned*", and §11.9 prices it: **a one-line change here regenerates all 143
 //! pixel goldens** — *once the plates that call it exist*. Everything in this
 //! module is a pure function with a committed test vector, and nothing in it
 //! decides what a picture looks like: a plate chooses the frequencies, the
@@ -68,7 +68,7 @@
 //!
 //! The `FOUNDATION_VERSION` price is therefore no longer zero: a change to
 //! [`noise`] today regenerates the tapestry's pixel goldens and may move its
-//! flatness rows, and it grows toward §11.9's 132 as the plates land.
+//! flatness rows, and it grows toward §11.9's 143 as the plates land.
 //!
 //! # What is deliberately *not* here yet
 //!
@@ -86,7 +86,7 @@
 //! begins, how much catchment makes it one, what happens to a course that
 //! closes into a basin (§7.10: "a closed course ends in a tarn"), and how the
 //! staircase is meandered afterwards. Those are cartographic decisions, they
-//! have no second consumer in the twelve, and §11.9 prices a shared one at 132
+//! have no second consumer in the twelve, and §11.9 prices a shared one at 143
 //! goldens against 11. The PR plan's own list names only the transform for
 //! `field/`.
 //!

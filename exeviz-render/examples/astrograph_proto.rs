@@ -28,7 +28,12 @@
 //!
 //! 1. **Filaments by advection.** The emission field is carried through the
 //!    plate's own divergence-free flow ([`field::noise`]'s `Curl`, §7.8 stage
-//!    3) for [`FIELD_ADVECTION`] units of time rather than the warp's one. The
+//!    3) for many units of time rather than the warp's one — `FRONT_DEPTH` to
+//!    reach the stack and `LAYER_STEP` between its slabs, since round 3 replaced
+//!    round 2's single advection with the depth stack. (This line linked a
+//!    `FIELD_ADVECTION` that has never existed in the tree; found by the
+//!    link-citation measurement PR 33b's review prompted, and it is the class of
+//!    defect neither of the two guards can see.) The
 //!    flow is **area-preserving**, so it moves the field without creating any
 //!    of it: a bright filament is high-entropy material that has been stirred,
 //!    and the histogram of the field is unchanged to the precision of the
@@ -588,16 +593,10 @@ use tiny_skia::Pixmap;
 ///
 /// Declared here rather than imported, because §7.16.1 makes the order a
 /// **parameter** of the shared composer for the same reason the weights are
-/// parameters — see `WEIGHT_OTHER`.
+/// parameters — see `WEIGHT_OTHER`. It is passed to `sky::Projection::new` once
+/// and read back through `order()` and `side()` everywhere else, including by
+/// the inverse fold, so this file spells the lattice exactly once.
 const FOLD_ORDER: u32 = 12;
-
-/// Lattice side, `2^FOLD_ORDER`.
-///
-/// Still here because the **inverse** fold is not in the promotion: `axis_at`
-/// walks `hilbert::xy2d` backwards to ask which address is under a point, which
-/// is this prototype's own machinery and not §7.16.1's. Forward, the side comes
-/// from `sky::Projection`, which derives it from the order.
-const FOLD_SIDE: u64 = 1 << FOLD_ORDER;
 
 /// Weight of one byte of code on the offset axis (§7.8 stage 1).
 const WEIGHT_CODE: f64 = 1.0;
@@ -736,8 +735,8 @@ fn from_disc(x: f64, y: f64) -> (f64, f64) {
 /// **flow time**, which is the astrograph's own and is the reason the composer
 /// could not simply be called. `sky::Projection` runs the ladder for one unit,
 /// which is §7.8's warp; this one runs it for `units`, and the emission field is
-/// carried much further than the marks are (`FIELD_ADVECTION` against
-/// `MARK_ADVECTION`).
+/// carried much further than the marks are (`FRONT_DEPTH` and `LAYER_STEP`
+/// against `MARK_ADVECTION`).
 #[derive(Debug, Clone, Copy)]
 struct Projection {
     /// The shared composer at this plate's fold order, for stage 2.
@@ -759,6 +758,25 @@ impl Projection {
     /// Stage 2: axis position → unit square, before the warp.
     fn fold(&self, t: f64, jitter: (f64, f64)) -> (f64, f64) {
         self.sky.fold(t, jitter)
+    }
+
+    /// Stage 2 **inverted**: the axis position at a point of the unit square.
+    ///
+    /// The inverse fold is not in §7.16.1's promotion — `field::sky` is the
+    /// forward map only — so this is the prototype's own machinery. What it must
+    /// not do is invent a second answer to "how wide is the lattice", and until
+    /// review it did exactly that: a `const FOLD_SIDE: u64 = 1 << FOLD_ORDER`
+    /// sat here, which is the `(order, side)` constant pair the promotion
+    /// removed, spelled with the very expression `sky::Projection::new` rejects,
+    /// in the file the promotion rewrote. `side()` and `order()` exist for this
+    /// caller and are now what it asks.
+    fn axis_at(&self, u: f64, v: f64) -> f64 {
+        let cells = self.sky.side() * self.sky.side();
+        let side = self.sky.side() as f64;
+        let ix = ((fold_unit(u) * side) as u64).min(self.sky.side() - 1) as u32;
+        let iy = ((fold_unit(v) * side) as u64).min(self.sky.side() - 1) as u32;
+        let index = hilbert::xy2d(self.sky.order(), ix, iy);
+        (index as f64 + 0.5) / (cells as f64)
     }
 
     /// The flow, run forward for `units` units of time.
@@ -2753,15 +2771,6 @@ impl Volume {
     }
 }
 
-/// The axis position at a point of the unit square, through the fold.
-fn axis_at(u: f64, v: f64) -> f64 {
-    let side = FOLD_SIDE as f64;
-    let ix = ((fold_unit(u) * side) as u64).min(FOLD_SIDE - 1) as u32;
-    let iy = ((fold_unit(v) * side) as u64).min(FOLD_SIDE - 1) as u32;
-    let index = hilbert::xy2d(FOLD_ORDER, ix, iy);
-    (index as f64 + 0.5) / ((FOLD_SIDE * FOLD_SIDE) as f64)
-}
-
 /// What the prototype was asked to draw.
 #[derive(Debug, Clone, Copy)]
 struct Look {
@@ -3116,7 +3125,7 @@ fn compose(sky: &Sky, volume: &Volume, opts: RenderOpts, look: Look) -> ([Vec<f3
                             centre + (y as f64 + oy - centre) * ray,
                         ),
                     };
-                    let t = axis_at(u, v);
+                    let t = sky.projection.axis_at(u, v);
                     let mut bright = if look.driver {
                         0.5
                     } else {
@@ -4872,7 +4881,10 @@ fn layer_coupling(sky: &Sky, size: u32, step: f64) -> (f64, f64, f64) {
                 let b = volume.source(1, x as f64 + 0.5, y as f64 + 0.5);
                 separations
                     .push(((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1)).sqrt() * side);
-                let (ta, tb) = (axis_at(a.0, a.1), axis_at(b.0, b.1));
+                let (ta, tb) = (
+                    sky.projection.axis_at(a.0, a.1),
+                    sky.projection.axis_at(b.0, b.1),
+                );
                 near.push(sky.field.bright_at(ta));
                 far.push(sky.field.bright_at(tb));
                 hue_near.push(sky.stretch.position(sky.field.entropy_at_axis(ta)));

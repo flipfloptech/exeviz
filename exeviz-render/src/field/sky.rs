@@ -71,12 +71,79 @@ use crate::field::noise::{fold_unit, Curl, Noise};
 /// (§7.2.6, §7.16.1). Only the ratio is output-defining — [`Axis::build`]
 /// normalises the total to 1.0 — but both are carried, because a plate that
 /// added a third class would want all of them spelled the same way.
+///
+/// # Domain
+///
+/// **Each weight must be finite and non-negative, and [`Axis::build`] enforces
+/// that rather than trusting it** ([`Weights::sanitised`]). The promotion made
+/// these a caller's argument where they had been two module constants, and the
+/// justification the accumulator carried — "`total` is positive because every
+/// weight is" — stopped being a fact about this module and became an unstated
+/// promise about a caller the day that happened. Measured before the guard
+/// existed: a non-finite weight made [`Axis::at`] return `NaN` against its
+/// documented `[0, 1]` and broke the monotonicity [`Axis`] promises, and
+/// `{code: 1.0, other: -0.34}` gave a [`Axis::code_share`] of 1.515152 for a
+/// quantity documented as a fraction. §11.8.1 rule 5's sweep is over the
+/// *reachable parameter rectangle*, and a parameter this module introduced is
+/// part of it: `a_hostile_weight_pair_still_yields_a_total_axis` sweeps it.
+///
+/// A rejected weight becomes `0.0` rather than a diagnostic, which is this
+/// tree's rule for degenerate input, and `0.0` is already in the domain: it
+/// means that class earns no sky. Both weights at zero gives the constant-zero
+/// axis, which is monotone and total like any other.
 #[derive(Debug, Clone, Copy)]
 pub struct Weights {
     /// Weight of one byte the class predicate calls code.
     pub code: f64,
     /// Weight of one byte of table, string or padding.
     pub other: f64,
+}
+
+impl Weights {
+    /// This pair with any weight outside the domain brought inside it: a
+    /// non-finite or negative weight becomes `0.0`, and one large enough to
+    /// overflow the accumulation is capped.
+    ///
+    /// A separate function, and called once at the top of [`Axis::build`] rather
+    /// than inside its per-segment loop, so that **the accumulator's arithmetic
+    /// is untouched**: the loop still adds `weights.code` or `weights.other`
+    /// exactly as the promoted code did, and what changed is only that the two
+    /// values it reads are now known to be usable. Every weight any caller in
+    /// the tree declares passes through unchanged — `min` and the two
+    /// comparisons return `1.0` and `0.34` unaltered — which is why the guard
+    /// cannot move a pixel.
+    ///
+    /// **The cap is the half that reasoning missed and the sweep found.** The
+    /// first version of this function checked finiteness and sign only, and
+    /// `a_hostile_weight_pair_still_yields_a_total_axis` failed on its very next
+    /// row with `Weights { code: 1.7976931348623157e308, other: … }: at(0) =
+    /// NaN`: both weights are finite and positive, so they were kept, and then
+    /// `total += weight * span` overflowed to infinity, `1.0 / ∞` gave a scale of
+    /// zero, and `∞ × 0.0` is `NaN`. Finiteness of a *weight* is not finiteness
+    /// of a weight times a file size, which is the kind of thing §11.8.1 rule 5
+    /// exists to catch — a parameter's domain reasoned about one term at a time.
+    ///
+    /// The cap is derived rather than chosen: the accumulated total is at most
+    /// `max_weight × file_size`, `file_size` is at most `u64::MAX`, and the
+    /// factor of two is headroom for the rounding in the sum. It comes out near
+    /// 4.9 × 10²⁸⁸, so no weight a plate would ever declare is within two
+    /// hundred and eighty orders of magnitude of it.
+    #[must_use]
+    pub fn sanitised(self) -> Weights {
+        #[allow(clippy::cast_precision_loss)]
+        let ceiling = f64::MAX / (2.0 * u64::MAX as f64);
+        let keep = |weight: f64| {
+            if weight.is_finite() && weight >= 0.0 {
+                weight.min(ceiling)
+            } else {
+                0.0
+            }
+        };
+        Weights {
+            code: keep(self.code),
+            other: keep(self.other),
+        }
+    }
 }
 
 /// Is this byte class "code" for the purpose of stage 1's weighting?
@@ -90,6 +157,16 @@ pub struct Weights {
 /// classes and not a taste.** Two plates that disagreed about whether a stub is
 /// code would disagree about where every byte after it lands, which is the
 /// divergence that has no visible symptom and no bound.
+///
+/// **And a predicate whose stated reason for being foundation is that its
+/// failure is invisible may not be guarded by a visible symptom**, which is what
+/// it was until review: widening it by one class left all 651 lib tests green
+/// and was caught only by the fast pixel goldens.
+/// `is_code_class_is_the_three_executable_classes_and_no_others` — the partition
+/// over every one of [`ByteClass::ALL`]'s thirteen variants — is the direct
+/// measurement of the mechanism that §11.8.1 rule 1 asks for. (Plain backticks
+/// and not a rustdoc link: a link into `#[cfg(test)]` is a target rustdoc never
+/// compiles, which is the hole review finding 7 found on the other side.)
 #[must_use]
 pub fn is_code_class(class: ByteClass) -> bool {
     matches!(
@@ -129,8 +206,18 @@ impl Axis {
     /// sidecar reaches here: an empty run list, a run list that does not cover
     /// the file, and a zero-length file all produce the identity axis over
     /// `[0, max(file_size, 1))`, which is monotone and total like any other.
+    ///
+    /// **A weight outside [`Weights`]'s domain is degenerate input too**, and it
+    /// is the one this list did not name until review pointed out that the
+    /// promotion had turned two module constants into a caller's argument
+    /// without asking what the argument may be. [`Weights::sanitised`] answers
+    /// for it: a non-finite or negative weight becomes `0.0`, so `at` stays
+    /// inside `[0, 1]`, the map stays monotone and `code_share` stays a
+    /// fraction. Both of the tree's callers declare finite positive weights, so
+    /// the guard is the identity on everything that renders.
     #[must_use]
     pub fn build(runs: &[ClassRun], file_size: u64, weights: Weights) -> Self {
+        let weights = weights.sanitised();
         let file_size = file_size.max(1);
         let mut edges = Vec::with_capacity(runs.len() + 2);
         let mut code = Vec::with_capacity(runs.len() + 1);
@@ -154,8 +241,13 @@ impl Axis {
         }
         edges.push(file_size);
 
-        // Cumulative weight, then normalised. `total` is positive because
-        // every weight is and there is at least one segment.
+        // Cumulative weight, then normalised. `total` is non-negative because
+        // both sanitised weights are and every span is, and there is at least
+        // one segment — so the `total > 0.0` test below is the whole of the
+        // degenerate case rather than an unreachable branch. This comment used
+        // to read "`total` is positive because every weight is", which was a
+        // fact about two module constants and became an unstated promise about a
+        // caller's argument the moment the weights were promoted into one.
         let mut cumulative = Vec::with_capacity(edges.len());
         let mut total = 0.0_f64;
         cumulative.push(0.0);
@@ -280,21 +372,39 @@ impl Projection {
     /// It is computed through [`hilbert::side`], not as `1 << order`, so that
     /// the lattice this struct measures in and the lattice
     /// [`hilbert::d2xy`] walks are the same one at every order — `d2xy` clamps
-    /// to [`hilbert::MAX_ORDER`] and a raw shift does not, and a shared
-    /// composer that takes the order from a caller may not have an order that
-    /// panics. At order 12, the only order anything in the tree passes, the two
-    /// spellings are the same 4,096.
+    /// to [`hilbert::MAX_ORDER`] and a raw shift does not. What a raw shift does
+    /// instead is stated correctly by [`hilbert::MAX_ORDER`]'s own comment and
+    /// was stated too weakly here: past 63 it is **"a panic in debug and
+    /// nonsense in release, and neither is an answer"**, and this crate sets no
+    /// `overflow-checks` for release, which is how the tool ships and how the
+    /// astrograph prototype is built. The accurate version is the stronger
+    /// argument for deriving the side, not the weaker one. At order 12, the only
+    /// order anything in the tree passes, the two spellings are the same 4,096.
+    ///
+    /// **The order is stored clamped**, so that [`Projection::order`] and
+    /// [`Projection::side`] always describe one lattice. Storing the caller's
+    /// raw order beside a clamped side let the pair say "order 20, side 65,536",
+    /// which is no lattice at all: `1 << 20` is not 65,536, and a caller
+    /// inverting the fold from `order()` would have divided by the wrong number.
+    /// Clamping here changes nothing for [`hilbert::d2xy`], which clamps the same
+    /// way internally, and nothing at all at order 12.
     #[must_use]
     pub fn new(order: u32, noise: Noise, warp: Curl) -> Self {
         Projection {
-            order,
+            order: order.min(hilbert::MAX_ORDER),
             side: u64::from(hilbert::side(order)),
             noise,
             warp,
         }
     }
 
-    /// The fold order this projection was built with.
+    /// The **effective** fold order: the declared one, clamped to
+    /// [`hilbert::MAX_ORDER`].
+    ///
+    /// The order the curve is actually walked at, which is the only order a
+    /// caller can use for anything. `side() == 1 << order()` holds for every
+    /// order any caller can declare, and
+    /// `the_lattice_is_the_one_the_declared_order_asks_for` asserts it.
     #[must_use]
     pub fn order(&self) -> u32 {
         self.order
@@ -304,7 +414,11 @@ impl Projection {
     ///
     /// Exposed because a caller that inverts the fold needs the same side this
     /// one folded with — asking [`hilbert::side`] again would be a second
-    /// answer to a question that already has one.
+    /// answer to a question that already has one. The astrograph prototype's
+    /// `axis_at` is that caller and calls this; it spelled `1 << FOLD_ORDER`
+    /// instead until review noticed that the file this promotion rewrote had
+    /// re-created the exact pair the promotion removed, in the exact expression
+    /// [`Projection::new`] rejects.
     #[must_use]
     pub fn side(&self) -> u64 {
         self.side
@@ -461,10 +575,20 @@ mod tests {
     /// monotone in offset**, so "position from address" holds exactly.
     ///
     /// Mutation: halving the normalising scale (`0.5 / total`) fails with
-    /// `left: 4602678819172646912, right: 4607182418800017408` — 0.5 against
-    /// 1.0 at the file's last byte, i.e. an axis that is monotone and spends
-    /// half its range, which is the half of this test's name the monotonicity
-    /// loop does not cover.
+    /// `the axis spends 0.5 of its range, not all of it` — an axis that is
+    /// monotone and spends half its range, which is the half of this test's name
+    /// the monotonicity loop does not cover.
+    ///
+    /// **That citation used to read `left: 4602678819172646912, right:
+    /// 4607182418800017408`, and re-taking it is how the branch found out that
+    /// the message is not one this test can print.** The assertion beneath it is
+    /// an `assert!` with its own format string, not an `assert_eq!`, so it has
+    /// never emitted a `left:`/`right:` pair; the bit patterns are 0.5 and 1.0
+    /// and were correct about the *arithmetic* while naming an output that does
+    /// not exist. It was carried verbatim out of the pre-promotion module, where
+    /// it was already wrong, and it is the strongest argument in this file for
+    /// review's rule that a carried citation is re-measured rather than
+    /// annotated: annotating it would have preserved it.
     ///
     /// The mutation that does *not* fire is worth recording: sorting the runs
     /// by class before accumulating — the obvious "group the code together"
@@ -610,6 +734,188 @@ mod tests {
         }
     }
 
+    /// **The class partition itself**, over every one of §3.6's thirteen
+    /// classes: three are code and ten are not.
+    ///
+    /// This module's justification for promoting the predicate is that a
+    /// disagreement about it "has no visible symptom and no bound", and until
+    /// review the predicate had no test of its own membership at all. Widening
+    /// it to `… | ByteClass::Data` left **651 passed, 0 failed** across the whole
+    /// lib suite — six foundation tests, two seam tests and the orrery's own
+    /// hundred-odd — and was caught only by the fast pixel goldens, which is a
+    /// visible symptom guarding a defect whose stated property is that it has
+    /// none. §11.8.1 rule 1 asks for a direct measurement of the mechanism;
+    /// §11.8.1 rule 2 adds that the three *positive* cases living in a leg of a
+    /// plate test named after the **weights** meant the membership guard was
+    /// credited to a different mechanism.
+    ///
+    /// Driven off [`ByteClass::ALL`] rather than a hand-written list, so a
+    /// fourteenth class arriving in `exeviz-core` fails here — with a name — until
+    /// somebody decides which side of the partition it is on. That is the case a
+    /// hand-written list would silently ignore.
+    ///
+    /// Mutation: `| ByteClass::Data` added to the predicate fails with
+    /// `Data: is_code_class says true, wanted false`. Removing `ImportStub` fails
+    /// with `ImportStub: is_code_class says false, wanted true`. Both fail here
+    /// before they reach a golden.
+    #[test]
+    fn is_code_class_is_the_three_executable_classes_and_no_others() {
+        // §3.6's three executable classes, spelled as literals rather than
+        // derived from the predicate under test.
+        let code = [
+            ByteClass::Code,
+            ByteClass::CodeUnclaimed,
+            ByteClass::ImportStub,
+        ];
+        let mut counted = 0;
+        for class in ByteClass::ALL {
+            let wanted = code.contains(&class);
+            assert_eq!(
+                is_code_class(class),
+                wanted,
+                "{class:?}: is_code_class says {}, wanted {wanted}",
+                is_code_class(class)
+            );
+            counted += 1;
+        }
+        // The population, named: thirteen classes, three of them code. A count
+        // is what turns "every variant I thought of" into "every variant".
+        assert_eq!(counted, 13, "ByteClass::ALL is no longer thirteen classes");
+        assert_eq!(
+            ByteClass::ALL.iter().filter(|c| is_code_class(**c)).count(),
+            3
+        );
+    }
+
+    /// **A weight outside [`Weights`]'s domain answers rather than diagnoses**,
+    /// and the answer keeps every promise [`Axis`] makes.
+    ///
+    /// §11.8.1 rule 5's sweep, applied to the parameter *this promotion
+    /// introduced*. The PR reasoned carefully about what making the fold order a
+    /// parameter cost and never asked the same question of the weights, which
+    /// are the other half of the same change. Measured before
+    /// [`Weights::sanitised`] existed, and this is what the sweep is against:
+    /// `{NaN, 0.34}` made [`Axis::at`] return `NaN` from a function documented
+    /// as returning `[0, 1]` and broke monotonicity; `{1.0, -0.34}` gave a
+    /// [`Axis::code_share`] of **1.515152** for a quantity documented as a
+    /// fraction.
+    ///
+    /// Mutation: dropping the `weights.sanitised()` call from [`Axis::build`]
+    /// fails with `Weights { code: 1.0, other: -0.34 }: not monotone at 1025` —
+    /// a negative weight makes the axis run *backwards* through that class's
+    /// segment, which is a sharper symptom than the out-of-range `code_share`
+    /// that review measured and the one that matters, because monotonicity is
+    /// what "position from address" means. Dropping only the `min(ceiling)` from
+    /// [`Weights::sanitised`] fails on the `f64::MAX` row with
+    /// `Weights { code: 1.7976931348623157e308, other: 1.7976931348623157e308 }:
+    /// at(0) = NaN` — which is how that row got into this sweep.
+    #[test]
+    fn a_hostile_weight_pair_still_yields_a_total_axis() {
+        let spec = runs(&[
+            (ByteClass::Code, 1_024),
+            (ByteClass::Relocation, 1_024),
+            (ByteClass::ImportStub, 512),
+        ]);
+        for weights in [
+            Weights {
+                code: 0.0,
+                other: 0.0,
+            },
+            Weights {
+                code: 0.0,
+                other: 1.0,
+            },
+            Weights {
+                code: 1.0,
+                other: 0.0,
+            },
+            Weights {
+                code: -1.0,
+                other: 0.34,
+            },
+            Weights {
+                code: 1.0,
+                other: -0.34,
+            },
+            Weights {
+                code: f64::NAN,
+                other: 0.34,
+            },
+            Weights {
+                code: 1.0,
+                other: f64::NAN,
+            },
+            Weights {
+                code: f64::INFINITY,
+                other: 0.34,
+            },
+            Weights {
+                code: f64::NEG_INFINITY,
+                other: f64::NAN,
+            },
+            Weights {
+                code: f64::MAX,
+                other: f64::MAX,
+            },
+            Weights {
+                code: f64::MIN_POSITIVE,
+                other: f64::MIN_POSITIVE,
+            },
+            TEST_WEIGHTS,
+        ] {
+            let axis = Axis::build(&spec, 2_560, weights);
+            // Every promise the type makes, on every pair.
+            let mut previous = -1.0_f64;
+            for offset in 0..=2_560 {
+                let t = axis.at(offset);
+                assert!(t.is_finite(), "{weights:?}: at({offset}) = {t}");
+                assert!((0.0..=1.0).contains(&t), "{weights:?}: at({offset}) = {t}");
+                assert!(t >= previous, "{weights:?}: not monotone at {offset}");
+                previous = t;
+            }
+            assert_eq!(axis.at(0).to_bits(), 0.0_f64.to_bits(), "{weights:?}");
+            let share = axis.code_share();
+            assert!(
+                share.is_finite() && (0.0..=1.0).contains(&share),
+                "{weights:?}: code_share {share}"
+            );
+            // The inverse stays inside the file on every pair, and answers for
+            // a hostile `t` as well.
+            for t in [0.0, 0.5, 1.0, -1.0, 2.0, f64::NAN, f64::INFINITY] {
+                assert!(axis.offset_of(t) < axis.file_size(), "{weights:?}: t={t}");
+            }
+        }
+        // The pair the sweep exists to place: a rejected weight becomes 0.0, so
+        // `{1.0, -0.34}` is `{1.0, 0.0}` — code takes the whole sky — rather than
+        // the 1.515152 it used to give.
+        let all_code = Axis::build(
+            &spec,
+            2_560,
+            Weights {
+                code: 1.0,
+                other: -0.34,
+            },
+        );
+        assert!(
+            (all_code.code_share() - 1.0).abs() < 1e-12,
+            "code share {}",
+            all_code.code_share()
+        );
+        // And a sanitised pair is the identity on everything any caller declares.
+        for weights in [
+            TEST_WEIGHTS,
+            FLAT_WEIGHTS,
+            Weights {
+                code: 1.0,
+                other: 0.34,
+            },
+        ] {
+            let kept = weights.sanitised();
+            assert_eq!(kept.code.to_bits(), weights.code.to_bits(), "{weights:?}");
+            assert_eq!(kept.other.to_bits(), weights.other.to_bits(), "{weights:?}");
+        }
+    }
+
     /// Hostile and degenerate sidecars produce an axis, not a panic (§9.6).
     #[test]
     fn a_degenerate_class_map_still_yields_a_total_axis() {
@@ -639,7 +945,10 @@ mod tests {
     /// (`r = √u, θ = 2πv`) leaves the disc and area tests passing and fails the
     /// **shear** test with `aspect 12.3, wanted under 3` — a small square near
     /// the domain's edge comes out as a long thin wedge, which is what would
-    /// smear a constellation into an arc.
+    /// smear a constellation into an arc. **Re-taken on this branch** and
+    /// reproducing to the digit: it was carried out of the pre-promotion module
+    /// while the notes claimed every carried citation but one had been
+    /// re-measured, which was two short.
     #[test]
     fn the_square_maps_onto_the_disc_without_shearing_it() {
         // Everything lands in the unit disc, corners included.
@@ -693,22 +1002,33 @@ mod tests {
     /// Mutation: replacing the Hilbert index with a raster scan
     /// (`x = index % side, y = index / side`) fails with
     /// `a 1/4096 run spans 0.9980 of the square, wanted under 0.05` — a
-    /// contiguous run of the file becomes a full-width stripe.
+    /// contiguous run of the file becomes a full-width stripe. **Re-taken on
+    /// this branch** rather than carried from the pre-promotion tree, which is
+    /// what the notes had claimed of it and had not done.
+    ///
+    /// The run's width is read off the projection rather than written beside
+    /// [`ORDER`]: `1.0 / 4_096.0` spelled here was the smallest possible
+    /// instance of the two-spellings hazard this module's headline finding is
+    /// about, sitting in the module that names the class — change `ORDER` and the
+    /// test went on passing while measuring a run of a different length.
     #[test]
     fn the_fold_keeps_a_contiguous_run_compact() {
-        let span = 1.0 / 4_096.0;
+        let projection = projection(ORDER);
+        #[allow(clippy::cast_precision_loss)]
+        let side = projection.side() as f64;
+        let span = 1.0 / side;
         let mut lo = (f64::MAX, f64::MAX);
         let mut hi = (f64::MIN, f64::MIN);
         for step in 0..=512 {
             let t = 0.37 + span * f64::from(step) / 512.0;
-            let (u, v) = projection(ORDER).fold(t, (0.5, 0.5));
+            let (u, v) = projection.fold(t, (0.5, 0.5));
             lo = (lo.0.min(u), lo.1.min(v));
             hi = (hi.0.max(u), hi.1.max(v));
         }
         let extent = (hi.0 - lo.0).max(hi.1 - lo.1);
         assert!(
             extent < 0.05,
-            "a 1/4096 run spans {extent:.4} of the square, wanted under 0.05"
+            "a 1/{side} run spans {extent:.4} of the square, wanted under 0.05"
         );
     }
 
@@ -731,6 +1051,23 @@ mod tests {
     /// order-6 curve, indexed as though the lattice were 4096 wide, land in the
     /// same cell, so the sky does not merely shrink into a corner — the fold
     /// stops separating neighbours at all.
+    ///
+    /// The pair-names-one-lattice loop has its own two mutations, and they are
+    /// the two halves of the state that used to be reachable: `side: 1_u64 <<
+    /// order.min(63)` — the raw shift, which agrees for every order ≤ 16 and
+    /// diverges above it — fails with `k=17: side 131072 against order 16`, and
+    /// storing the caller's unclamped order beside the clamped side fails with
+    /// `k=17: side 65536 against order 17`. Both are `k=17`, one step past the
+    /// curve's ceiling, which is the cheapest place either defect can show.
+    ///
+    /// **The two assertions that used to read the fields back are gone.**
+    /// `assert_eq!(projection.side(), u64::from(hilbert::side(order)))` was
+    /// literally the body of [`Projection::new`] compared with itself, inside the
+    /// one test whose subject is the one thing the promotion changed. What
+    /// replaces them relates the two accessors through an expression `new` does
+    /// *not* use — a raw shift against `hilbert::side` — so it is a cross-check
+    /// rather than a tautology, and it is the invariant that makes an
+    /// `(order, side)` pair name a lattice at all.
     #[test]
     fn the_lattice_is_the_one_the_declared_order_asks_for() {
         for order in [6_u32, 8, 11, ORDER] {
@@ -752,16 +1089,42 @@ mod tests {
                 (pitch - wanted).abs() < 1e-12,
                 "k={order}: pitch {pitch:.6}, wanted {wanted:.6}"
             );
-            assert_eq!(projection.order(), order);
-            assert_eq!(projection.side(), side);
         }
-        // An order past the curve's own ceiling clamps to it rather than
-        // panicking on the shift, which is what `1 << order` would have done
-        // the first time a caller mistyped one.
-        assert_eq!(
-            projection(hilbert::MAX_ORDER + 4).side(),
-            u64::from(hilbert::side(hilbert::MAX_ORDER))
-        );
+        // **The pair names one lattice, at every order a caller can declare.**
+        // `1 << order()` is not how `new` computes the side, so this is the
+        // invariant and not the constructor restated: it fails both for a
+        // hard-coded side and for an unclamped order stored beside a clamped
+        // side, which is the state that used to be reachable.
+        for order in [
+            0_u32,
+            1,
+            6,
+            ORDER,
+            15,
+            hilbert::MAX_ORDER,
+            17,
+            20,
+            64,
+            u32::MAX,
+        ] {
+            let projection = projection(order);
+            assert_eq!(
+                projection.side(),
+                1_u64 << projection.order(),
+                "k={order}: side {} against order {}",
+                projection.side(),
+                projection.order()
+            );
+            assert!(projection.order() <= hilbert::MAX_ORDER, "k={order}");
+        }
+        // …and the clamp lands on the curve's ceiling rather than anywhere else,
+        // asserted against literals so that nothing here is `hilbert::side`
+        // compared with itself: order 16 is a 65,536-wide lattice and every
+        // order above it is the same one.
+        assert_eq!(projection(hilbert::MAX_ORDER).side(), 65_536);
+        assert_eq!(projection(20).side(), 65_536);
+        assert_eq!(projection(20).order(), 16);
+        assert_eq!(projection(ORDER).side(), 4_096);
     }
 
     /// The composite is the four stages in the order §7.8 states them, and the

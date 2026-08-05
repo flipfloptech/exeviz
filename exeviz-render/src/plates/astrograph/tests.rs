@@ -661,8 +661,13 @@ fn the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses() {
 /// crop (the review's note 27).
 ///
 /// Mutation: `disc_at` dividing by `disc * edge * 0.9` — a 10% error in the frame's
-/// own scale, which compiles — fails with `at 512² the frame's corner sits at 1.0476
-/// of the disc radius, past the fold at 0.955`.
+/// own scale, which compiles — fails with `at 512² the frame's corner sits at 1.0455
+/// of the disc radius, past the fold at 0.955`. *(This comment said 1.0476, which is
+/// `0.5·√2/(0.75·0.9)` worked out by hand — the corner **pixel centre** is half a
+/// pixel inside the frame, so the measured ratio is 1.0455. A predicted number in a
+/// citation, in the citation written to repair a predicted citation: the review's
+/// blocker 2 one turn later, found by checking every number the clean run printed
+/// against the comment that quotes it.)*
 #[test]
 fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
     for size in [512_u32, 1_024, 2_048, 8_192] {
@@ -730,8 +735,13 @@ fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
 /// range, and the honest answer here was that the range had the wrong population
 /// under it.
 ///
-/// Mutation: `DISC_RADIUS` 0.75 → 0.80 fails with `the frame retains 0.4974 of the
-/// disc's area, not §7.16.7's 0.566`. A crop in the *other* direction cannot be
+/// Mutation, on claim 1: `DISC_RADIUS` 0.75 → 0.80 fails with `the frame retains
+/// 0.4974 of the disc's area, not §7.16.7's 0.566`. **Mutation, on claim 3** — the one
+/// the review's finding 7 says was unbound: reporting the share over a half-frame 20%
+/// too wide (`sky.stars_in_frame(0.6 / DISC_RADIUS)`, so the published number is
+/// simply wrong) fails with `the plate publishes 7083 of its stars in frame and 20 of
+/// 48 are, at the half-frame the crop draws (0.6667 disc radii)`. A crop in the
+/// *other* direction cannot be
 /// mutated at all — 0.7071 and below is refused by the compile-time assertion
 /// beside that constant, because every crop that leaves a margin also draws
 /// §7.16.3's boundary fold — which is why the sweep that chose 0.75 had a floor
@@ -1904,7 +1914,12 @@ fn the_plate_draws_in_one_pass() {
 ///
 /// Mutation: fitting the stretch to the whole sky rather than to the code region
 /// fails with `the code region occupies 0.24 of the ramp` — §7.16.2's globally
-/// stretched 19.8–25.6%, against the 55.0–81.1% the code fit buys.
+/// stretched 19.8–25.6%, against the 55.0–81.1% the code fit buys. And the review's
+/// own mutation, which nothing caught until this test was rebuilt against the axis:
+/// widening the predicate to `Code | CodeUnclaimed` fails with `the plate fits its hue
+/// stretch to 6237 of the axis and the class map's `Code` runs are 5544 of it` — a
+/// different region under the same name, which is what a report compared only with
+/// another report cannot see.
 #[test]
 fn the_hue_stretch_is_fitted_to_the_claimed_code_region() {
     let stats = stats();
@@ -2179,7 +2194,7 @@ fn patch_chroma_spread(sheet: &Pixmap) -> f64 {
 /// dither wider than the curve's own step would be inventing structure rather than
 /// spreading a step (§7.2.1 corollary 1's line between material and data).
 ///
-/// Mutation: `HUE_DITHER_QUANTA` 0.5 → 0.0 fails with `the tread's 131072 bins hold
+/// Mutation: `HUE_DITHER_QUANTA` 0.5 → 0.0 fails with `the tread's 97010 bins hold
 /// 1 distinct entropy value, so a plateau in the curve is a plateau in hue`; 0.5 →
 /// 8.0 fails with `the dither spreads a tread over 7.99 quanta, wider than the
 /// curve's own step`.

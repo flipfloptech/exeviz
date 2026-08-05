@@ -36,7 +36,7 @@
 # renders really are unchanged — is *verified* by the full-set CI leg, which runs
 # on exactly the bumps that can license this (§11.3).
 #
-# regenerated at analysis_version 6 normalization_version 1 rows 152 digest b84be90d06e3e516a59286d2efc3c8939bdad5226a9fabce2dfc9753bd5a2c79
+# regenerated at analysis_version 6 normalization_version 1 rows 163 digest 89fca3b317603686ab84410521d607794a323b66c75615525464c7c718e92102
 #
 # plate        set    size  fixture                                      blake3(rgba8)
 tapestry     fast   512   elf/elf64-x86_64-dyn.elf                     47476717b4c43576cfb529265f702965d0a0930236deb4911d46c485e6e65072
@@ -172,6 +172,17 @@ murmuration  full   512   elf/elf64-x86_64-pie-unstripped.elf          9486a027b
 murmuration  full   512   elf/elf32-i386-dyn.elf                       dae38629081c6cb74785716a7cdb548d58e259774bbdce9bb48179179c433a50
 murmuration  full   512   pe/pe32-i386.dll                             ef5d42c4c86e2dac3e153b6603d1e149ffed4bbcf780e62c6f3e3e0bba054b0f
 murmuration  full   2048  elf/elf64-x86_64-pie-unstripped.elf          679e7443b39ded67702ddbf42c1a2f8b22f114135761da99c5300d50934889e8
+astrograph   fast   512   elf/elf64-x86_64-dyn.elf                     a72a229e1035ed14f6041c62e5408fcb1dca25de2302e287bd48f5f6977ce49a
+astrograph   fast   512   elf/elf64-x86_64-codegen.elf                 a7d339b950afaa73079a78e7c8fd7153aa376f8745de1f171081f2b18ca80103
+astrograph   fast   512   elf/elf64-x86_64-sparse.elf                  80e11a55cf9b51b0ba6ae0264d4ee927a65aac94bd3f07c963f7431d7c0ed22e
+astrograph   fast   512   pe/pe64-x86_64.exe                           e430d38292f239cc4dbd4b3c181610205adcc694fe0eb6d39400baa8fc004c29
+astrograph   full   512   elf/elf64-x86_64-so.elf                      7d7a758337dd8b4f57e561e4d251a8c6c00f8547c1bbe35633fef75dd0c18d02
+astrograph   full   512   elf/elf64-x86_64-so-noentry.elf              a84f6f2c70ae6652863e5bc1a9995f66553b603c83d36b72ed56588ad2c9022e
+astrograph   full   512   elf/elf64-x86_64-static-stripped.elf         a05c7f30c5d5ec187d082f2266ef7d0b6d13adce280c8d7dfad49de366b54eda
+astrograph   full   512   elf/elf64-x86_64-pie-unstripped.elf          f4057eab7abed835f1e7a7a9a1413f3495d388b931d11fc8fde9e032da8e65b9
+astrograph   full   512   elf/elf32-i386-dyn.elf                       913c47d0beb393955972c5023740be6ecddace40e0f9cac268ec9a5c91d79a97
+astrograph   full   512   pe/pe32-i386.dll                             3b771ed9b35cea8299dcec1d5a601cfa8a66234e1cd681c8874bb1fac7a8a12e
+astrograph   full   2048  elf/elf64-x86_64-pie-unstripped.elf          034c12d2863ba917df0451b61c8765eb74cbe4a04db88b08c9dc56d54b65c1f0
 tapestry     sweep  512   elf/elf64-aarch64-dyn.elf                    2ef218b696c0ea35821d5a4063296dcaa5a187d1cf89273727a24ef99b266c0e
 tapestry     sweep  512   elf/elf64be-ppc64-exec.elf                   6bc166d59ceac4445fcb366d3008b531acab5694bac30a3159ce723d2baddc3b
 tapestry     sweep  512   elf/elf64-x86_64-codegen-rebased.elf         9aebb0e4d1203435520ca98aaa2ee9d249839539992de6d99564c2889736b42d

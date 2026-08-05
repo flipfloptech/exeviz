@@ -93,7 +93,7 @@
 # not a re-freeze — which is the false positive that rule met when `live` was
 # added.
 #
-# regenerated at rows 48 digest 80bbcfed02c58f06a39ae36b878c569be07070200ec2c73f868d930901685d63
+# regenerated at rows 52 digest c56978b5e2774dec4fb29a3c44a9d5ee0e3716540b6502087befb80089d68ddf
 #
 # plate        fixture                                             M       F%      ink%    depth  blocks  live
 tapestry     elf/elf64-x86_64-dyn.elf                        2.166   76.64   98.3015   69.128  13225  MF
@@ -144,3 +144,7 @@ murmuration  elf/elf64-x86_64-dyn.elf                        0.070   97.82    1.
 murmuration  elf/elf64-x86_64-codegen.elf                    0.070   97.90    1.3572   88.386  15376  M
 murmuration  elf/elf64-x86_64-sparse.elf                     0.083   88.30    5.3875   78.166  15376  MF
 murmuration  pe/pe64-x86_64.exe                              0.070   98.65    1.0394   80.956  15376  M
+astrograph   elf/elf64-x86_64-dyn.elf                        2.292   80.25   81.4085   69.896  15376  MF
+astrograph   elf/elf64-x86_64-codegen.elf                    2.270   84.21   78.6400   64.700  15376  MF
+astrograph   elf/elf64-x86_64-sparse.elf                     2.984   65.63   86.2745   49.660  15376  MF
+astrograph   pe/pe64-x86_64.exe                              1.951   79.64   94.8117  100.259  15376  MF

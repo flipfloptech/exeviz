@@ -1067,6 +1067,41 @@ pub struct SkyStats {
 /// budget is "per 2048², scaled by area", so "did a cap bind" is not a question
 /// about the sidecar alone.
 ///
+/// §7.16.1's **cross-plate registration surface**: where this plate's stages 1,
+/// 2 and 4 put a set of file offsets, before the warp.
+///
+/// **Added by PR 33c and it moves no pixel**: it is a second caller of
+/// [`project::axis`] and [`project::projection`], both of which the plate's own
+/// render path already uses at the same two numbers, and nothing about this
+/// plate's picture is decided here.
+///
+/// It exists because §7.16.1 makes the astrograph's arrival turn `place_unwarped`
+/// from scaffolding into API — "it is the map this section's own cross-plate
+/// registration test compares between two plates" — and because §7.2.6 forbids
+/// either plate from reaching into the other, so the comparison is made from
+/// outside both and both have to offer it. The astrograph's counterpart is
+/// `astrograph::unwarped_placements` and
+/// `exeviz-render/tests/sky_registration.rs` asserts the two agree bit for bit.
+///
+/// The warp's field is deliberately not an argument: stages 1, 2 and 4 do not
+/// read it, which is exactly why the two plates can agree here while drawing
+/// independent flows (§6.1, §7.16.1).
+///
+/// `probes` is `(file offset, sub-cell jitter)`.
+#[must_use]
+pub fn unwarped_placements(
+    runs: &[exeviz_core::features::ClassRun],
+    file_size: u64,
+    probes: &[(u64, (f64, f64))],
+) -> Vec<(f64, f64)> {
+    let axis = project::axis(runs, file_size);
+    let projection = project::projection(Noise::from_u64(0), WARP);
+    probes
+        .iter()
+        .map(|(offset, jitter)| projection.place_unwarped(axis.at(*offset), *jitter))
+        .collect()
+}
+
 /// # Errors
 /// As [`Plate::render`]: a sidecar field that is present but unusable.
 pub fn describe(features: &Features, opts: &RenderOpts) -> Result<SkyStats, RenderError> {

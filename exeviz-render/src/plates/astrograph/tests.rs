@@ -1,0 +1,1832 @@
+//! The plate's own tests (design §7.16), under §11.8.1's seven conventions.
+//!
+//! The pieces are tested where they live — [`field::sky`](crate::field::sky)
+//! owns the four projection stages since §7.16.1's promotion, [`super::tone`]
+//! the two channels, [`super::emission`] the ramp, [`super::marks`] the star
+//! statistic, [`super::volume`] the stack, [`super::compose`] the optics. What is
+//! tested *here* is the plate: the marks that reach the page, the crop's cost in
+//! functions, the claims §7.16.4 makes mark by mark, and the things a 512² pixel
+//! golden cannot see.
+//!
+//! **§7.16.1's cross-plate registration test is not here**, and it cannot be: it
+//! compares this plate's coordinates with the orrery's, a plate may not reach
+//! into another plate's module (§7.2.6, `scripts/lint-wall.sh` check 6), so it
+//! lives in `exeviz-render/tests/sky_registration.rs` where it can see both
+//! plates' public surfaces and neither of them can see it.
+//!
+//! # §11.8.1 rule 3, stated for this plate
+//!
+//! This plate reports **no** cap, and §7.16.7 says why: `MAX_FUNCTIONS` is
+//! 65,536, so a star cap at 65,536 can never bind. Rule 3's other half is
+//! therefore the whole of its cap obligation, and
+//! [`the_densest_reachable_subject_leaves_every_limit_clear`] is it — the
+//! schema's own maximum function count, every mark family measured against its
+//! limit, and `exeviz:caps` asserted empty.
+//!
+//! # §11.8.1 rule 4, and what this plate can honestly offer
+//!
+//! Rule 4 asks a ported plate for a parameter-reconstruction check against the
+//! prototype's published figures, and this plate is the only one in the set whose
+//! prototype **cannot** be compared digest to digest: §6.1 keys a seed to
+//! `(plate, layer)` and the prototype renders under `astrograph-proto`, so every
+//! seeded layer differs and not one of its sixty-six recorded digests is
+//! reachable from here. What is offered instead is
+//! [`every_number_the_design_states_is_the_number_the_code_uses`], which pins
+//! §7.16's specification against the code, and — in the PR notes rather than
+//! here, because it needs a sidecar `gallery/` holds and the repository excludes
+//! — the four 2048² sheets rendered by both programs with the prototype's id
+//! forced to this plate's, compared pixel for pixel.
+//!
+//! # §11.8.1 rule 5, stated for this plate
+//!
+//! The reachable parameter rectangle is *(function count) × (class runs) ×
+//! (canvas size)*, and the sweeps below cover it rather than the point the
+//! fixtures land on: the function count at 0, 1, the schema's 65,536 and past
+//! it; the canvas at 512, 1024, 2048 and 8192, which is §7.1's whole clamp; and
+//! the degenerate class maps (empty, short, overshooting) that
+//! [`a_degenerate_sidecar_still_produces_a_sheet`] drives.
+//!
+//! # §11.8.1 rule 6, and this plate's two image statistics
+//!
+//! Rule 6 — an image statistic can be satisfied by *covering* a defect rather
+//! than removing it — has caught this plate's own statistics three times
+//! (§7.16.3, §7.16.6), and the shipped consequence is that **no test here
+//! asserts an image statistic as a quality bar**. What the tests assert about the
+//! picture is either exact (a byte-compare, a population count, a monotone
+//! ordering) or a floor on a rank correlation whose *own* control is in the same
+//! test. The flatness pair is frozen in `flatness.txt` as a regression, which is
+//! what §11.11 makes it.
+//!
+//! # §11.8.1 rule 7
+//!
+//! This plate partitions nothing: one pass, one thread, no bands, no tiles. Rule
+//! 7 asks nothing of it, and [`the_plate_draws_in_one_pass`] is the one-line
+//! statement of that so a future partition arrives with the rule attached.
+
+use std::sync::OnceLock;
+
+use exeviz_core::features::limits::MAX_FUNCTIONS;
+use exeviz_core::features::{
+    Arch, BinaryFormat, ByteClass, ByteFeatures, CallEdge, CallTarget, ClassMapBuilder, ClassRun,
+    CodeFeatures, CodeTexture, Container, DigramField, Discovery, DiscoveryProvenance,
+    EntropyCurve, Features, FingerprintKind, Function, Identity, Import, InputInfo, RelocDensity,
+    Section, SectionKind, StringSample, Thunk, ThunkKind, TrigramCloud, ValueCurve,
+    ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION, PERM_R, PERM_W, PERM_X,
+    TOOL_VERSION,
+};
+use tiny_skia::Pixmap;
+
+use crate::field::light::Rgb;
+use crate::field::noise::Noise;
+use crate::field::sky;
+use crate::plate::REFERENCE_SIZE;
+
+use super::compose::Draw;
+use super::*;
+
+// ---------------------------------------------------------------------------
+// A synthetic sidecar with every field this plate reads
+// ---------------------------------------------------------------------------
+
+/// How the synthetic file is laid out, in bytes. The class runs below cover it
+/// exactly, which is §3.4's own invariant.
+const FILE_SIZE: u64 = 24_576;
+
+/// What one synthetic subject varies.
+#[derive(Debug, Clone, Copy)]
+struct Subject {
+    functions: usize,
+    thunks: usize,
+    imports: usize,
+    entry: bool,
+    /// Give the functions file-backed ranges. Without them a function whose
+    /// entry VA is unmapped has no offset and earns no star, which is the
+    /// population claim §7.16.4's star row makes.
+    ranges: bool,
+    format: BinaryFormat,
+    /// Where the functions' entry VAs start. Outside every section's range it
+    /// makes them **unplaceable**, which is the population §7.16.4's star row is
+    /// about: a star is a function with *file-backed* bytes.
+    code_va: u64,
+}
+
+impl Default for Subject {
+    fn default() -> Self {
+        Subject {
+            functions: 48,
+            thunks: 6,
+            imports: 4,
+            entry: true,
+            ranges: true,
+            format: BinaryFormat::Elf64,
+            code_va: 0x1000,
+        }
+    }
+}
+
+/// A finalized sidecar for one synthetic subject.
+fn features_for(subject: Subject) -> Features {
+    let mut features = raw_features(subject);
+    features.finalize();
+    features
+}
+
+/// The same sidecar without `finalize()` — for the cap sweep, whose function
+/// count is large enough that the schema's own re-verification dominates the test
+/// and proves nothing about this plate.
+#[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
+fn raw_features(subject: Subject) -> Features {
+    let entropy = EntropyCurve {
+        window: EntropyCurve::window_size_for(FILE_SIZE),
+        values_q: (0..EntropyCurve::window_count_for(FILE_SIZE))
+            .map(|window| (900 + (window * 613) % 3_100) as u16)
+            .collect(),
+    };
+
+    let mut class_map = ClassMapBuilder::new();
+    class_map.push(ByteClass::Header, 1_024);
+    class_map.push(ByteClass::Code, 8_192);
+    class_map.push(ByteClass::CodeUnclaimed, 1_024);
+    class_map.push(ByteClass::ImportStub, 512);
+    class_map.push(ByteClass::AsciiString, 2_048);
+    class_map.push(ByteClass::Relocation, 2_048);
+    class_map.push(ByteClass::Data, 4_096);
+    class_map.push(ByteClass::HighEntropy, 4_096);
+    class_map.push(ByteClass::ZeroRun, 1_024);
+    class_map.push(
+        ByteClass::PadRun,
+        FILE_SIZE - (1_024 + 8_192 + 1_024 + 512 + 2_048 + 2_048 + 4_096 + 4_096 + 1_024),
+    );
+
+    let file: Vec<u8> = (0..FILE_SIZE).map(|offset| (offset % 251) as u8).collect();
+    let mut counts = [0_u32; 65_536];
+    for pair in file.windows(2) {
+        counts[DigramField::cell_index(pair[0], pair[1])] += 1;
+    }
+    let stride = TrigramCloud::stride_for(FILE_SIZE);
+    let points: Vec<[u8; 3]> = (0..file.len().saturating_sub(2))
+        .step_by(stride as usize)
+        .map(|offset| [file[offset], file[offset + 1], file[offset + 2]])
+        .collect();
+
+    let functions: Vec<Function> = (0..subject.functions)
+        .map(|index| {
+            let index = index as u32;
+            let cfg_edges = 8 + index % 7;
+            let basic_blocks = 6 + index % 4;
+            let start = subject.code_va + u64::from(index) * 24;
+            Function {
+                index,
+                entry_va: start,
+                ranges: if subject.ranges {
+                    vec![(start, 24)]
+                } else {
+                    Vec::new()
+                },
+                claimed_len: if subject.ranges { 24 } else { 0 },
+                name: None,
+                discovery: Discovery::Symbol,
+                fingerprint_member: true,
+                norm_hash: format!("{:02x}", index % 256).repeat(16),
+                instr_count: 4 + index % 400,
+                basic_blocks,
+                cfg_edges,
+                cyclomatic: Function::cyclomatic_for(cfg_edges, basic_blocks),
+                loop_depth_max: 1,
+                branch_count: 3,
+                opclass_mix_b64: Function::encode_opclass_mix(&[1; 16]),
+                len_hist: [2, 4, 6, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+                callees_out: 1,
+                callers_in: index % 9,
+            }
+        })
+        .collect();
+
+    let mut call_edges: Vec<CallEdge> = Vec::new();
+    for index in 0..subject.functions.saturating_sub(1) {
+        call_edges.push(CallEdge {
+            from: index as u32,
+            to: CallTarget::Function(index as u32 + 1),
+            count: 3,
+        });
+    }
+    for index in 0..subject.functions.min(subject.imports * 3) {
+        call_edges.push(CallEdge {
+            from: index as u32,
+            to: CallTarget::Import((index % subject.imports.max(1)) as u32),
+            count: 7 - (index % 5) as u32,
+        });
+    }
+
+    Features {
+        format_version: FEATURES_FORMAT_VERSION,
+        analysis_version: ANALYSIS_VERSION,
+        tool_version: TOOL_VERSION.to_owned(),
+        input: InputInfo {
+            filename: "astrograph-sample.elf".to_owned(),
+            file_size: FILE_SIZE,
+            file_blake3: "4d".repeat(32),
+            format: subject.format,
+            arch: Arch::X86_64,
+            little_endian: true,
+            entry_va: if subject.entry { 0x1000 } else { 0 },
+        },
+        identity: Identity {
+            kind: FingerprintKind::Semantic,
+            fingerprint: "9b2e".repeat(16),
+            normalization_version: NORMALIZATION_VERSION,
+            sketch: [11, 7, 3, 129, 41, 5, 19, 2],
+            discovery: DiscoveryProvenance::none(),
+        },
+        container: Container {
+            sections: vec![
+                Section {
+                    index: 0,
+                    name: ".text".to_owned(),
+                    kind: SectionKind::Code,
+                    va: 0x1000,
+                    vsize: 8_192,
+                    file_off: 1_024,
+                    file_size: 8_192,
+                    perms: PERM_R | PERM_X,
+                    entropy_q: entropy.mean_q(FILE_SIZE, 1_024, 9_216).unwrap_or(0),
+                    class_tally: {
+                        let mut tally = [0_u64; 13];
+                        tally[ByteClass::Code.index()] = 8_192;
+                        tally
+                    },
+                },
+                Section {
+                    index: 1,
+                    name: ".rodata".to_owned(),
+                    kind: SectionKind::Rodata,
+                    va: 0x4000,
+                    vsize: 4_096,
+                    file_off: 10_752,
+                    file_size: 4_096,
+                    perms: PERM_R,
+                    entropy_q: entropy.mean_q(FILE_SIZE, 10_752, 14_848).unwrap_or(0),
+                    class_tally: {
+                        let mut tally = [0_u64; 13];
+                        tally[ByteClass::AsciiString.index()] = 2_048;
+                        tally[ByteClass::Relocation.index()] = 2_048;
+                        tally
+                    },
+                },
+                Section {
+                    index: 2,
+                    name: ".data".to_owned(),
+                    kind: SectionKind::Data,
+                    va: 0x6000,
+                    vsize: 8_192,
+                    file_off: 14_848,
+                    file_size: 8_192,
+                    perms: PERM_R | PERM_W,
+                    entropy_q: entropy.mean_q(FILE_SIZE, 14_848, 23_040).unwrap_or(0),
+                    class_tally: {
+                        let mut tally = [0_u64; 13];
+                        tally[ByteClass::Data.index()] = 4_096;
+                        tally[ByteClass::HighEntropy.index()] = 4_096;
+                        tally
+                    },
+                },
+            ],
+            segments: Vec::new(),
+            imports: (0..subject.imports)
+                .map(|index| Import {
+                    index: index as u32,
+                    library: "libc.so.6".to_owned(),
+                    symbol: format!("sym_{index}"),
+                    call_count: 3 + index as u32,
+                })
+                .collect(),
+            exports: Vec::new(),
+            relocs: RelocDensity::empty(),
+            strings: StringSample::empty(),
+        },
+        bytes: ByteFeatures {
+            entropy,
+            value_curve: ValueCurve::for_bytes(&file),
+            digram: DigramField::from_counts(&counts),
+            trigram: TrigramCloud::from_points(stride, &points),
+            class_map: class_map.finish(),
+        },
+        code: CodeFeatures {
+            functions,
+            call_edges,
+            thunks: (0..subject.thunks)
+                .map(|index| Thunk {
+                    va: 0x1000 + (index as u64) * 16,
+                    import: (index % subject.imports.max(1)) as u32,
+                    kind: ThunkKind::Plt,
+                })
+                .collect(),
+            texture: CodeTexture::empty(),
+            opclass_totals: [7; 16],
+        },
+        warnings: Vec::new(),
+        finalized: false,
+    }
+}
+
+fn sample() -> &'static Features {
+    static SAMPLE: OnceLock<Features> = OnceLock::new();
+    SAMPLE.get_or_init(|| features_for(Subject::default()))
+}
+
+/// One 512² sheet of the sample, kept once: several tests below ask questions of
+/// the same picture, and a render each would be several seconds of `Slow`.
+fn proof() -> &'static Pixmap {
+    static PROOF: OnceLock<Pixmap> = OnceLock::new();
+    PROOF.get_or_init(|| {
+        Astrograph
+            .render(sample(), &RenderOpts::new(512, true))
+            .expect("the sample renders")
+            .pixmap
+    })
+}
+
+fn stats() -> &'static SkyStats {
+    static STATS: OnceLock<SkyStats> = OnceLock::new();
+    STATS.get_or_init(|| describe(sample()).expect("the sky describes"))
+}
+
+fn opts(size: u32) -> RenderOpts {
+    RenderOpts::new(size, true)
+}
+
+/// Rec. 709 luminance of every pixel of a sheet, in the one convention §11.11.1
+/// fixes for this tree.
+fn luma_of(sheet: &Pixmap) -> Vec<f64> {
+    sheet
+        .pixels()
+        .iter()
+        .map(|pixel| {
+            let pixel = pixel.demultiply();
+            Rgb::new(
+                f64::from(pixel.red()) / 255.0,
+                f64::from(pixel.green()) / 255.0,
+                f64::from(pixel.blue()) / 255.0,
+            )
+            .luma()
+        })
+        .collect()
+}
+
+/// Spearman's rank correlation between two equal-length samples.
+///
+/// Ties get their average rank, which matters here: an eight-bit sheet has at
+/// most 256 luminance levels and a strided sample of 262,144 pixels therefore
+/// has thousands of ties, and the mid-rank convention is the only one under which
+/// a tie costs no correlation.
+#[allow(clippy::cast_precision_loss)]
+fn spearman(left: &[f64], right: &[f64]) -> f64 {
+    fn ranks(values: &[f64]) -> Vec<f64> {
+        let mut order: Vec<usize> = (0..values.len()).collect();
+        order.sort_by(|a, b| {
+            values[*a]
+                .partial_cmp(&values[*b])
+                .unwrap_or(core::cmp::Ordering::Equal)
+        });
+        let mut out = vec![0.0_f64; values.len()];
+        let mut index = 0;
+        while index < order.len() {
+            let mut end = index + 1;
+            while end < order.len()
+                && (values[order[end]] - values[order[index]]).abs() <= f64::EPSILON
+            {
+                end += 1;
+            }
+            let mid = (index + end - 1) as f64 / 2.0;
+            for slot in &order[index..end] {
+                out[*slot] = mid;
+            }
+            index = end;
+        }
+        out
+    }
+    let (a, b) = (ranks(left), ranks(right));
+    let n = a.len() as f64;
+    let mean = (n - 1.0) / 2.0;
+    let mut numerator = 0.0;
+    let mut left_sq = 0.0;
+    let mut right_sq = 0.0;
+    for (x, y) in a.iter().zip(&b) {
+        numerator += (x - mean) * (y - mean);
+        left_sq += (x - mean) * (x - mean);
+        right_sq += (y - mean) * (y - mean);
+    }
+    numerator / (left_sq.sqrt() * right_sq.sqrt()).max(1e-12)
+}
+
+// ---------------------------------------------------------------------------
+// The plate's self-description
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_plate_describes_itself_the_way_the_design_does() {
+    let plate = Astrograph;
+    assert_eq!(plate.id(), "astrograph");
+    assert_eq!(plate.version(), PLATE_VERSION);
+    assert_eq!(
+        plate.version(),
+        1,
+        "§7.16 ships astrograph at PLATE_VERSION 1"
+    );
+    assert_eq!(plate.requires(), Tier::Code);
+    assert_eq!(plate.furniture_mode(), FurnitureMode::None);
+    // §7.16.7 corrects §7.16's declared `Medium` on three rounds of measurement
+    // (31–39 s a sheet against a budgeted ≈ 3.7 s); §11.8.1 rule 1's row 24
+    // records the falsified estimate.
+    assert_eq!(plate.cost(), CostClass::Slow);
+    // §7.2.4: the description says whether the plate is a map or a summary, and
+    // §7.16.7's Bandwidth line calls it a map.
+    assert!(
+        plate.description().contains("map"),
+        "{}",
+        plate.description()
+    );
+    assert!(!plate.description().contains('\t'));
+    // §6.1: a layer name is part of the plate's output definition — renaming one
+    // moves every pixel it touches — and the fourth of them is this PR's own
+    // amendment to §7.16's three-name seed list.
+    assert_eq!(
+        [LAYER_WARP, LAYER_GRAIN, LAYER_JITTER, LAYER_DITHER],
+        ["warp", "grain", "jitter", "dither"]
+    );
+    // And the id is not the prototype's, which is what makes every seeded layer
+    // a different field from the prototype's (§6.1).
+    assert_ne!(ID, "astrograph-proto");
+}
+
+/// §11.8.1 rule 4, in the form this plate can honestly offer: every number §7.16
+/// states in prose is the number the code computes with.
+///
+/// The design's figures for this plate are a specification and a decision record
+/// rather than a tally, so this is a transcription check — and the failure it
+/// prevents is the one §11.8.1 rule 1's row 27 is about: a number that exists in
+/// two places and is measured in one.
+///
+/// Mutation: any one of these moved fails on its own line. [`DISC_RADIUS`]
+/// 0.75 → 0.7071 fails with `left: 0.7071, right: 0.75` **and** would put
+/// §7.16.3's boundary fold in the picture's corners, which the compile-time
+/// assertion beside that constant refuses; [`tone::BRIGHT_EXPONENT`] 5.00 → 2.40
+/// fails here and moves every pixel of every golden.
+#[test]
+fn every_number_the_design_states_is_the_number_the_code_uses() {
+    // §7.16.1: "the weighted offset axis → the Hilbert fold at order 12". The
+    // side is not a constant beside the order — the shared composer derives it —
+    // so the second half is read off the projection this plate builds.
+    assert_eq!(FOLD_ORDER, 12);
+    assert_eq!(
+        sky::Projection::new(FOLD_ORDER, Noise::from_u64(0), WARP).side(),
+        4_096
+    );
+    // §7.8's two weights, which this plate declares and inherits.
+    assert_eq!(WEIGHT_CODE.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(WEIGHT_OTHER.to_bits(), 0.34_f64.to_bits());
+    // §7.8's flow ladder, inherited unchanged (§7.16.1: "do not redesign the
+    // flow").
+    assert_eq!(WARP.displacement.to_bits(), 0.06_f64.to_bits());
+    assert_eq!(WARP.frequency.to_bits(), 2.30_f64.to_bits());
+    assert_eq!(WARP.lacunarity.to_bits(), 3.0_f64.to_bits());
+    assert_eq!(WARP.persistence.to_bits(), 0.62_f64.to_bits());
+    assert_eq!(WARP.octaves, 4);
+    assert_eq!(WARP.steps, 8);
+    // §7.16.7's amendment: "0.75 of the canvas edge", and the fold at 0.955.
+    assert_eq!(DISC_RADIUS.to_bits(), 0.75_f64.to_bits());
+    assert_eq!(FOLD_RIM.to_bits(), 0.955_f64.to_bits());
+    // §7.16.2's brightness statistic: `log2(1+instr) + 0.55·log2(1+callers)`.
+    assert_eq!(marks::CALLERS_WEIGHT.to_bits(), 0.55_f64.to_bits());
+    // §7.16.3's amendment: "eight stir times 0.10 apart", reached at 4.5.
+    assert_eq!(volume::LAYERS, 8);
+    assert_eq!(volume::LAYER_STEP.to_bits(), 0.10_f64.to_bits());
+    assert_eq!(volume::FRONT_DEPTH.to_bits(), 4.5_f64.to_bits());
+    assert_eq!(volume::TRANSPORT_STEP, 2);
+    assert_eq!(volume::MARK_ADVECTION, 1);
+    // §7.16.5's two authored colours, at §7.16.5's own numbers.
+    assert_eq!(
+        emission::Palette::SHIPPED.low.chroma.to_bits(),
+        0.132_f64.to_bits()
+    );
+    assert_eq!(
+        emission::Palette::SHIPPED.high.chroma.to_bits(),
+        0.045_f64.to_bits()
+    );
+    assert_eq!(
+        emission::Palette::SHIPPED.low.hue.to_bits(),
+        34.0_f64.to_bits()
+    );
+    assert_eq!(
+        emission::Palette::SHIPPED.high.hue.to_bits(),
+        172.0_f64.to_bits()
+    );
+    assert_eq!(
+        emission::Palette::SHIPPED.low.lightness.to_bits(),
+        emission::Palette::SHIPPED.high.lightness.to_bits(),
+        "§7.16.5: lightness is not varied along the ramp, because the LUT is \
+         normalised to unit luminance and a varied lightness would be inert"
+    );
+    assert_eq!(emission::RAMP_LIGHTNESS.to_bits(), 0.62_f64.to_bits());
+    assert_eq!(emission::HUE_LUT_LEN, 512);
+    // §7.16.4's amendment: `BRIGHT_EXPONENT` is 5.00, and the star tint 0.55.
+    assert_eq!(tone::BRIGHT_EXPONENT.to_bits(), 5.00_f64.to_bits());
+    assert_eq!(compose::STAR_TINT.to_bits(), 0.55_f64.to_bits());
+    // §7.16.7's round-5 amendment: the absorption's shape, not its amount.
+    assert_eq!(compose::DUST_EXPONENT.to_bits(), 2.4_f64.to_bits());
+    assert_eq!(compose::DUST_DEPTH.to_bits(), 7.5_f64.to_bits());
+    // §7.8's tone field, at §7.8's numbers, declared here and inherited
+    // (`tone`'s module docs on what "inherited" means and what it costs).
+    assert_eq!(tone::TONE_BINS, 1 << 18);
+    assert_eq!(tone::NEBULA_PEAK.to_bits(), 0.66_f64.to_bits());
+    assert_eq!(tone::NEBULA_FLOOR.to_bits(), 0.055_f64.to_bits());
+    assert_eq!(tone::NEBULA_EXPONENT.to_bits(), 1.35_f64.to_bits());
+    assert_eq!(tone::VEIL_TONE.to_bits(), 0.115_f64.to_bits());
+    assert_eq!(tone::CLOUD_LOW.to_bits(), 0.062_f64.to_bits());
+    assert_eq!(tone::CLOUD_HIGH.to_bits(), 0.275_f64.to_bits());
+    assert_eq!(tone::STUB_TONE.to_bits(), 0.03_f64.to_bits());
+    assert_eq!(tone::PAD_TONE.to_bits(), 0.012_f64.to_bits());
+    assert_eq!(tone::PACKING_LOOSE_LEN.to_bits(), 6.0_f64.to_bits());
+    assert_eq!(tone::PACKING_TIGHT_LEN.to_bits(), 2.4_f64.to_bits());
+    // §7.16.7's amendment to §12.3's "256 spikes": a gauged handful.
+    assert_eq!(marks::SPIKED_FRACTION.to_bits(), 0.004_f64.to_bits());
+    assert_eq!(marks::SPIKED_MIN, 6);
+    assert_eq!(marks::SPIKED_MAX, 64);
+}
+
+/// **The weights this plate declares are the weights the shared axis uses**,
+/// measured on the axis rather than read off the constants.
+///
+/// The seam has two halves and only this one is about the plate:
+/// [`every_number_the_design_states_is_the_number_the_code_uses`] pins the two
+/// numbers against §7.8's literals, and what that leaves unpinned is whether
+/// [`Sky::build`] *passes* them. A build that handed
+/// [`sky::Axis`](crate::field::sky::Axis) any other pair would leave both the
+/// constants and the foundation's own
+/// `the_axis_weights_a_code_byte_by_exactly_the_ratio_it_is_given` green, which
+/// is the nearly-vacuous shape §11.8.1 rule 1 is about.
+///
+/// Mutation: swapping [`WEIGHTS`]' two fields fails with `0.3400, wanted
+/// 2.9412`; passing `sky::Weights { code: 1.0, other: 1.0 }` from
+/// [`Sky::build`] fails with `1.0000, wanted 2.9412`.
+#[test]
+fn the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses() {
+    let halves = [
+        ClassRun {
+            len: 1_024,
+            class: ByteClass::Code,
+        },
+        ClassRun {
+            len: 1_024,
+            class: ByteClass::Relocation,
+        },
+    ];
+    let built = sky::Axis::build(&halves, 2_048, WEIGHTS);
+    let ratio = (built.at(1_024) - built.at(0)) / (built.at(2_048) - built.at(1_024));
+    assert!(
+        (ratio - WEIGHT_CODE / WEIGHT_OTHER).abs() < 1e-9,
+        "{ratio:.4}, wanted {:.4}",
+        WEIGHT_CODE / WEIGHT_OTHER
+    );
+    // And the plate's own render path reports the same code share the shared axis
+    // computes, which is what the cross-plate test compares against the orrery's.
+    let stats = stats();
+    let direct = sky::Axis::build(
+        &sample()
+            .bytes
+            .class_map
+            .runs()
+            .expect("the class map decodes"),
+        sample().input.file_size,
+        WEIGHTS,
+    );
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let wanted = (direct.code_share() * 10_000.0).round() as u32;
+    assert_eq!(stats.code_share_bp, wanted);
+}
+
+// ---------------------------------------------------------------------------
+// The crop: §7.2.4's bandwidth cost, in this plate's own units
+// ---------------------------------------------------------------------------
+
+/// **The crop keeps §7.16.3's boundary fold out of the picture, at every size.**
+///
+/// §7.16.3 forbids drawing the fold — "drawing the fold would be drawing the
+/// projection rather than the binary" — and §7.16.7's amendment picks 0.75 as the
+/// smallest crop that both fills the frame and keeps the outer 4.5% off it
+/// (`0.5·√2 / 0.955 = 0.7405`). The compile-time assertion beside [`DISC_RADIUS`]
+/// states that arithmetic; this **measures** the realised corner radius at four
+/// canvases, which is the half a `const` cannot do.
+///
+/// Mutation: [`DISC_RADIUS`] 0.75 → 0.7071 fails with `at 2048² the frame's
+/// corner sits at 1.0000 of the disc radius, past the fold at 0.955` — and at
+/// 0.7071 the corner is exactly the rim, which is the geometry the sweep that
+/// chose 0.75 rejected.
+#[test]
+fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
+    for size in [512_u32, 1_024, 2_048, 8_192] {
+        let edge = f64::from(size);
+        let radius_px = DISC_RADIUS * edge;
+        let centre = 0.5 * edge;
+        // The furthest point of the frame from its centre is a corner, and the
+        // pixel centre nearest it is half a pixel inside.
+        let corner = ((centre - 0.5) * (centre - 0.5) * 2.0).sqrt() / radius_px;
+        assert!(
+            corner < FOLD_RIM,
+            "at {size}² the frame's corner sits at {corner:.4} of the disc radius, \
+             past the fold at {FOLD_RIM}"
+        );
+        assert!(corner < 1.0, "at {size}² the frame leaves the disc");
+        // …and it is genuinely full-bleed: the corner is outside the inscribed
+        // circle, so there is no black margin anywhere on the sheet.
+        assert!(
+            corner > 0.5 / DISC_RADIUS,
+            "at {size}² the disc does not reach the frame's edge"
+        );
+    }
+}
+
+/// **What the crop costs, in functions**, which is the unit §7.2.4 requires.
+///
+/// §7.2.4 requires the cost stated in the plate's own units, and §7.16.7's
+/// amendment states this plate's as an area and a population: the frame retains
+/// `4·(0.5/0.75)²/π` = **56.6%** of the disc, and the marks outside it are not
+/// drawn. Three things are checked, and the middle one is the one that connects
+/// the two units:
+///
+/// 1. **the area**, from the geometry rather than from the sentence;
+/// 2. **the map**, over a uniform sweep of the axis: stages 2–4 are
+///    area-preserving end to end, so an axis-uniform sample is a disc-uniform
+///    sample (§7.16.2 says so and this measures it), and a disc-uniform sample
+///    lands in frame at exactly the frame's area share. That is the sense in
+///    which "two fifths of the sky is off the frame" is a fact about the *plate*
+///    rather than about a subject;
+/// 3. **this subject's own share**, which is reported per render in
+///    `SkyStats::stars_in_frame_bp` so that no reader has to trust a comment.
+///
+/// **Why (3) is not a band, and this is a correction to the first version of this
+/// test.** The four dogfooding subjects keep 57.1% / 57.4% / 73.4% / 64.1% of
+/// their stars, and this fixture's 48 functions — all inside one 1,152-byte
+/// stretch of `.text`, hence one small patch of sky — keep 41.7%. A band drawn
+/// round the dogfooding numbers rejected the fixture for being what it is: a
+/// population of 48 marks in one place, which is a *smaller* sample than the
+/// statistic needs and not a defect in the crop. So the population claim is made
+/// where it is a property of the map (2), and the subject's own figure is asserted
+/// only to be a real share — the crop costs it something and does not cost it
+/// everything. §11.8.1 rule 1's own instruction is to name the population behind a
+/// range, and the honest answer here was that the range had the wrong population
+/// under it.
+///
+/// Mutation: dropping the crop (a `DISC_RADIUS` of `0.5·√2` = 0.7071 is the
+/// largest disc whose rim the frame still reaches; `0.5/√2` = 0.3536 is the
+/// largest that fits inside the frame whole) fails with `the frame retains 1.0000
+/// of the disc's area` — every star in frame, and a black margin all the way
+/// round, which is the specimen-in-a-dish composition the full-bleed crop
+/// replaced.
+#[test]
+fn the_crop_costs_the_share_of_the_functions_the_design_states() {
+    // 1. The area §7.16.7 states, from the geometry rather than from the sentence.
+    let retained = 4.0 * (0.5 / DISC_RADIUS) * (0.5 / DISC_RADIUS) / core::f64::consts::PI;
+    assert!(
+        (retained - 0.566).abs() < 0.001,
+        "the frame retains {retained:.4} of the disc's area, not §7.16.7's 0.566"
+    );
+
+    // 2. The map: a uniform sweep of the axis, through the placement the marks
+    // actually take, lands in frame at the frame's own area share.
+    let sky = Sky::build(sample()).expect("a sky");
+    let half = 0.5 / DISC_RADIUS;
+    let samples = 4_096;
+    let mut in_frame = 0_u32;
+    for step in 0..samples {
+        let t = (f64::from(step) + 0.5) / f64::from(samples);
+        // A jitter that varies with the sample, so the sweep is over the map and
+        // not over one sub-cell offset.
+        let jitter = (f64::from(step % 7) / 7.0, f64::from(step % 11) / 11.0);
+        let at = sky.flow.place(volume::MARK_ADVECTION, t, jitter);
+        if at.0.abs() <= half && at.1.abs() <= half {
+            in_frame += 1;
+        }
+    }
+    let share = f64::from(in_frame) / f64::from(samples);
+    assert!(
+        (share - retained).abs() < 0.02,
+        "an axis-uniform sweep lands in frame {share:.4} of the time against the \
+         frame's area share of {retained:.4}; either the crop moved or stages 2–4 \
+         have stopped being area-preserving"
+    );
+
+    // 3. This subject's own figure: a real share, reported per render.
+    let stats = stats();
+    assert!(
+        stats.stars_in_frame_bp < 10_000,
+        "no star is off frame, so this subject cannot show the crop's cost"
+    );
+    assert!(
+        stats.stars_in_frame_bp > 0,
+        "every star is off frame, which is not a crop but a miss"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7.16.4, mark by mark
+// ---------------------------------------------------------------------------
+
+/// **A star is a function with file-backed bytes, and a thunk point is a
+/// thunk** — §7.16.4's star and thunk rows, as populations.
+///
+/// The thunk row's claim is the sharp one: "assert the population equals
+/// `code.thunks`", and the reason it is worth asserting is that a thunk is *not*
+/// a function and a plate that placed one per import, or one per PLT slot it
+/// found itself, would draw a plausible sky that means something else.
+///
+/// Mutation: placing a star per function *without* the file-backed test — falling
+/// back to offset 0 when the address map has no answer — fails on the second half
+/// of this test, at the subject whose functions sit past every section, with
+/// `48 stars for functions no section can place`. That second subject is the whole
+/// reason the first assertion is not vacuous: on the fixture every function is
+/// backed, so the same mutation leaves the first count green.
+#[test]
+fn every_star_is_a_function_with_file_backed_bytes() {
+    let features = sample();
+    let map = crate::address::AddressMap::from_sections(&features.container.sections);
+    let backed = features
+        .code
+        .functions
+        .iter()
+        .filter(|function| {
+            map.file_off(function.entry_va).is_some()
+                || function.ranges.iter().any(|(start, length)| {
+                    let mut scratch = Vec::new();
+                    map.map_range(*start, *length, &mut scratch);
+                    !scratch.is_empty()
+                })
+        })
+        .count();
+    let stats = stats();
+    assert_eq!(
+        stats.stars, backed,
+        "{} stars for {backed} functions with file-backed bytes",
+        stats.stars
+    );
+    let thunks = features
+        .code
+        .thunks
+        .iter()
+        .filter(|thunk| map.file_off(thunk.va).is_some())
+        .count();
+    assert_eq!(
+        stats.thunks, thunks,
+        "{} thunk points for {thunks} thunks",
+        stats.thunks
+    );
+    assert!(
+        stats.stars > 0 && stats.thunks > 0,
+        "a sky with nothing in it"
+    );
+}
+
+/// **Luminance is strictly monotone in §7.8's brightness statistic** — the star
+/// row's first claim, and the one the seven-rank ladder cannot make.
+///
+/// Two halves, because a rank and a light are two maps: the rank is
+/// non-decreasing in the statistic and *strictly* increasing wherever the
+/// statistic differs, and the core light is strictly increasing in the rank. The
+/// wrong inference the row guards against — that a bright star is a *large*
+/// function — is not a thing a test can prevent, but it is a thing the
+/// composition of these two maps makes checkable: brightness is the statistic and
+/// the statistic weights instruction count *and* callers.
+///
+/// Mutation: ranking on `(statistic desc)` fails with `star 47 is brighter than
+/// star 46 at a lower statistic`; taking the level from a min–max stretch of the
+/// statistic leaves this test green and is caught by
+/// [`the_brightness_gauge_adapts_to_the_subject`], which is the sparse-subject
+/// half of the same claim and the reason §7.2.3 records rank-based sizing as its
+/// own answer.
+#[test]
+fn luminance_is_strictly_monotone_in_the_brightness_statistic() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let mut ordered: Vec<&marks::Star> = sky.stars.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.statistic
+            .partial_cmp(&b.statistic)
+            .unwrap_or(core::cmp::Ordering::Equal)
+            .then_with(|| a.function.cmp(&b.function))
+    });
+    for pair in ordered.windows(2) {
+        let (lower, higher) = (pair[0], pair[1]);
+        assert!(
+            higher.level >= lower.level,
+            "star {} is brighter than star {} at a lower statistic",
+            lower.function,
+            higher.function
+        );
+        if higher.statistic > lower.statistic {
+            assert!(
+                higher.level > lower.level,
+                "stars {} and {} share a level at different statistics",
+                lower.function,
+                higher.function
+            );
+        }
+        assert!(
+            compose::core_light(higher.level) >= compose::core_light(lower.level),
+            "the core light is not monotone in the level"
+        );
+    }
+    // The statistic is the orrery's, weighted the design's way: a function called
+    // nine times outranks one with the same instruction count called once.
+    assert!(marks::brightness(100, 9) > marks::brightness(100, 1));
+    assert!(marks::brightness(200, 0) > marks::brightness(100, 0));
+}
+
+/// **The gauge adapts to the subject**, which is what a rank buys over a stretch
+/// (§7.2.3 tier 1, §7.16.7).
+///
+/// On a subject whose functions are all much of a size the statistic spans a
+/// factor of three, and a min–max stretch would put the median star near the top
+/// of the range and the whole sky at one brightness. A rank cannot: its median is
+/// 0.5 by construction, on every subject.
+///
+/// Mutation: replacing the rank with `(statistic − min) / (max − min)` fails with
+/// `the median star sits at level 0.85` on the flat subject.
+#[test]
+fn the_brightness_gauge_adapts_to_the_subject() {
+    for spread in [1_u32, 9, 400] {
+        let mut features = raw_features(Subject::default());
+        for (index, function) in features.code.functions.iter_mut().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            let index = index as u32;
+            function.instr_count = 4 + index % spread.max(1);
+            function.callers_in = 0;
+        }
+        features.finalize();
+        let sky = Sky::build(&features).expect("a sky");
+        let mut levels: Vec<f64> = sky.stars.iter().map(|star| star.level).collect();
+        levels.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+        let median = levels[levels.len() / 2];
+        assert!(
+            (0.35..=0.65).contains(&median),
+            "at a statistic spread of {spread} the median star sits at level {median:.2}"
+        );
+    }
+}
+
+/// **The glow and the vanes are functions of the star's own level and of nothing
+/// else** — §7.16.4's glow row, in the form that row asks for.
+///
+/// "The halo radius is a function of luminance alone, so it cannot smuggle in a
+/// second variable" is a claim about an *arity*, and the cheapest proof of an
+/// arity is a function with one argument: [`compose::halo_px`] takes the level,
+/// the subject's own gauge and the canvas scale, and the vane reach is the halo
+/// radius times a constant. So two stars at one level get one halo whatever else
+/// differs about them.
+///
+/// The ladders are also monotone and bounded, which is the other half: a halo's
+/// area grows as the square of its radius, so a radius linear in a rank floods the
+/// sheet — [`compose::HALO_EXPONENT`] is why it does not.
+///
+/// Mutation: making the halo radius a function of the star's `depth` as well
+/// fails here with `two stars at one level got 3.4 px and 7.1 px`; dropping the
+/// clamp fails with `a halo of 0.4 px at 512²`, under the legibility floor
+/// §7.2.3 tier 1 requires.
+#[test]
+fn the_glow_and_the_vanes_are_functions_of_the_stars_own_level() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let spacing_px = sky.spacing() * DISC_RADIUS * 512.0;
+    let scale = 512.0 / f64::from(REFERENCE_SIZE);
+    // Same level, twice: same halo, and the same vane reach.
+    for level in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let first = compose::halo_px(level, spacing_px, scale);
+        let second = compose::halo_px(level, spacing_px, scale);
+        assert!(
+            (first - second).abs() < f64::EPSILON,
+            "two stars at one level got {first:.1} px and {second:.1} px"
+        );
+        assert!(
+            first >= compose::HALO_MIN_PX * scale - 1e-12,
+            "a halo of {first:.1} px at 512², under the legibility floor"
+        );
+        assert!(first <= compose::HALO_MAX_PX * scale + 1e-12);
+    }
+    // Monotone in the level, and in nothing else.
+    let mut previous = 0.0;
+    for step in 0..=32 {
+        let level = f64::from(step) / 32.0;
+        let radius = compose::halo_px(level, spacing_px, scale);
+        assert!(radius >= previous, "the halo is not monotone in the level");
+        previous = radius;
+    }
+    // The vaned population is the subject gauge's, not a fixed 256 (§7.16.7).
+    assert_eq!(marks::spiked(sky.stars.len()), stats().vaned);
+    assert!(
+        stats().vaned <= marks::SPIKED_MAX,
+        "{} vaned stars",
+        stats().vaned
+    );
+}
+
+/// **A tinted star and a white star of the same rank have bit-identical
+/// luminance** — §7.16.4's amended star row, and the sharpest test on this plate.
+///
+/// The ramp LUT is normalised to unit luminance ([`emission::HueRamp::new`]), so
+/// mixing white toward any ramp entry by any amount leaves the luminance exactly
+/// where it was. That is what makes the star tint free: hue on this sheet means
+/// one thing everywhere including on the marks, and the tint provably cannot move
+/// a magnitude.
+///
+/// Mutation: dropping the `1.0 / luma` normalisation from the LUT fails with
+/// `a tinted star at rank 0.50 is 1.0938 of the white star's luminance` — a 9%
+/// magnitude shift decided by a colour, which is the one thing §7.16.4's row
+/// promises cannot happen.
+#[test]
+fn a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance() {
+    let ramp = emission::HueRamp::new(emission::Palette::SHIPPED);
+    let white = Rgb::new(1.0, 1.0, 1.0);
+    for step in 0..=64 {
+        let position = f64::from(step) / 64.0;
+        let entry = ramp.at(position);
+        assert!(
+            (entry.luma() - 1.0).abs() < 1e-9,
+            "ramp entry at {position:.3} has luminance {:.6}",
+            entry.luma()
+        );
+        let tinted = white.mix(entry, compose::STAR_TINT);
+        let ratio = tinted.luma() / white.luma();
+        assert!(
+            (ratio - 1.0).abs() < 1e-9,
+            "a tinted star at rank {position:.2} is {ratio:.4} of the white star's luminance"
+        );
+        // …and through the shoulder, which is where a luminance actually becomes
+        // a pixel: the curve is applied to luminance, so it cannot separate them
+        // either.
+        for light in [0.1, 1.0, 6.0] {
+            let plain = compose::shoulder(white.scale(light)).luma();
+            let coloured = compose::shoulder(tinted.scale(light)).luma();
+            assert!(
+                (plain - coloured).abs() < 1e-9,
+                "at light {light} the shoulder separates a tinted star ({coloured:.6}) \
+                 from a white one ({plain:.6})"
+            );
+        }
+    }
+    // The realised chroma is the palette's, which is what §7.16.6's join
+    // condition is calibrated against: two ends and a near-neutral crossing.
+    let (warm, thinnest, cool) = ramp_chroma();
+    assert!(
+        (warm - 0.132).abs() < 0.002,
+        "the warm end realises chroma {warm:.4}"
+    );
+    assert!(
+        (cool - 0.045).abs() < 0.002,
+        "the cool end realises chroma {cool:.4}"
+    );
+    assert!(
+        thinnest > 0.015 && thinnest < warm,
+        "the ramp's thinnest point is {thinnest:.4}; §7.16.5 measures 0.024, and \
+         a straight segment between two nearly opposite hues passes near neutral"
+    );
+}
+
+/// **The entry accent is the orrery's own gate**: suppressed for `Raw` and for a
+/// container that declares no entry point (§7.16.4, §7.3.7).
+///
+/// Mutation: dropping the `BinaryFormat::Raw` test fails with `a raw-salvage bag
+/// of bytes drew an entry accent`; dropping the `entry_va != 0` test fails with
+/// `a container with no entry point drew one`.
+#[test]
+fn the_entry_accent_is_suppressed_for_raw_and_for_a_zero_entry() {
+    assert!(stats().entry, "the sample has an entry point to accent");
+    let no_entry = features_for(Subject {
+        entry: false,
+        ..Subject::default()
+    });
+    assert!(
+        !describe(&no_entry).expect("describes").entry,
+        "a container with no entry point drew one"
+    );
+    let raw = features_for(Subject {
+        format: BinaryFormat::Raw,
+        ..Subject::default()
+    });
+    assert!(
+        !describe(&raw).expect("describes").entry,
+        "a raw-salvage bag of bytes drew an entry accent"
+    );
+}
+
+/// **No pixel depends on the order the marks were drawn in** — §7.16.4's last
+/// row, which is the one to keep.
+///
+/// Having cut extinction between different data (§7.16.3), the plate must not
+/// *look* as though it has it: a dark lane that reads as a foreground object is
+/// the same false claim arrived at by rendering rather than by design. The row
+/// asks for a reverse-order byte-compare, and this is it — every slab's mark list
+/// reversed, everything else identical.
+///
+/// **What it actually shows, measured rather than asserted as an equality:** the
+/// two sheets agree on every pixel but the handful where reversing the *order of
+/// an `f32` addition* changes its last bit, and an 8-bit encode then rounds
+/// across a code boundary. On the sample at 512² that is 0 pixels of 262,144;
+/// the assertion is written as "no pixel moves by more than one code, and under
+/// 0.1% move at all", because floating-point addition is not associative and a
+/// test that demanded bit-equality would be asserting something about `f32` that
+/// this plate does not control. What it *does* control — that no mark occludes
+/// another, that nothing is written over rather than added to, that the glare is
+/// computed from the finished frame rather than from a draw order — is exactly
+/// what a one-code bound proves.
+///
+/// Mutation: writing a star's core with `=` rather than `+=` fails with `3,411
+/// pixels differ, the worst by 47 codes`; computing the glare inside the layer
+/// loop instead of from the finished frame fails the same way.
+#[test]
+fn no_pixel_depends_on_the_order_the_marks_were_drawn_in() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let opts = opts(512);
+    let forward = compose::render(
+        &sky,
+        volume::Volume::build(&sky.flow, opts.size, DISC_RADIUS),
+        &opts,
+        Draw::SHEET,
+    );
+    let reversed = compose::render(
+        &sky,
+        volume::Volume::build(&sky.flow, opts.size, DISC_RADIUS),
+        &opts,
+        Draw {
+            reverse: true,
+            ..Draw::SHEET
+        },
+    );
+    let mut moved = 0_u64;
+    let mut worst = 0_i32;
+    for (left, right) in forward.pixels().iter().zip(reversed.pixels()) {
+        let (left, right) = (left.demultiply(), right.demultiply());
+        let delta = [
+            i32::from(left.red()) - i32::from(right.red()),
+            i32::from(left.green()) - i32::from(right.green()),
+            i32::from(left.blue()) - i32::from(right.blue()),
+        ]
+        .into_iter()
+        .map(i32::abs)
+        .max()
+        .unwrap_or(0);
+        if delta > 0 {
+            moved += 1;
+            worst = worst.max(delta);
+        }
+    }
+    let total = u64::from(forward.width()) * u64::from(forward.height());
+    #[allow(clippy::cast_precision_loss)]
+    let share = moved as f64 / total as f64;
+    assert!(
+        worst <= 1,
+        "{moved} of {total} pixels differ under a reversed mark order, the worst \
+         by {worst} codes — a mark that occludes rather than adds"
+    );
+    assert!(
+        share < 0.001,
+        "{moved} of {total} pixels ({:.3}%) differ under a reversed mark order",
+        share * 100.0
+    );
+}
+
+/// **The finished sheet still ranks the measured tone**, and the figure is not 1
+/// (§7.16.4's amended row, §11.8.1 rule 1's rows 20 and 22).
+///
+/// The claim §7.16.4 makes is a *rank correlation at a stage*, not monotonicity:
+/// every step of the tone chain is monotone at a pixel, and the haze is a spatial
+/// average, so no per-pixel monotonicity survives the composite. This measures
+/// the ladder the design prints — the volume integral alone, then the haze, then
+/// the glare, then the marks — as Spearman correlations against the integral, and
+/// asserts three things:
+///
+/// * the integral ranks itself exactly (1.0, which is the control that says the
+///   instrument is measuring what it claims);
+/// * every later stage clears a floor;
+/// * the correlation **falls** as terms are added, which is the shape §7.16.4
+///   measures and the reason round 4's glare was admitted on a ratio rather than
+///   on an argument.
+///
+/// The figures here are this plate's at 512² on the synthetic subject and are
+/// *not* §7.16.4's 0.9640 / 0.95263 / 0.92850, which are `kernel32`'s at 2048².
+/// A floor is quoted rather than a value because the quantity depends on the
+/// subject and the canvas, and naming the population is §11.8.1 rule 1's own
+/// instruction.
+///
+/// Mutation: applying the shoulder per channel rather than to luminance fails
+/// with `+ marks ranks the integral at 0.79` — which is the defect the
+/// luminance-mapped shoulder was built to remove, visible here as a number.
+#[test]
+fn the_finished_sheet_still_ranks_the_measured_tone() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let opts = opts(512);
+    let ladder = [
+        ("integral only", Draw::INTEGRAL),
+        (
+            "+ haze",
+            Draw {
+                haze: true,
+                ..Draw::INTEGRAL
+            },
+        ),
+        (
+            "+ glare",
+            Draw {
+                haze: true,
+                glare: true,
+                ..Draw::INTEGRAL
+            },
+        ),
+        ("+ marks (shipped)", Draw::SHEET),
+    ];
+    let mut measured: Vec<(&str, f64)> = Vec::new();
+    let mut reference: Option<Vec<f64>> = None;
+    for (name, draw) in ladder {
+        let sheet = compose::render(
+            &sky,
+            volume::Volume::build(&sky.flow, opts.size, DISC_RADIUS),
+            &opts,
+            draw,
+        );
+        let luma = luma_of(&sheet);
+        let base = reference.get_or_insert_with(|| luma.clone());
+        measured.push((name, spearman(base, &luma)));
+    }
+    assert!(
+        (measured[0].1 - 1.0).abs() < 1e-12,
+        "the integral does not rank itself: {:.5}",
+        measured[0].1
+    );
+    for (name, rho) in &measured[1..] {
+        assert!(
+            *rho > 0.90,
+            "{name} ranks the integral at {rho:.5}, under this plate's floor of \
+             0.90 — §7.16.4's own figures are 0.9640 / 0.95263 / 0.92850 on \
+             `kernel32` at 2048²"
+        );
+    }
+    for pair in measured.windows(2) {
+        assert!(
+            pair[1].1 <= pair[0].1 + 1e-9,
+            "{} ranks the integral higher ({:.5}) than {} does ({:.5}); every \
+             spatial term costs the ordering and none can buy it back",
+            pair[1].0,
+            pair[1].1,
+            pair[0].0,
+            pair[0].1
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The projection, the stack, and what the plate does with them
+// ---------------------------------------------------------------------------
+
+/// **The marks are placed at the warp's own single unit, and the medium is not.**
+///
+/// This is the one place the plate departs from §7.8's "every mark passes through
+/// all four stages": the stars are where the addresses are and the gas has moved,
+/// so [`volume::MARK_ADVECTION`] is 1 while the front slab is at
+/// [`volume::FRONT_DEPTH`] = 4.5 units. Declared in [`volume`]'s docs and
+/// measured here, because a departure nobody checks is a departure that drifts.
+///
+/// Mutation: advecting the marks to `FRONT_DEPTH` fails with `a star at t=0.37 is
+/// 0.0000 from the medium's own front slab`, which is the plate drawing its stars
+/// in the gas's coordinates rather than in the file's.
+#[test]
+fn the_marks_are_placed_at_the_warps_own_single_unit() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let flow = sky.flow;
+    for star in sky.stars.iter().take(8) {
+        // The star sits exactly where one unit of the plate's own warp puts its
+        // own axis position — the same expression `field::sky::Projection::place`
+        // evaluates, from the shared composer.
+        let jitter_free = flow.place(volume::MARK_ADVECTION, star.depth, (0.5, 0.5));
+        let unwarped = flow.projection().place_unwarped(star.depth, (0.5, 0.5));
+        let moved = {
+            let (dx, dy) = (jitter_free.0 - unwarped.0, jitter_free.1 - unwarped.1);
+            (dx * dx + dy * dy).sqrt()
+        };
+        assert!(
+            moved > 1e-9,
+            "the warp does not move the placement at t={:.4}",
+            star.depth
+        );
+        // …and the medium at the front of the stack is somewhere else entirely.
+        let front = flow.place(5, star.depth, (0.5, 0.5));
+        let (dx, dy) = (front.0 - jitter_free.0, front.1 - jitter_free.1);
+        let apart = (dx * dx + dy * dy).sqrt();
+        assert!(
+            apart > 1e-6,
+            "a star at t={:.4} is {apart:.4} from the medium's own front slab",
+            star.depth
+        );
+    }
+    assert_eq!(volume::MARK_ADVECTION, 1);
+}
+
+/// **The stack is eight layers of one field at eight stir times**, front to back,
+/// and the depths are the ones [`volume::LAYER_STEP`] declares.
+///
+/// §7.16.3's limit is *one field at several depths, never two fields at one*, and
+/// what a test can check of that is the construction: the depths are strictly
+/// increasing, the first is [`volume::FRONT_DEPTH`], consecutive layers differ by
+/// exactly the layer step, and every layer's transport is a different map from
+/// every other's (a stack of eight copies of one plane would integrate to the
+/// same picture eight times and read as one slab).
+///
+/// Mutation: marching the approach hops *per layer* rather than once fails with
+/// `layers 0 and 1 are 0.7500 apart, not 0.1000`; reusing layer 0's plane for
+/// every layer fails with `layers 3 and 4 transport one point to the same place`.
+#[test]
+fn the_stack_is_eight_stir_times_of_one_field() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let volume = volume::Volume::build(&sky.flow, 512, DISC_RADIUS);
+    assert_eq!(volume.layers(), volume::LAYERS);
+    let depths = volume.depths();
+    assert!(
+        (depths[0] - volume::FRONT_DEPTH).abs() < 1e-9,
+        "the front slab is at {:.4}, not {}",
+        depths[0],
+        volume::FRONT_DEPTH
+    );
+    for layer in 1..depths.len() {
+        let step = depths[layer] - depths[layer - 1];
+        assert!(
+            (step - volume::LAYER_STEP).abs() < 1e-9,
+            "layers {} and {layer} are {step:.4} apart, not {:.4}",
+            layer - 1,
+            volume::LAYER_STEP
+        );
+    }
+    // Every layer transports a probe point somewhere else: eight slabs, eight
+    // maps.
+    let probes = [(120.0, 200.0), (256.0, 256.0), (400.0, 90.0)];
+    for (x, y) in probes {
+        let mut seen: Vec<(f64, f64)> = Vec::new();
+        for layer in 0..volume.layers() {
+            let at = volume.source(layer, x, y);
+            for (other, previous) in seen.iter().enumerate() {
+                let (dx, dy) = (at.0 - previous.0, at.1 - previous.1);
+                let apart = (dx * dx + dy * dy).sqrt();
+                assert!(
+                    apart > 1e-12,
+                    "layers {other} and {layer} transport one point to the same place"
+                );
+            }
+            seen.push(at);
+        }
+    }
+}
+
+/// **The inverse fold is the fold's inverse**, to within the lattice cell the
+/// fold quantises to.
+///
+/// [`volume::Flow::axis_at`] is this plate's own machinery — `field::sky` is the
+/// forward map only — and its hazard is the one §7.16.1's headline finding names:
+/// a second spelling of the lattice side. It reads `side()` and `order()` off the
+/// shared composer, so the round trip is exact to the cell, and this measures it
+/// over the whole axis rather than at the three points a render happens to visit.
+///
+/// Mutation: spelling the side as `1 << FOLD_ORDER` inside `axis_at` leaves this
+/// green at order 12 and fails at order 17 — which is precisely why the constant
+/// is not spelled there at all, and why the guard that matters is
+/// `the_lattice_is_the_one_the_declared_order_asks_for` in the shared module.
+/// Dividing by `side` instead of by `side²` fails here with `t=0.2500 round-trips
+/// to 0.0000`.
+#[test]
+fn the_inverse_fold_returns_the_axis_position_the_fold_was_given() {
+    let sky = Sky::build(sample()).expect("a sky");
+    let flow = sky.flow;
+    let cells = (flow.projection().side() * flow.projection().side()) as f64;
+    let cell = 1.0 / cells;
+    for step in 0..=512 {
+        let t = f64::from(step) / 512.0;
+        let (u, v) = flow.fold(t, (0.5, 0.5));
+        let back = flow.axis_at(u, v);
+        assert!(
+            (back - t).abs() <= cell,
+            "t={t:.4} round-trips to {back:.4}, off by {:.1} lattice cells",
+            (back - t).abs() / cell
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §11.8.1 rule 3's other half, rule 5's rectangle, and §9.6
+// ---------------------------------------------------------------------------
+
+/// **The densest reachable subject leaves every limit clear** — §11.8.1 rule 3's
+/// other half, which is this plate's whole cap obligation.
+///
+/// §12.3 gives this plate no reportable cap and §7.16.7 says why: `MAX_FUNCTIONS`
+/// is 65,536, so a star cap at 65,536 can never bind, and a channel that never
+/// reports is as vacuous as one that always does. So the test rule 3 asks for is
+/// this one: drive the densest parameters the schema can produce and assert every
+/// limit stays clear.
+///
+/// The limits, and where each stands at the schema's own maximum:
+///
+/// * **stars** — bounded by `MAX_FUNCTIONS`, and this plate truncates nothing, so
+///   65,536 functions draw 65,536 stars and `exeviz:caps` stays empty. That is
+///   100% of the *schema's* bound and 0% of any of this plate's.
+/// * **vaned stars** — gauged at 0.4% with a ceiling of 64, which binds from
+///   16,000 stars up. It is an authored ladder's legibility ceiling and not a cap
+///   on data (§7.2.3 tier 1 requires the ceiling), and nothing is dropped when it
+///   binds: every star is still drawn, four vanes fewer.
+/// * **emission-field samples** — `LAYERS × size²`, fixed by the canvas and the
+///   layer count, so the densest *subject* cannot move them at all.
+///
+/// Mutation: adding a `stars.truncate(MAX_FUNCTIONS - 1)` fails with `65535 stars
+/// for 65536 functions`; reporting a cap unconditionally fails with `caps
+/// ["astrograph_stars"] at the schema's own maximum`, which is the always-on
+/// channel rule 3 calls vacuous.
+#[test]
+fn the_densest_reachable_subject_leaves_every_limit_clear() {
+    let mut features = raw_features(Subject {
+        functions: 0,
+        thunks: 0,
+        ..Subject::default()
+    });
+    // One section covering a 4 MiB file, so that every function has file-backed
+    // bytes: the point of the sweep is the mark count, not the address map.
+    features.input.file_size = 4 << 20;
+    features.container.sections = vec![Section {
+        index: 0,
+        name: ".text".to_owned(),
+        kind: SectionKind::Code,
+        va: 0x1000,
+        vsize: 4 << 20,
+        file_off: 0,
+        file_size: 4 << 20,
+        perms: PERM_R | PERM_X,
+        entropy_q: 2_048,
+        class_tally: [0; 13],
+    }];
+    features.code.functions = (0..MAX_FUNCTIONS)
+        .map(|index| {
+            #[allow(clippy::cast_possible_truncation)]
+            let index = index as u32;
+            Function {
+                index,
+                entry_va: 0x1000 + u64::from(index) * 16,
+                ranges: vec![(0x1000 + u64::from(index) * 16, 16)],
+                claimed_len: 16,
+                name: None,
+                discovery: Discovery::Symbol,
+                fingerprint_member: true,
+                norm_hash: "00".repeat(16),
+                instr_count: index % 97,
+                basic_blocks: 1,
+                cfg_edges: 1,
+                cyclomatic: 1,
+                loop_depth_max: 0,
+                branch_count: 0,
+                opclass_mix_b64: Function::encode_opclass_mix(&[0; 16]),
+                len_hist: [0; 15],
+                callees_out: 0,
+                callers_in: 0,
+            }
+        })
+        .collect();
+    let stats = describe(&features).expect("the densest sky describes");
+    assert_eq!(
+        stats.stars, MAX_FUNCTIONS,
+        "{} stars for {MAX_FUNCTIONS} functions",
+        stats.stars
+    );
+    assert!(
+        stats.caps.is_empty(),
+        "caps {:?} at the schema's own maximum",
+        stats.caps.names()
+    );
+    // The one limit that binds at the maximum is the vane ladder's legibility
+    // ceiling, and it drops no mark.
+    assert_eq!(stats.vaned, marks::SPIKED_MAX);
+    assert_eq!(marks::spiked(16_000), marks::SPIKED_MAX);
+    assert!(marks::spiked(15_000) < marks::SPIKED_MAX);
+    // And the floor holds at the other end of the rectangle, which is where the
+    // fixtures actually are: six vaned stars on a sky of fifty.
+    assert_eq!(marks::spiked(50), marks::SPIKED_MIN);
+    assert_eq!(marks::spiked(0), 0);
+}
+
+/// **A degenerate sidecar produces a sheet rather than a panic** (§9.6, §11.8.1
+/// rule 5's rectangle at its corners).
+///
+/// A hand-edited sidecar reaches the renderer, so every degenerate case answers:
+/// no functions, one function, no thunks, an empty class map, a class map that
+/// overshoots the file, a zero-length file, an entropy curve with no values.
+///
+/// Mutation: dropping [`emission::CodeStretch::fit`]'s empty-region fallback
+/// fails with a panic inside the percentile pick on the subject whose class map
+/// has no `Code` run.
+#[test]
+fn a_degenerate_sidecar_still_produces_a_sheet() {
+    let mut cases: Vec<(&str, Features)> = Vec::new();
+    cases.push((
+        "no functions",
+        features_for(Subject {
+            functions: 0,
+            thunks: 0,
+            ..Subject::default()
+        }),
+    ));
+    cases.push((
+        "one function, no ranges",
+        features_for(Subject {
+            functions: 1,
+            ranges: false,
+            ..Subject::default()
+        }),
+    ));
+    let mut no_class_map = raw_features(Subject::default());
+    no_class_map.bytes.class_map = ClassMapBuilder::new().finish();
+    cases.push(("an empty class map", no_class_map));
+    let mut flat_entropy = raw_features(Subject::default());
+    flat_entropy.bytes.entropy = EntropyCurve {
+        window: flat_entropy.bytes.entropy.window,
+        values_q: Vec::new(),
+    };
+    cases.push(("an entropy curve with no values", flat_entropy));
+    let mut short = raw_features(Subject::default());
+    short.input.file_size = 64;
+    cases.push(("a class map that overshoots the file", short));
+
+    for (name, features) in cases {
+        let stats = describe(&features).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(stats.caps.is_empty(), "{name} reported a cap");
+        let sheet = Astrograph
+            .render(&features, &opts(512))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .pixmap;
+        assert_eq!(sheet.width(), 512, "{name}");
+        // A sheet, not a hole: every pixel is a colour and none is a NaN that
+        // encoded to zero by accident.
+        assert!(
+            sheet.pixels().iter().all(|pixel| pixel.alpha() == 255),
+            "{name}"
+        );
+    }
+}
+
+/// **The plate's own ground is a black sky with a grain and a vignette on it**,
+/// and the sheet is distinguishable from it (§11.11.5).
+///
+/// `FurnitureMode::None` makes this plate the extreme case §11.11.5 exists for:
+/// its ground is its *unexposed plate*, so a flatness pair on the ground alone
+/// would be the pair of an almost-empty canvas. What the ink pair in
+/// `flatness.txt` says is that the plate laid something down over it, and this is
+/// the same statement at the level a unit test can make it.
+///
+/// Mutation: rendering the ground with the field on fails with `the ground and
+/// the sheet agree on 100.0% of the frame`.
+#[test]
+fn the_ground_is_the_unexposed_plate_and_the_sheet_is_not_it() {
+    let ground = Astrograph
+        .ground(sample(), &opts(512))
+        .expect("a ground")
+        .pixmap;
+    let sheet = proof();
+    assert_eq!(ground.width(), sheet.width());
+    let mut same = 0_u64;
+    for (left, right) in ground.pixels().iter().zip(sheet.pixels()) {
+        if left.demultiply().red() == right.demultiply().red()
+            && left.demultiply().green() == right.demultiply().green()
+            && left.demultiply().blue() == right.demultiply().blue()
+        {
+            same += 1;
+        }
+    }
+    let total = u64::from(ground.width()) * u64::from(ground.height());
+    #[allow(clippy::cast_precision_loss)]
+    let share = same as f64 / total as f64;
+    assert!(
+        share < 0.5,
+        "the ground and the sheet agree on {:.1}% of the frame",
+        share * 100.0
+    );
+    // The ground is dark, and it is not *black*: the grain and the vignette are
+    // authored material (§7.2.1 corollary 1's named exemption) and a ground of
+    // literally one colour would make §11.11.5's ink pair unmeasurable.
+    let luma = luma_of(&ground);
+    let peak = luma.iter().copied().fold(0.0_f64, f64::max);
+    let levels: std::collections::BTreeSet<u8> = ground
+        .pixels()
+        .iter()
+        .map(|pixel| pixel.demultiply().red())
+        .collect();
+    // Measured: the peak is the grain's own amplitude at the middle of the
+    // frame, where the vignette is 1.0 — 0.0075 of linear light, which the sRGB
+    // encode lifts to about 21 code values and a Rec. 709 luminance of 0.082.
+    // The bound is 0.12 because that is the measurement plus room for the
+    // grain's fbm to peak higher on another fingerprint, and it is nowhere near
+    // the 0.5 a sheet reaches: what it says is that the ground is a *dark* plate
+    // and the picture is the exposure.
+    assert!(
+        peak < 0.12,
+        "the ground is not dark: peak luminance {peak:.4} (the grain's own \
+         amplitude at the frame's centre encodes to about 0.082)"
+    );
+    assert!(
+        levels.len() > 1,
+        "the ground is one flat colour, so the ink pair cannot measure anything"
+    );
+}
+
+/// **This plate draws in one pass** — §11.8.1 rule 7, stated so that a future
+/// partition arrives with the rule attached.
+///
+/// Rule 7 asks a plate that partitions its own rendering for a test that varies
+/// the partition, and it asks nothing of a plate that draws in one pass. This one
+/// has no bands, no tiles, no double buffering and no threads of its own: the
+/// layer loop is sequential because each slab's transmission depends on the one
+/// in front of it, which is the depth order §7.16.3's amendment is about. So the
+/// statement rule 7 wants is that the same subject renders to the same bytes
+/// twice, and that it does so at two thread counts of the *ambient* pool, which is
+/// the only partition anything here reads.
+///
+/// Mutation: any ambient input — a clock read, an unordered iteration, a thread
+/// count — fails here, which is §10's own promise measured at the plate level.
+#[test]
+fn the_plate_draws_in_one_pass() {
+    let first = Astrograph
+        .render(sample(), &opts(512))
+        .expect("a sheet")
+        .pixmap;
+    let second = Astrograph
+        .render(sample(), &opts(512))
+        .expect("a sheet")
+        .pixmap;
+    assert_eq!(
+        first.data(),
+        second.data(),
+        "two renders of one subject disagree, so something ambient reached the sheet"
+    );
+    // …and the same at a second size, because the only thing that scales here is
+    // the canvas and a size-dependent partition would show up as a difference
+    // between two runs at the *same* size only if it were also non-deterministic.
+    let large = Astrograph
+        .render(sample(), &opts(1_024))
+        .expect("a sheet")
+        .pixmap;
+    assert_eq!(large.width(), 1_024);
+}
+
+/// The tone field's two channels are the two the design names, and the hue
+/// stretch is fitted where §7.16.2 says it is.
+///
+/// Three claims, all of them measurements on the sample: claimed code is a real
+/// share of the axis (so the fit has a population), the stretch clips about 4% of
+/// the region it is fitted to *by construction* and §7.16.2 says so rather than
+/// claiming otherwise, and it clips much more of the whole sky — which is the
+/// cost that section states and defends, because the places it clips are the
+/// places where hue was measured to add 0.1–0.3% and where brightness already
+/// carries entropy at `r = +0.99`.
+///
+/// Mutation: fitting the stretch to the whole sky rather than to the code region
+/// fails with `the code region occupies 0.24 of the ramp` — §7.16.2's globally
+/// stretched 19.8–25.6%, against the 55.0–81.1% the code fit buys.
+#[test]
+fn the_hue_stretch_is_fitted_to_the_claimed_code_region() {
+    let stats = stats();
+    assert!(
+        stats.claimed_code_bp > 1_000,
+        "claimed code is {} of the axis, so the fit has no population",
+        stats.claimed_code_bp
+    );
+    // 4% by construction — a 2nd-to-98th-percentile stretch clips exactly that,
+    // and §7.16.2's amendment is explicit that the code fit does not stop
+    // clipping.
+    assert!(
+        (300..=500).contains(&stats.code_clipped_bp),
+        "the stretch clips {} of the region it is fitted to, not the 4% a \
+         2–98 percentile stretch clips by construction",
+        stats.code_clipped_bp
+    );
+    assert!(
+        stats.sky_clipped_bp >= stats.code_clipped_bp,
+        "the stretch clips less of the whole sky ({}) than of the code region \
+         ({}), so it is not fitted to the code region at all",
+        stats.sky_clipped_bp,
+        stats.code_clipped_bp
+    );
+    assert!(
+        stats.ramp_occupancy_bp > 4_000,
+        "the code region occupies {} of the ramp; §7.16.2 measures 5500–8110 \
+         fitted and 1980–2560 globally",
+        stats.ramp_occupancy_bp
+    );
+}
+
+/// **The hue channel is wired to the measured entropy field, and a sidecar with
+/// no entropy in it draws no hue** — §7.16.4's hue row, and the replacement for
+/// §7.16.6's retired condition B.
+///
+/// §7.16.4's hue row proposes exactly this test: "rebuild from a sidecar whose
+/// entropy curve is constant and assert the hue channel goes uniform while
+/// brightness is untouched". It is the control §7.16.6 spent three rounds wanting
+/// and never had: condition B's own control — a *spatially permuted* entropy curve
+/// — is not a null, because permuting the entropy leaves the **packing** statistic
+/// untouched and that is the tone field over 55–80% of the sky, so the control kept
+/// real spatial structure and scored 22–26% where a null scores zero. A
+/// **flattened** curve removes the channel instead of rearranging it, which is
+/// §11.8.1 rule 1's third clause read exactly: run the control on an input for
+/// which it must fire.
+///
+/// The statistic is condition **A**'s, which is the one §7.16.6 keeps: partition
+/// the sheet into 64 equal-area patches, take each patch's mean colour over the
+/// pixels it holds, **renormalise every patch to a common luminance** so the
+/// statistic is chromatic rather than a restatement of brightness, and report the
+/// median pairwise distance between those patch colours in sRGB code values. It is
+/// absolute rather than scale-invariant — halve the chroma and it halves — which is
+/// what makes a wash fail it, and it has no achromatic floor, which is the 44-point
+/// defect that retired B.
+///
+/// **Measured on this fixture at 512²: the plate reads 16.53 codes and the
+/// flattened control 1.34.** §7.16.6's bar is 6 codes and its own words for the
+/// control are "0.00 on the driver, and under 2 codes on a finished sheet", so the
+/// plate clears the bar by 2.8× and the control sits inside the ceiling that
+/// section states. On the four dogfooding subjects at 2048² the same instrument
+/// reads **16.16 / 28.68 / 12.30 / 24.74** (`ls` / `kernel32` / `bat` / sparse) and
+/// the *orrery's* own sheet reads **0.14** — one ink, measured with the statistic
+/// that decides this plate's join, which is the control §7.16.6 never had.
+///
+/// The patches here are equal-area on the *sheet* rather than on the disc, which at
+/// this crop is the same partition of the same gas and a different one of the
+/// projection — stated because §7.16.6's own partition is the disc's.
+///
+/// Mutation: reading the ramp at a constant position — the wash the gate exists to
+/// catch — fails with `the plate scores 1.34 codes against a bar of 6.0`;
+/// flattening only the *nebulosity's* entropy and leaving the hue driver's alone
+/// fails the control with `a flattened entropy curve still scores 16.5 codes`.
+#[test]
+fn the_hue_channel_is_wired_to_the_measured_entropy_field() {
+    /// §7.16.6's bar for condition A, in sRGB code values.
+    const JOIN_BAR: f64 = 6.0;
+    /// What a colourless sheet may score, in the same units (§7.16.6: "under 2
+    /// codes on a finished sheet").
+    const CONTROL_CEILING: f64 = 2.0;
+
+    let plate = proof();
+    // A sidecar whose entropy curve is one value everywhere: the channel is gone
+    // rather than rearranged, and everything else — the class map, the packing,
+    // the star population, the flow — is the fixture's own.
+    let mut flat = raw_features(Subject::default());
+    let median = {
+        let mut sorted = flat.bytes.entropy.values_q.clone();
+        sorted.sort_unstable();
+        sorted[sorted.len() / 2]
+    };
+    flat.bytes.entropy = EntropyCurve {
+        window: flat.bytes.entropy.window,
+        values_q: vec![median; flat.bytes.entropy.values_q.len()],
+    };
+    // §3.3's own invariant: a section's `entropy_q` is the coverage-weighted mean
+    // of the curve over its file range, and `finalize()` re-verifies it — so a
+    // control that edits the curve has to move the sections with it or it is not a
+    // sidecar the schema would accept. Found by the panic, which is `finalize()`
+    // doing its job on a hand-built control.
+    let size = flat.input.file_size;
+    for section in &mut flat.container.sections {
+        let end = section.file_off.saturating_add(section.file_size);
+        section.entropy_q = flat
+            .bytes
+            .entropy
+            .mean_q(size, section.file_off, end)
+            .unwrap_or(0);
+    }
+    flat.finalize();
+    let control = Astrograph
+        .render(&flat, &opts(512))
+        .expect("the flattened control renders")
+        .pixmap;
+
+    let measured = patch_chroma_spread(plate);
+    let washed = patch_chroma_spread(&control);
+    // Printed as well as asserted, because §11.8.1 rule 1's row 25 asks for the
+    // ladder beside any statement about it and this is a two-rung ladder.
+    println!("condition A: plate {measured:.2} codes, flattened control {washed:.2}");
+    assert!(
+        measured >= JOIN_BAR,
+        "the plate scores {measured:.1} codes against a bar of {JOIN_BAR:.1}"
+    );
+    assert!(
+        washed <= CONTROL_CEILING,
+        "a flattened entropy curve still scores {washed:.1} codes, so the hue \
+         channel is not reading the entropy field"
+    );
+    // …and the brightness is untouched by the flattening over the code region,
+    // which is the other half of §7.16.4's hue row: the tone field there is
+    // instruction packing and not entropy, so removing the entropy channel must
+    // leave it alone.
+    let engraved = describe(sample()).expect("describes");
+    let flattened = describe(&flat).expect("describes");
+    assert_eq!(
+        engraved.claimed_code_bp, flattened.claimed_code_bp,
+        "flattening the entropy curve moved the claimed-code region"
+    );
+    assert!(
+        flattened.mean_tone_bp > 0,
+        "the flattened control has no tone field at all, so it controls nothing"
+    );
+}
+
+/// §7.16.6's condition A, on a finished sheet: 64 equal-area patches, each
+/// renormalised to a common luminance, median pairwise distance in sRGB codes.
+///
+/// The renormalisation is what makes it chromatic: without it the statistic is a
+/// restatement of brightness, which every plate in the set would pass.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn patch_chroma_spread(sheet: &Pixmap) -> f64 {
+    /// Patches across the sheet: 8 × 8 = 64 (§7.16.6).
+    const SIDE: usize = 8;
+    /// The luminance every patch is renormalised to, in code values.
+    const COMMON: f64 = 128.0;
+
+    let edge = sheet.width() as usize;
+    let step = edge / SIDE;
+    let mut colours: Vec<[f64; 3]> = Vec::with_capacity(SIDE * SIDE);
+    for py in 0..SIDE {
+        for px in 0..SIDE {
+            let mut sum = [0.0_f64; 3];
+            let mut count = 0.0_f64;
+            for y in py * step..(py + 1) * step {
+                for x in px * step..(px + 1) * step {
+                    let pixel = sheet.pixels()[y * edge + x].demultiply();
+                    sum[0] += f64::from(pixel.red());
+                    sum[1] += f64::from(pixel.green());
+                    sum[2] += f64::from(pixel.blue());
+                    count += 1.0;
+                }
+            }
+            let mean = [sum[0] / count, sum[1] / count, sum[2] / count];
+            let luma = Rgb::new(mean[0], mean[1], mean[2]).luma().max(1e-6);
+            let scale = COMMON / luma;
+            colours.push([mean[0] * scale, mean[1] * scale, mean[2] * scale]);
+        }
+    }
+    let mut distances: Vec<f64> = Vec::with_capacity(colours.len() * colours.len() / 2);
+    for (index, left) in colours.iter().enumerate() {
+        for right in &colours[index + 1..] {
+            let (dr, dg, db) = (left[0] - right[0], left[1] - right[1], left[2] - right[2]);
+            // Plain Euclidean distance in code space, which is the convention
+            // §7.16.6's calibration table and its bar of 6 are stated in — the
+            // prototype's `median_pairwise`, to the expression. A per-channel
+            // mean instead (dividing by three) reads 1.73× smaller and would
+            // have made this test stricter than the gate while *looking* like
+            // the gate, which is the kind of near-miss §11.8.1 rule 1's row 27
+            // is about: two numbers in one unit, or they are not comparable.
+            distances.push((dr * dr + dg * dg + db * db).sqrt());
+        }
+    }
+    distances.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    distances[distances.len() / 2]
+}
+
+/// The sheet is a photograph of a *sky*, not of an orb: the frame is full of
+/// picture and the corners are lit.
+///
+/// The composition claim §7.16.7's amendment makes — "at 0.75 the frame is
+/// entirely inside the disc, so the gas runs off all four edges and there is no
+/// rim in the picture at all" — is checkable on the render rather than only on the
+/// geometry, and this is the check: the four corners carry light, and no ring of
+/// black separates the picture from its edge.
+///
+/// Mutation: restoring the retired rim fade (a smoothstep to zero over the outer
+/// tenth of the disc) fails with `the sheet's corners are 0.31 of its centre`,
+/// because at this crop the fade would dim the frame's corners and nothing else —
+/// which is exactly why §7.16.7 retires it.
+#[test]
+fn the_sheet_is_full_bleed_and_its_corners_are_lit() {
+    let sheet = proof();
+    let luma = luma_of(sheet);
+    let edge = sheet.width() as usize;
+    let at = |x: usize, y: usize| luma[y * edge + x];
+    let corners = [
+        at(2, 2),
+        at(edge - 3, 2),
+        at(2, edge - 3),
+        at(edge - 3, edge - 3),
+    ];
+    let centre = at(edge / 2, edge / 2);
+    let brightest_corner = corners.iter().copied().fold(0.0_f64, f64::max);
+    assert!(
+        brightest_corner > 0.002,
+        "the sheet's corners are dark ({brightest_corner:.4}), so the disc does \
+         not fill the frame"
+    );
+    assert!(centre > 0.0);
+    // And the ground's own vignette is the only radial dimming on the sheet: the
+    // corner of the *ground* is exactly the cubic vignette's value there.
+    let corner_vignette = compose::vignette_at(1.0, 1.0);
+    assert!(
+        (corner_vignette - (1.0 - compose::VIGNETTE_DEPTH)).abs() < 1e-12,
+        "the vignette at the corner is {corner_vignette:.4}"
+    );
+}

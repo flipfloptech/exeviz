@@ -86,13 +86,26 @@ const FAST_SIZE: u32 = 512;
 /// §11.3's default-size golden: one fixture per plate, at what users run.
 const DEFAULT_SIZE: u32 = 2_048;
 
-/// §11.3's stated ceiling on the fast set: **48 renders per triple**, which is
-/// four fixtures × the twelve declared plates.
+/// §11.3's stated ceiling on the fast set: **52 renders per triple**, which is
+/// four fixtures × the thirteen declared plates.
 ///
 /// Asserted against [`plates::DECLARED_ORDER`] rather than against the
 /// registry, so it binds on the branch that adds a fixture instead of on the
-/// branch that registers the twelfth plate.
-const FAST_SET_BUDGET: usize = 48;
+/// branch that registers the last plate.
+///
+/// **48 until PR 33c, and the number moved because a plate arrived rather than
+/// because a budget was trimmed.** §11.3 states the ceiling in the same sentence
+/// as its arithmetic — "**52 pixel goldens per triple**" at thirteen plates —
+/// so the constant was the twelve-plate reading of a thirteen-plate policy, and
+/// this is the branch on which the difference is visible. The question the PR
+/// plan attaches to it ("a plate that cannot make its fast-set renders fit is a
+/// plate whose `cost()` is wrong") is answered by measurement rather than by
+/// arithmetic: the astrograph renders a 512² sheet in **1.16–1.20 s** on the
+/// four dogfooding subjects, against marbling's 7.4 s, so the thirteenth plate
+/// adds under five seconds to a leg the three `Slow` plates already dominate.
+/// It is `Slow` on its 2048² cost (18.8–19.2 s), which is a different question
+/// and a different set.
+const FAST_SET_BUDGET: usize = 52;
 
 /// The rest of §11.3's full set: the remaining x86 fixtures every plate can
 /// render.
@@ -268,6 +281,37 @@ impl FlatnessRow {
             live.token()
         )
     }
+}
+
+/// Which whitespace-separated column of a flatness row is §11.11.5's ink
+/// coverage: `plate fixture M F ink% depth blocks live`, zero-based.
+const INK_COVERAGE_COLUMN: usize = 4;
+
+/// The byte range of one whitespace-separated column of a committed row.
+///
+/// Used by [`the_flatness_stamp_binds_its_header_and_every_row`] so that its
+/// edit is derived from the row it edits rather than quoted from whichever plate
+/// happened to be last in the table when the test was written.
+fn column_span(row: &str, column: usize) -> (usize, usize) {
+    let mut seen = 0;
+    let mut index = 0;
+    let bytes = row.as_bytes();
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index] == b' ' {
+            index += 1;
+        }
+        let start = index;
+        while index < bytes.len() && bytes[index] != b' ' {
+            index += 1;
+        }
+        if index > start {
+            if seen == column {
+                return (start, index - start);
+            }
+            seen += 1;
+        }
+    }
+    panic!("row has no column {column}: {row}")
 }
 
 /// §11.11.4's tolerances. Both directions of large movement are reported;
@@ -1567,8 +1611,33 @@ fn the_flatness_stamp_binds_its_header_and_every_row() {
 
     let mut edited = rows.clone();
     let last = edited.len() - 1;
-    // One digit of one frozen value — the edit the ±1% band would accept.
-    edited[last] = edited[last].replace("1.0394", "1.0400");
+    // One digit of one frozen value — the edit the ±1% band would accept —
+    // **derived from the row rather than quoted from a plate.**
+    //
+    // This nudged the literal `1.0394` until PR 33c: murmuration's own smallest
+    // committed coverage, and the table's last row until a thirteenth plate was
+    // appended after it, at which point the edit became a no-op and the guard
+    // below caught it. A test that quotes a neighbouring row's value is a test
+    // the next plate breaks, and the guard is why that cost one line instead of a
+    // silently vacuous assertion — the same shape as every "two lists kept in
+    // step by hand" defect this tree has recorded, one row down.
+    let (offset, width) = column_span(&rows[last], INK_COVERAGE_COLUMN);
+    let coverage: f64 = rows[last][offset..offset + width]
+        .trim()
+        .parse()
+        .expect("the ink coverage column is a float");
+    let nudged = format!("{:>width$}", format!("{:.4}", coverage + 0.0006));
+    assert_eq!(
+        nudged.len(),
+        width,
+        "the nudge changed the column's width, so it is not the one-digit edit \
+         §11.11.5's band would accept"
+    );
+    edited[last] = format!(
+        "{}{nudged}{}",
+        &rows[last][..offset],
+        &rows[last][offset + width..]
+    );
     assert_ne!(
         edited, rows,
         "the edit must actually change a row for this to prove anything"
@@ -1665,15 +1734,17 @@ fn the_tables_cover_every_plate_and_set() {
         }
     }
 
-    // §11.3's own budget: 4 fixtures × 12 plates = 48 fast renders per triple.
+    // §11.3's own budget: 4 fixtures × 13 plates = 52 fast renders per triple.
     // PR 11 owns enforcing it, and "a plate that cannot make its fast-set
-    // renders fit is a plate whose `cost()` is wrong".
+    // renders fit is a plate whose `cost()` is wrong" — which PR 33c answered
+    // with a measurement rather than by widening the budget (see
+    // [`FAST_SET_BUDGET`]).
     //
-    // **Measured against the declared twelve, not the registered few**, which
+    // **Measured against the declared thirteen, not the registered few**, which
     // is the whole point and which an earlier version of this assertion got
     // wrong: `registered × fixtures ≤ 48` is satisfied by *twelve* fixtures per
     // plate while only one plate exists, so the ceiling would first bind at the
-    // twelfth plate — after all eleven Phase-B PRs had merged, and long after
+    // last plate — after every Phase-B PR had merged, and long after
     // the cheap moment to act. Computed from `DECLARED_ORDER`, adding a fifth
     // fast fixture fails here immediately, on the branch that added it.
     let planned = plates::DECLARED_ORDER.len() * FAST_FIXTURES.len();

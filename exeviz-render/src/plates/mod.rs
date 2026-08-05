@@ -32,8 +32,16 @@
 //!
 //! ```text
 //! tapestry, specimen, interference, sediment, orrery, loom,
-//! cartography, manuscript, marbling, score, girih, murmuration
+//! cartography, manuscript, marbling, score, girih, murmuration, astrograph
 //! ```
+//!
+//! `astrograph` is **appended rather than inserted**, and §7.1 gives the reason
+//! rather than leaving it to habit: the declared order is what a user sees and
+//! what `--plate all` iterates, the twelve ahead of it were fixed before twelve
+//! worktrees merged against them, and a thirteenth plate that inserted itself
+//! into the middle would move a line every one of those branches owns for no
+//! reading benefit. The `mod` and `use` blocks are alphabetical and it lands
+//! first in both, which is the same rule read in each block's own convention.
 //!
 //! Merge order (PR plan) is deliberately *different*, because it is optimised
 //! for shared machinery landing early rather than for reading. A plate PR
@@ -48,6 +56,7 @@
 //! Nothing else in the crate holds a plate list: `exeviz plates`, `--plate all`,
 //! the golden sweep and the default plate all read this one slice.
 
+pub mod astrograph;
 pub mod cartography;
 pub mod girih;
 pub mod interference;
@@ -61,6 +70,7 @@ pub mod sediment;
 pub mod specimen;
 pub mod tapestry;
 
+pub use astrograph::Astrograph;
 pub use cartography::Cartography;
 pub use girih::Girih;
 pub use interference::Interference;
@@ -79,24 +89,24 @@ use crate::plate::{Plate, Tier};
 /// A registered plate. `Sync` because the registry is a `static`.
 pub type PlateRef = &'static (dyn Plate + Sync);
 
-/// §7.1's **declared order**: the twelve plate ids, in the order this document
+/// §7.1's **declared order**: the thirteen plate ids, in the order this document
 /// fixes and `exeviz plates` prints, whether or not they are registered yet.
 ///
-/// Public because two things outside this module need the *planned* twelve
+/// Public because two things outside this module need the *planned* thirteen
 /// rather than the *registered* few, and a second copy of the list would be a
 /// second place to forget a plate:
 ///
 /// * `the_order_is_the_declared_one` checks the registry against it;
-/// * §11.3's fast-set budget is `12 × fixtures ≤ 48`, and a budget computed
-///   from the registered count instead would only bind at the twelfth plate —
-///   after all eleven Phase-B PRs have merged, which is exactly when
+/// * §11.3's fast-set budget is `13 × fixtures ≤ 52`, and a budget computed
+///   from the registered count instead would only bind at the last plate —
+///   after every Phase-B PR has merged, which is exactly when
 ///   "a plate that cannot make its fast-set renders fit is a plate whose
 ///   `cost()` is wrong" is most expensive to act on.
 ///
 /// The registry is a *subsequence* of this list, not a prefix: merge order
 /// deliberately differs from declared order (PR 14 lands `girih`, declared
 /// eleventh, as the registry's second entry).
-pub const DECLARED_ORDER: [&str; 12] = [
+pub const DECLARED_ORDER: [&str; 13] = [
     "tapestry",
     "specimen",
     "interference",
@@ -109,6 +119,7 @@ pub const DECLARED_ORDER: [&str; 12] = [
     "score",
     "girih",
     "murmuration",
+    "astrograph",
 ];
 
 static TAPESTRY: Tapestry = Tapestry;
@@ -123,6 +134,7 @@ static MARBLING: Marbling = Marbling;
 static SCORE: ScorePlate = ScorePlate;
 static GIRIH: Girih = Girih;
 static MURMURATION: Murmuration = Murmuration;
+static ASTROGRAPH: Astrograph = Astrograph;
 
 /// Every registered plate, in §7.1's declared order.
 ///
@@ -141,6 +153,7 @@ static REGISTERED: &[PlateRef] = &[
     &SCORE,
     &GIRIH,
     &MURMURATION,
+    &ASTROGRAPH,
 ];
 
 /// The static, ordered plate list (§7.1) — what `exeviz plates` prints.
@@ -247,13 +260,24 @@ mod tests {
         }
     }
 
-    /// The declared list is the twelve of §7.1, and it is the *only* copy.
+    /// The declared list is the thirteen of §7.1, and it is the *only* copy.
+    ///
+    /// The count is asserted rather than derived because it is a claim about the
+    /// *document*: §7.1 fixes thirteen ids and §7.17 tabulates thirteen rows, so a
+    /// fourteenth arriving here without either of those moving is a plate the
+    /// design has not admitted. `astrograph` is the thirteenth and it is
+    /// **appended**, which the tail assertion below is about: the head is the
+    /// default and the tail is the newest, and neither is alphabetical.
     #[test]
-    fn the_declared_order_is_the_designs_twelve() {
-        assert_eq!(DECLARED_ORDER.len(), 12);
+    fn the_declared_order_is_the_designs_thirteen() {
+        assert_eq!(DECLARED_ORDER.len(), 13);
         assert_eq!(DECLARED_ORDER[0], "tapestry", "the head is the default");
+        assert_eq!(
+            DECLARED_ORDER[12], "astrograph",
+            "§7.1 appends the thirteenth plate rather than inserting it"
+        );
         let unique: std::collections::BTreeSet<&str> = DECLARED_ORDER.iter().copied().collect();
-        assert_eq!(unique.len(), 12, "duplicate id in the declared order");
+        assert_eq!(unique.len(), 13, "duplicate id in the declared order");
         assert!(DECLARED_ORDER.iter().all(|id| !id.is_empty()));
     }
 

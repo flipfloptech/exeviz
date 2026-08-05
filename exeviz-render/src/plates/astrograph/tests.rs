@@ -542,9 +542,16 @@ fn the_plate_describes_itself_the_way_the_design_does() {
 /// two places and is measured in one.
 ///
 /// Mutation: any one of these moved fails on its own line —
-/// [`tone::BRIGHT_EXPONENT`] 5.00 → 2.40 fails with `left: 4612811918334230528,
-/// right: 4617315517961601024`, which is what a bit-pattern comparison prints, and
-/// it moves every pixel of every golden. **[`DISC_RADIUS`] is the one exception and
+/// [`tone::BRIGHT_EXPONENT`] 5.00 → 2.40 fails with `assertion `left == right`
+/// failed left: 4612586738352862003 right: 4617315517961601024` (`E1`), which is
+/// what a bit-pattern comparison prints, and it moves every pixel of every golden.
+/// **This comment used to read `left: 4612811918334230528, right:
+/// 4617315517961601024`, and that left-hand side is `0x4004000000000000` — 2.5, not
+/// 2.40, and a number no run has printed.** It was
+/// written for a mutation that had no harness row, so nothing could compare it with
+/// anything; `E1` is that row, and the digits above are its own. The review's
+/// blocker 38, first of three, quoted here from
+/// `33c-mutate-full-r3.log`. **[`DISC_RADIUS`] is the one exception and
 /// it is worth stating:** 0.75 → 0.7071 never reaches this assertion, because the
 /// compile-time assertion beside that constant refuses the edit first
 /// (`error[E0080]: evaluation panicked: the crop draws §7.16.3's boundary fold`),
@@ -664,9 +671,16 @@ fn every_number_the_design_states_is_the_number_the_code_uses() {
 /// `the_axis_weights_a_code_byte_by_exactly_the_ratio_it_is_given` green, which
 /// is the nearly-vacuous shape §11.8.1 rule 1 is about.
 ///
-/// Mutation: swapping [`WEIGHTS`]' two fields fails with `0.3400, wanted
-/// 2.9412`; passing `sky::Weights { code: 1.0, other: 1.0 }` from
-/// [`Sky::build`] fails with `1.0000, wanted 2.9412`.
+/// Mutation: swapping [`WEIGHTS`]' two fields fails with `0.3400, wanted 2.9412`
+/// (`B1`); passing `sky::Weights { code: 1.0, other: 1.0 }` from [`Sky::build`]
+/// fails at the *second* assertion, the one that recomputes the share from the axis,
+/// with `assertion `left == right` failed left: 3958 right: 6584` (`E2`) — an even
+/// pair weights a code byte the same as any other, so the plate's reported share and
+/// the share §7.8's weights earn part company. **For that second mutation this
+/// comment used to read `1.0000, wanted 2.9412`**, which is the first assertion's
+/// shape, from before this test grew the recomputation: the citation survived the
+/// rewrite that invalidated it, which is blocker 1's shape and blocker 38's subject.
+/// `E2` is the row that says what it prints.
 #[test]
 fn the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses() {
     let halves = [
@@ -782,6 +796,11 @@ fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
         // of every sheet, took the corner ratio from 0.9409 to 0.9428 — still under
         // `FOLD_RIM` — and left all 26 tests green. The frame's centre is the disc's
         // centre; that is what the name `disc_at` claims, and it costs one line.
+        // Mutation: `centre = 0.5·size` → `0.5·size − 0.5` fails here with `at 512²
+        // the frame's centre maps to (0.001302, 0.001302) rather than to the disc's
+        // centre, so the frame→disc map carries an offset that the corner radius
+        // cannot see` (`E7`) — 0.5 px of a 512 px frame scaled by the disc radius,
+        // which is the whole displacement and is what a maximum could not report.
         let (mid_x, mid_y) = volume::disc_at(edge / 2.0, edge / 2.0, size, DISC_RADIUS);
         assert!(
             mid_x.abs() < 1e-12 && mid_y.abs() < 1e-12,
@@ -1261,6 +1280,11 @@ fn a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance() {
 /// constant under test, which is the defect this plate produced one review pass ago
 /// (`C4`'s bound moved with the constant it bounded). A closed circle in equal steps
 /// is checkable without naming the count.
+///
+/// Mutation: `TAU` → `PI` in [`compose::entry_ray_angle`] fails with `the 8 rays
+/// close 3.1416 radians rather than a circle's 6.2832, so they overlap each other or
+/// leave a gap` (`E6`) — eight rays over half a turn, which is the finding 42 shape
+/// with the divisor doubled instead of tripled and is caught by the same assertion.
 #[test]
 fn the_entry_accents_rays_tile_the_circle_in_equal_steps() {
     let rays = compose::ENTRY_RAYS;
@@ -1557,7 +1581,13 @@ fn the_finished_sheet_still_ranks_the_measured_tone() {
     // reference *and* rung 1, makes rungs 1 and 2 the same render, and satisfies
     // both the floors and the non-increasing check. Every term here is a blur or a
     // splat over a field that is not constant, so each one has to cost the ordering
-    // something a five-decimal print can see.
+    // something a five-decimal print can see. Mutation: `if draw.field && draw.haze`
+    // → `if draw.field` fails here with `integral only and + haze rank the emission
+    // field the same to five decimals (0.99110 and 0.99110), so one of those two
+    // draws is not drawing its own term` (`E8`) — and the figure the collapsed pair
+    // agrees on is *not* rung 1's shipped 0.98696, because hazing the reference
+    // changes the reference too, which is why this had to be an equality between
+    // rungs rather than a floor under one.
     for pair in measured.windows(2) {
         assert!(
             pair[0].1 - pair[1].1 > 1e-5,
@@ -1727,8 +1757,15 @@ fn the_inverse_fold_returns_the_axis_position_the_fold_was_given() {
 /// square, and the quadrant the doc comment worries about is a quarter of that grid.
 ///
 /// Mutation: `-radius` → `radius` in the third-quadrant branch fails with
-/// `(0.0625, 0.4375) round-trips to (0.0625, 0.5625), off by 1.2e-1` — the reflected
-/// quarter, measured rather than reasoned about.
+/// `(0.0000, 0.0000) round-trips to (0.0000, 1.0000), off by 1.0e0` (`C2`) — the
+/// reflected quarter, reported at the *first* probe that reaches the worst error,
+/// because `worst_at` is updated only on `off > worst` and the sweep's first row
+/// already reaches 1.0: `to_disc(0, 0)` is `(−0.7071, −0.7071)`, whose `theta` of
+/// −3π/4 takes the mutated branch, so `v` comes back 1.0 instead of 0.0.
+/// **This comment gave the failure as `(0.0625, 0.4375) round-trips to (0.0625,
+/// 0.5625), off by 1.2e-1`, which no run has printed and none can** — the review's
+/// blocker 38, second of three, and it is a citation whose numbers were *predicted*
+/// from the geometry rather than read off the row that exists for it.
 #[test]
 fn the_plates_inverse_of_stage_four_inverts_stage_four() {
     let mut worst = 0.0_f64;
@@ -2387,9 +2424,13 @@ fn patch_chroma_spread(sheet: &Pixmap) -> f64 {
 /// spreading a step (§7.2.1 corollary 1's line between material and data).
 ///
 /// Mutation: `HUE_DITHER_QUANTA` 0.5 → 0.0 fails with `the tread's 97010 bins hold
-/// 1 distinct entropy value, so a plateau in the curve is a plateau in hue`; 0.5 →
-/// 8.0 fails with `the dither spreads a tread over 7.99 quanta, wider than the
-/// curve's own step`.
+/// 1 distinct entropy value, so a plateau in the curve is a plateau in hue` (`C3`);
+/// 0.5 → 8.0 fails with `the dither spreads a tread over 8.00 quanta, wider than the
+/// half quantum §7.16.7 declares and the one quantum the curve steps by` (`C4`).
+/// **This comment gave that second figure as `7.99` and the clause as "wider than the
+/// curve's own step"**: the run prints 8.00 and prints the assertion's own wording,
+/// and 8.00 occurs in `tone.rs`'s exponent table, which is how a whole-corpus check
+/// called the wrong digits matched. The review's blocker 38, third of three.
 #[test]
 fn the_hue_dither_breaks_a_plateau_in_the_entropy_curve() {
     let mut staircase = raw_features(Subject::default());

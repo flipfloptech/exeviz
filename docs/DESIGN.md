@@ -3551,6 +3551,74 @@ not earn is a genre, not a bug.)*
 > guard**, and this one cost four minutes because the eight failures were a legible
 > pattern rather than a wrong answer.
 
+> **And the debt PR 33c leaves in turn, which is about the *citations* rather than about
+> the harness.** Rule 1 requires a failing message to be quoted in a doc comment, and
+> nothing in a compiler binds that quotation to a run: prose compiles under every
+> mutation. **Thirteen citations on this plate were found to be predicted rather than
+> measured, across four passes** — seven quoting a number no run printed, five where rule 1
+> required a citation and none existed, and one two-digit misquote the checking instrument
+> could not see. A reader found the first twelve; the thirteenth was found by measuring the
+> instrument's own hole. That is a rate rather than a set of accidents, and the reason is
+> structural: **a citation is prose, and the tree had no mechanism that could fail because
+> of prose.**
+>
+> **It has one now, and it is a stamp rather than a run** — §11.3's `pixels.txt` mechanism
+> and §11.11's `flatness.txt` mechanism, applied to comments. Three artefacts are committed
+> under `exeviz-render/tests/citations/`: `harness.log`, one frozen clean run of the harness
+> verbatim; `check-citations.py`, the instrument that compares every row's printed message
+> with the citation at its own site in both directions; and `stamp.txt`, carrying
+> `# checked at rows R citations C digest D` over **the log's per-row messages, every
+> citation span at every declared site in the tree, and both counts**.
+> `exeviz-render/tests/citations.rs` recomputes that digest on every `cargo test`, and a
+> second test proves the digest moves when a message is edited, a span is edited, a row or a
+> span is dropped, or the order changes. So editing a citation's prose without re-running the
+> checker fails the board, and so does advancing the stamp by hand. Re-stamping is an
+> `#[ignore]`d `regenerate_*` test, manual-only for the reason §11.4's inventory rule asks
+> for: a CI job that re-stamped would advance the stamp over whatever the tree happened to
+> say, which is the one thing it exists to prevent.
+>
+> **What the stamp is not.** It is not a proof that a citation is correct — it records that
+> the citations and one archived run were last checked *together*, and fails when they part.
+> The checking is the Python's, and keeping the frozen log from going stale is an obligation
+> on §11.4's `needs-full-set` condition (nightly, release tags, `workflow_dispatch`, a
+> version bump): **re-run the harness, re-run the checker, re-cut the log, re-stamp.** That
+> leg cannot run in CI as things stand, because the harness is the untracked apparatus this
+> subsection decided it should be; it is a maintainer's obligation, recorded here, and the
+> stamp is what makes a skipped one visible — the tree's citations and the log stop agreeing
+> as soon as either moves.
+>
+> **Three debts, each measured rather than estimated.**
+>
+> 1. **Citations are typed, not generated.** The end state is a citation pasted from its own
+>    row by a tool. It is not taken here because it needs decisions this PR should not make
+>    alone — where the generated text lives, how a human edits the prose around it, and what
+>    happens when the tree and the log disagree at review time.
+> 2. **The checker cannot see a number below its measurement threshold, and the threshold is
+>    only half of why.** `NUMBER` matches two-or-more-decimal figures, three-or-more-digit
+>    integers and exponent form, so a two-digit count is invisible; and the comparison is a
+>    *substring* test, under which `44` is found inside `262144`. Measured: lowering the
+>    threshold alone changes nothing at all, and lowering it **and** comparing numbers as
+>    tokens catches the review's attack (`44 of 262144` where the run printed `12 of`) with
+>    **no false positive on this plate** — its four flags on the clean tree were one live
+>    misquote (`star 47` for the printed `star 0`, the thirteenth defect above) and two on a
+>    citation in the orrery's tests whose mutation the harness does not declare. The estimate
+>    it corrects is "one line"; it is one line and a comparison rewrite, and the next pass
+>    should take it.
+> 3. **The row-naming rule is enforced in this plate only.** Every `Mutation:` span here
+>    names the row it was copied from — `` `…the message…` (`E7`) `` — which is what lets the
+>    checker enumerate citations rather than only rows. The harness also covers PR 33b's
+>    twenty-one rows, whose citations live in `field/sky.rs` and the orrery's tests: eleven
+>    spans there name no row, and one of them cites a `FOLD_ORDER` → 6 mutation the harness
+>    does not declare at all. Retro-fitting a convention into two other plates' files is not
+>    this PR's to do; the checker reports them in a section of their own and they are owed by
+>    whichever PR next touches those tests.
+>
+> **None of this gets a row in rule 1's table**, for the reason this subsection already
+> gives above: the table counts falsified claims about the artifact under design, not
+> disclosed limits of the apparatus. The thirteen citation defects are defects in *this
+> plate's evidence*, each repaired where it was found and each now quoted from the run that
+> produced it; the instrument's holes are debt, and this is where they are written down.
+
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 
 A CI script enforces golden↔version coupling in both directions, with an ownership rule that accounts for upstream inputs.

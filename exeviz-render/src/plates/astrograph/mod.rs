@@ -493,6 +493,36 @@ pub fn unwarped_placements(
         .collect()
 }
 
+/// §7.16.1's **other** cross-plate surface: where this plate's marks actually
+/// land, warp and all.
+///
+/// [`unwarped_placements`] is the map the two plates must agree about; this is the
+/// map they must **not**, and it is here because the cheaper way of stating that
+/// limit does not control. The first version of
+/// `the_two_plates_draw_independent_warps` derived both plates' `"warp"` seeds
+/// from their two public ids and asserted the seeds differ — which is a statement
+/// about [`PlateSeeds`](crate::seed::PlateSeeds) and not about either plate, and
+/// PR 33c's mutation harness proved it: seeding this plate's whole `Sky` from the
+/// **orrery's** id left that test green. Reading the placement off the plate's own
+/// `Sky` — the same object [`render`] draws from — is what makes the limit an
+/// observation of this plate rather than of the foundation.
+///
+/// # Errors
+/// As [`Plate::render`]: a sidecar field that is present but unusable.
+pub fn warped_placements(
+    features: &Features,
+    probes: &[(u64, (f64, f64))],
+) -> Result<Vec<(f64, f64)>, RenderError> {
+    let sky = Sky::build(features)?;
+    Ok(probes
+        .iter()
+        .map(|(offset, jitter)| {
+            sky.flow
+                .place(volume::MARK_ADVECTION, sky.axis.at(*offset), *jitter)
+        })
+        .collect())
+}
+
 /// The realised chroma of the shipped ramp at its warm end, its thinnest point
 /// and its cool end (§7.16.5).
 ///

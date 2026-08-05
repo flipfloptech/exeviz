@@ -42,8 +42,6 @@ use exeviz_core::features::{
     TrigramCloud, ValueCurve, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION,
     PERM_R, PERM_X, TOOL_VERSION,
 };
-use exeviz_render::field::noise::Noise;
-use exeviz_render::field::sky;
 use exeviz_render::plates::{astrograph, orrery};
 use exeviz_render::seed::PlateSeeds;
 
@@ -186,34 +184,41 @@ fn the_two_plates_place_one_offset_at_one_point() {
 }
 
 /// **The two plates draw independent warps, and this is what that costs** —
-/// §7.16.1's limit, measured rather than asserted.
+/// §7.16.1's limit, measured on what the two plates draw.
 ///
 /// §6.1 keys a layer seed to `(plate, layer)`, so the astrograph's `"warp"` layer
-/// and the orrery's are different 256-bit seeds even though the layer has the
-/// same name, and the two plates therefore draw different flows from one
-/// fingerprint. Two things are checked, and the first is the mechanism:
+/// and the orrery's are different 256-bit seeds even though the layer has the same
+/// name, and the two plates therefore draw different flows from one fingerprint.
+/// Two things are checked and the second is the one that means anything:
 ///
-/// 1. **the two seeds differ.** That is the whole reason the sheets are not
-///    registered, and if a future rename ever made them equal the plates would
-///    silently become registered — which sounds like an improvement and is a
-///    §6.1 violation and a trap (§7.16.1 rejected buying registration that way
-///    precisely because "renaming a plate would silently change another plate's
-///    picture").
-/// 2. **the divergence is tens of pixels, not zero and not the whole disc.**
-///    §7.16.1 measures a median of 63.6 px at 2048², 116 px at the 90th
-///    percentile and 218 px at the worst, over a star-field radius of about
-///    880 px. This measures the same quantity on the same construction at the
-///    two plates' own seeds and asserts a band around it.
+/// 1. **the two seeds differ**, which is the mechanism — and if a future rename
+///    ever made them equal the plates would silently become registered, which
+///    sounds like an improvement and is a §6.1 violation and the trap §7.16.1
+///    rejected buying registration with;
+/// 2. **the two plates' own warped placements differ by tens of pixels**, read off
+///    each plate's own `Sky` through its own `warped_placements`, over the same
+///    1,028 offsets the registration test uses.
 ///
-/// **Whose ladder is being flown, said plainly:** the flow's construction is
-/// [`astrograph::WARP`] at [`astrograph::FOLD_ORDER`], because those are the
-/// public declarations, and the orrery declares the identical pair — pinned by
-/// its own `every_number_the_design_states_is_the_number_the_code_uses`, which
-/// asserts `FOLD_ORDER` 12 and the same six ladder numbers. So what this test
-/// varies is exactly the one thing that differs between the two plates here: the
-/// **seed**. That is the honest scope of it, and it is stated because the
-/// alternative — exposing the orrery's private ladder to a test — would have
-/// bought a stronger-looking test by widening a plate's API for a measurement.
+/// **The second assertion exists because the first does not control, which PR
+/// 33c's mutation harness measured rather than argued.** The first version of this
+/// test had clause 1 alone, deriving both seeds here from the two public ids: that
+/// is a statement about `PlateSeeds` and not about either plate, and seeding the
+/// astrograph's whole `Sky` from the string `"orrery"` — the exact defect §7.16.1
+/// calls a trap — left it **green**. §11.8.1 rule 1's third clause is "check that
+/// the control you built actually controls", and the cheapest form of that is to
+/// mutate the thing the control is about and watch. The repair is a public
+/// placement surface on each plate, so the limit is observed on the plates rather
+/// than re-derived beside them.
+///
+/// **Measured, in disc radii and then in pixels at 2048² over the shipped crop's
+/// 1,536 px radius: median 0.0536 (82.3 px), p90 0.1051 (161.4 px), worst 0.1816
+/// (278.9 px).** §7.16.1 quotes 63.6 px at the median and says in the same breath
+/// that its figures come from a reimplemented ladder whose "lattice hash is not the
+/// tree's"; these are the tree's own, and §7.16.1 is amended with them (§11.8.1
+/// rule 1's row 35). The band is a band rather than a value because it is one
+/// fingerprint's draw: what it has to exclude is **zero** — the seeds collided, and
+/// the sheets would be registered by accident — and **one**, the flow having
+/// stopped being a perturbation of the identity.
 #[test]
 fn the_two_plates_draw_independent_warps() {
     let features = features();
@@ -231,69 +236,60 @@ fn the_two_plates_draw_independent_warps() {
          accident"
     );
 
-    // The same construction on the two fields, at the plate's declared order.
-    let engraved = sky::Projection::new(
-        astrograph::FOLD_ORDER,
-        Noise::from_seed(&engraved_seed),
-        astrograph::WARP,
+    // What the two plates actually draw, each through its own `Sky`.
+    let probes = probes();
+    let opts = exeviz_render::plate::RenderOpts::new(2_048, true);
+    let engraved = orrery::warped_placements(&features, &opts, &probes).expect("the orrery places");
+    let photographed =
+        astrograph::warped_placements(&features, &probes).expect("the astrograph places");
+    let unwarped = astrograph::unwarped_placements(
+        &features
+            .bytes
+            .class_map
+            .runs()
+            .expect("the class map decodes"),
+        features.input.file_size,
+        &probes,
     );
-    let photographed = sky::Projection::new(
-        astrograph::FOLD_ORDER,
-        Noise::from_seed(&photographed_seed),
-        astrograph::WARP,
-    );
-    // 2048² is the canvas §7.16.1's figures are quoted at, and the star field's
-    // radius there is `DISC_RADIUS · 2048` = 1,536 px — larger than the 880 px
-    // that section quotes, because that figure predates the full-bleed crop. The
-    // band below is therefore in units of the **disc radius**, which is the
-    // quantity that does not move when the crop does.
     let mut apart: Vec<f64> = Vec::new();
-    for (offset, jitter) in probes() {
-        let runs = runs();
-        let axis = sky::Axis::build(
-            &runs,
-            FILE_SIZE,
-            sky::Weights {
-                code: astrograph::WEIGHT_CODE,
-                other: astrograph::WEIGHT_OTHER,
-            },
-        );
-        let t = axis.at(offset);
-        let left = engraved.place(t, jitter);
-        let right = photographed.place(t, jitter);
+    let mut moved_by_the_warp = 0_usize;
+    for ((left, right), plain) in engraved.iter().zip(&photographed).zip(&unwarped) {
         let (dx, dy) = (left.0 - right.0, left.1 - right.1);
         apart.push((dx * dx + dy * dy).sqrt());
+        if (right.0 - plain.0).abs() > 1e-12 || (right.1 - plain.1).abs() > 1e-12 {
+            moved_by_the_warp += 1;
+        }
     }
+    // The control this comparison needs most: both plates' warps have to be doing
+    // something, or two identical *unwarped* placements would score zero apart and
+    // read as a collision.
+    assert!(
+        moved_by_the_warp > probes.len() * 9 / 10,
+        "the warp moved only {moved_by_the_warp} of {} placements, so this \
+         comparison is measuring the unwarped map twice",
+        probes.len()
+    );
     apart.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     let median = apart[apart.len() / 2];
     let worst = *apart.last().expect("probes");
     println!(
         "MEASURED divergence in disc radii: median {median:.4} p90 {:.4} worst {worst:.4} \
-         (at 2048x2048 over a {:.0} px radius: median {:.1} px p90 {:.1} px worst {:.1} px)",
+         (at 2048² over a {:.0} px radius: median {:.1} px p90 {:.1} px worst {:.1} px)",
         apart[apart.len() * 9 / 10],
-        0.75 * 2048.0,
-        median * 0.75 * 2048.0,
-        apart[apart.len() * 9 / 10] * 0.75 * 2048.0,
-        worst * 0.75 * 2048.0
+        astrograph::DISC_RADIUS * 2048.0,
+        median * astrograph::DISC_RADIUS * 2048.0,
+        apart[apart.len() * 9 / 10] * astrograph::DISC_RADIUS * 2048.0,
+        worst * astrograph::DISC_RADIUS * 2048.0
     );
-    // **Measured on this fingerprint, in disc radii and then in pixels at 2048²
-    // over the shipped crop's 1,536 px radius: median 0.0536 (82.3 px), p90
-    // 0.1051 (161.4 px), worst 0.1816 (278.9 px).** §7.16.1 quotes 63.6 px at the
-    // median and says in the same breath that its figures come from a
-    // reimplemented ladder whose "lattice hash is not the tree's"; this is the
-    // tree's own, on the two shipped plates' own seeds, and §7.16.1 is amended
-    // with it. The band is a band rather than a value because it is one
-    // fingerprint's draw: what it has to exclude is **zero** (the seeds collided,
-    // and the sheets would be registered by accident) and **one** (the flow has
-    // stopped being a perturbation of the identity).
     assert!(
         median > 0.005,
-        "the two flows agree to {median:.4} of the disc radius at the median, \
-         which is a registration this plate does not claim and §6.1 does not allow"
+        "the two plates place one offset {median:.4} of the disc radius apart at the \
+         median, which is a registration this plate does not claim and §6.1 does \
+         not allow"
     );
     assert!(
         median < 0.15 && worst < 0.40,
-        "the two flows put one offset {median:.4} apart at the median and \
+        "the two plates put one offset {median:.4} apart at the median and \
          {worst:.4} at the worst, in disc radii, against a measured 0.0536 and \
          0.1816; §7.8's warp has a realised peak displacement of 0.0554 of the \
          square and two draws of it cannot exceed twice that by much"

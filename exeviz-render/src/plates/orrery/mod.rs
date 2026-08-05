@@ -1102,6 +1102,32 @@ pub fn unwarped_placements(
         .collect()
 }
 
+/// §7.16.1's **other** cross-plate surface: where this plate's marks actually
+/// land, warp and all — read off the same [`Sky`] [`render`] draws from.
+///
+/// Added by PR 33c beside [`unwarped_placements`] and it moves no pixel. The two
+/// plates must agree about the unwarped placement and must **not** agree about
+/// this one: §6.1 keys a layer seed to `(plate, layer)`, so the flows are
+/// independent draws (§7.16.1). Stating that limit needs both plates' *own*
+/// placements rather than a re-derivation of their seeds — a test that derives two
+/// seeds from two ids is a test of the seeding helper, which is what PR 33c's
+/// mutation harness proved by seeding the astrograph from this plate's id and
+/// watching nothing fail.
+///
+/// # Errors
+/// As [`Plate::render`]: a sidecar field that is present but unusable.
+pub fn warped_placements(
+    features: &Features,
+    opts: &RenderOpts,
+    probes: &[(u64, (f64, f64))],
+) -> Result<Vec<(f64, f64)>, RenderError> {
+    let sky = Sky::build(features, opts)?;
+    Ok(probes
+        .iter()
+        .map(|(offset, jitter)| sky.projection.place(sky.axis.at(*offset), *jitter))
+        .collect())
+}
+
 /// # Errors
 /// As [`Plate::render`]: a sidecar field that is present but unusable.
 pub fn describe(features: &Features, opts: &RenderOpts) -> Result<SkyStats, RenderError> {

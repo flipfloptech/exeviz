@@ -12,21 +12,27 @@
 # text**. `tests/citations.rs` recomputes it on every `cargo test`.
 #
 # What that buys, exactly: editing a citation's prose, or a row's message, or the
-# checker, without re-running the check fails the board — and all twelve citation
+# checker, without re-running the check fails the board — and all thirteen citation
 # defects on this plate were introduced by editing prose. Each of those four inputs
-# was perturbed in pass 5 and watched to move the digest.
+# was perturbed in pass 5 and watched to move the digest, and again in pass 6, which
+# also watched the hand-advanced digest line fail. The six messages are quoted in
+# `tests/citations.rs`'s `# Mutations` section, from the run that printed them.
 #
 # What it does NOT buy: it is not a proof that any citation is correct. It records
 # that the citations, one archived run and one instrument were last seen *together*.
 # The checking is the Python's, on §11.8.2's `needs-full-set` obligation; the limits
 # of the checking itself are in that subsection and in the script's own docstring.
-# Two of them, measured rather than argued: a two-digit count inside a citation moves
-# this digest but no checker section (the review's finding 50), and a citation at a
-# site no row declares moves nothing at all, because the stamp enumerates the frozen
-# log's rows to find the sites it reads.
+# Three of them, measured rather than argued: a two-digit count inside a citation moves
+# this digest but no checker section (the review's finding 50); a citation at a site no
+# row declares moves nothing at all, because the stamp enumerates the frozen log's rows
+# to find the sites it reads; and `tests/citations.rs` — this leg's own file — is not a
+# declared site, so the stamp is blind to its citations. Pass 6 found an invented one
+# there (`counts 214 citation spans`, a message no run printed) and the board was green
+# with it in the tree, which is the fourteenth occurrence of the class this stamp exists
+# to end and the sharpest statement available of what dating a check is not.
 #
 # Advancing this line by hand fails too: the digest is over the artefacts, not over
 # itself. Regenerate with
 #   cargo test -p exeviz-render --test citations -- --ignored regenerate
 # and only after `check-citations.py` has been re-run over the log beside it.
-# checked at rows 62 citations 413 digest d23063f71d7e85d9172072d6420fa90ad09f1bcdd8cf24ad639b223d0a2efa0a
+# checked at rows 62 citations 413 digest fd71505887e9ec5e10f8f1ffb92c8f2b01e1b3bfcf155d62d364c7790d27dfe4

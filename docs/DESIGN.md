@@ -3632,7 +3632,10 @@ not earn is a genre, not a bug.)*
 >    *substring* test, under which `44` is found inside `262144`. Measured: lowering the
 >    threshold alone changes nothing at all, and lowering it **and** comparing numbers as
 >    tokens catches the review's attack (`44 of 262144` where the run printed `12 of`) with
->    **no false positive on this plate**. Two corrections to that sentence, from pass 5.
+>    **no false positive on this plate**. **Three** corrections to that sentence, from pass 5
+>    — *pass 5 wrote "two" above three of them, and pass 6 corrected the count; the third is
+>    the one that matters most, since it is the sentence's own verdict rather than its
+>    arithmetic.*
 >    Its arithmetic does not close — one flag plus two is three, not four — and `star 47` is
 >    not a live misquote in this tree: `e61739f` repaired it, in the commit before the one
 >    that wrote the sentence, and the citation there now reads `star 0 is brighter than
@@ -3664,16 +3667,37 @@ not earn is a genre, not a bug.)*
 > disclosed limits of the apparatus. The thirteen citation defects are defects in *this
 > plate's evidence*, each repaired where it was found and each now quoted from the run that
 > produced it; the instrument's holes are debt, and this is where they are written down.
-> **Pass 5 asked the question again of its own three corrections above** — the seven-against-
-> eleven count, debt 2's arithmetic and its stale `star 47` — and reached the same answer for
-> the same reason: all three are figures this subsection reports *about the apparatus*, two of
-> them the apparatus's own over-count of itself, and none is a claim about the astrograph. A
-> reviewer is entitled to disagree, and the place to say so is a row. What did move outside
-> this subsection is the count of the class: **thirteen citations on this plate**, and since
-> then the same class twice more outside it — a digest typed into a commit message (`36aff0c`
-> corrects it) and `B1` copied from a review note into a script docstring where the run says
-> row `10` (`e0ed006` corrects it). Both were caught by the instrument rather than by a
-> reader, which is the only part of this that is new.
+> **Pass 5 asked the question again of its own corrections above, and pass 6 of its own** —
+> the seven-against-eleven count, debt 2's arithmetic, its stale `star 47`, and the widening
+> that does not catch the attack the same sentence says it catches. **That is four and pass 5
+> called it three**, counting the three it had listed and not the verdict it had overturned in
+> the same paragraph; pass 6's own additions are debt 2's "two corrections" over a list of
+> three and this sentence. All of them reach the same answer for the same reason: they are
+> figures this subsection reports *about the apparatus*, several of them the apparatus's own
+> count of itself, and none is a claim about the astrograph — so **rule 1's table stands at 38
+> rows**, with its four totals and its group count of sixteen unmoved. A reviewer is entitled
+> to disagree, and the place to say so is a row.
+>
+> What does move is the count of the class. **Thirteen citations on this plate** — that figure
+> is unchanged, and pass 6 swept it into the five places `e61739f` left at twelve, which were
+> `tests/citations.rs` (three), `check-citations.py` and `stamp.txt`: the commit that found the
+> thirteenth moved no count, which is row 35's parenthetical exactly, and one `grep` finds
+> them. **And four occurrences outside this plate, up from the two recorded here in pass 5:**
+> a digest typed into a commit message (`36aff0c` corrects it); `B1` copied from a review note
+> into a script docstring where the run says row `10` (`e0ed006` corrects it); `e0ed006`'s own
+> message reporting attack B2 as "two misquotes" where the run it quotes prints `MISQUOTES: 3`
+> — `8888`, `4444` and `1.0e9`, the third read past by the filter the author was looking
+> through rather than off the summary line beneath it; and the sharpest of them, a
+> `# Mutations` bullet in `tests/citations.rs` claiming the stamp fails with *"counts 214
+> citation spans and this tree has 215"*, a message no run has printed — the leg was committed
+> at 411 and has read 413 since `e61739f`, and one bullet stood for two counts with two
+> different messages. **The last is the only one of the four that was a doc comment in the
+> committed tree**, which is what rule 1's first clause governs, and the stamp built in this
+> subsection could not see it: `tests/citations.rs` is not a declared site, so its own
+> citations lie outside the set the stamp reads. Three of the four were caught by an
+> instrument, and the fourth by pointing this subsection's own stamp at itself, which is the
+> only part of this that is new — and the standing lesson is that an instrument's own prose is
+> the one place it does not look.
 
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 

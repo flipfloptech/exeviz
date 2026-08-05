@@ -3,9 +3,12 @@
 //!
 //! Rule 1 requires a test's doc comment to quote the failing message of the mutation
 //! that test defends. Nothing in a compiler binds that quotation to a run — prose
-//! compiles under every mutation — and twelve citations on the astrograph were found
-//! to be *predicted* rather than measured, in three consecutive review passes, each
-//! by a reader rather than by a check.
+//! compiles under every mutation — and **thirteen** citations on the astrograph were
+//! found to be *predicted* rather than measured. Twelve came from three consecutive
+//! review passes, each by a reader; the thirteenth (`E5`'s `star 47`, `e61739f`) was
+//! the first found by a check, and the check found it by being pointed at its own
+//! disclosed hole. The count was left at twelve here, in `check-citations.py` and in
+//! `stamp.txt` by the commit that found the thirteenth, and swept in pass 6.
 //!
 //! The mechanical check is `tests/citations/check-citations.py`, and it cannot run on
 //! the board: it needs the mutation harness (untracked by §11.8.2's decision) and a
@@ -21,7 +24,7 @@
 //!   digest from the log and from this tree's comments and compares it.
 //!
 //! So editing a citation's prose without re-running the checker fails the board, and
-//! so does advancing the stamp by hand while leaving a comment alone. **All twelve
+//! so does advancing the stamp by hand while leaving a comment alone. **All thirteen
 //! defects in this arc were introduced by editing prose**, which is why this is the
 //! leg that matches the failure.
 //!
@@ -324,14 +327,43 @@ fn frozen() -> (Vec<Row>, Vec<(String, String)>, String) {
 ///
 /// # Mutations
 ///
-/// * editing one word of one citation fails with *"the stamp's digest does not cover
-///   this tree's citations"*, and that is the case the whole leg exists for;
-/// * editing one message in the frozen log fails the same way;
-/// * adding or removing a citation fails on the count first — *"the stamp counts 214
-///   citation spans and this tree has 215"*;
-/// * advancing the stamp by hand and touching nothing else fails, because the digest
-///   is over the artefacts rather than over itself;
-/// * editing the checker fails, because a check is a claim about a checker.
+/// Every message below was read off the run that printed it. Each perturbation was
+/// applied to the committed tree, this leg was run, and the tree was restored.
+///
+/// * one word of `E7`'s citation prose (`carries an offset` → `carries the offset`)
+///   fails with *"the stamp's digest does not cover this tree's citations and this log's
+///   messages — a citation's prose was edited, or a message moved, without the checker
+///   being re-run"* — the case the whole leg exists for, and the shape all thirteen of
+///   this plate's citation defects had;
+/// * one character appended to one of the frozen log's 62 messages fails the same way;
+/// * removing one citation span fails on the count first — *"the stamp counts 413
+///   citation spans and this tree has 412"*;
+/// * dropping one `caught` row fails on the other count — *"the stamp counts 62 caught
+///   rows and the frozen log has 61"*;
+/// * advancing the stamp's own line by hand and touching nothing else fails, because the
+///   digest is over the artefacts rather than over itself;
+/// * editing the checker fails, because a check is a claim about a checker — putting
+///   `"instead of"` back into its `RETRACTIONS` is the measured case, and it is finding
+///   48's repair reverted.
+///
+/// **The two digests each of those prints are deliberately not quoted here**, and that is
+/// rule 1's "date it" clause rather than an omission: the left-hand one is whatever
+/// `stamp.txt` carries, so pasting it would make this comment a second copy of a number
+/// that moves on every edit to a citation or to the checker — and a stale copy of the
+/// stamp, in the file that asserts the stamp, is the defect this whole leg is for. The
+/// messages above are stable text and the counts are stable numbers; the digest pairs are
+/// in the pass-6 artefacts.
+///
+/// **Two of these bullets used to be one, reading *"adding or removing a citation fails on
+/// the count first — the stamp counts 214 citation spans and this tree has 215"*, and no
+/// run has printed that**: the counts were never 214 and 215 — this leg was committed at
+/// 411 and has read 413 since `e61739f` — and one bullet stood for two different counts
+/// with two different messages. It is the fourteenth occurrence of this arc's own class,
+/// the second inside the apparatus built to end it, and the first in a doc comment in the
+/// committed tree rather than in a commit message or a script docstring. **The stamp could
+/// not have caught it**, for the reason the fourth bullet of the module documentation above
+/// gives: this file is not a declared site, so its own citations lie outside the set the
+/// stamp reads. Measured and repaired in pass 6; §11.8.2 records it.
 ///
 /// [`the_citation_stamp_binds_every_message_and_every_span`] proves each of those
 /// rather than asserting them.
@@ -385,7 +417,7 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
         "editing a row's message must invalidate the stamp"
     );
 
-    // One character of one citation span, which is the case all twelve of this
+    // One character of one citation span, which is the case all thirteen of this
     // plate's citation defects were introduced by.
     let mut spans_edited = cited.clone();
     let last_span = spans_edited.len() - 1;

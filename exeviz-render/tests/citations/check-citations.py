@@ -8,10 +8,11 @@ Run it as `check-citations.py <harness log> [more logs]`, from the workspace roo
 §11.8.1 rule 1 requires a test's doc comment to quote the failing message of the
 mutation the test defends. Nothing in the tree binds that quotation to a run: prose
 compiles under every mutation, so a citation can be *predicted* instead of measured.
-Twelve such defects have been found on this plate. This is the mechanical check for
-them, and it is the third instrument written for the job — each of the first two was
-defeated by a *wording*, so this file states what it does not cover as plainly as
-what it does.
+Thirteen such defects have been found on this plate — twelve by three consecutive
+review passes and the thirteenth (`E5`'s `star 47`) by this script, pointed at the
+measurement threshold it discloses below. This is the mechanical check for them, and
+it is the third instrument written for the job — each of the first two was defeated
+by a *wording*, so this file states what it does not cover as plainly as what it does.
 
 ## The four questions, asked per row at the citation's own site
 

@@ -371,7 +371,7 @@ fn the_two_plates_draw_independent_warps() {
 ///
 /// Mutation, one per leg: the astrograph's `NEBULA_PEAK` 0.66 → 0.67 — a
 /// hundredth of one tone constant — fails with `the two plates' mean tone
-/// differs by -17 ten-thousandths (1783 against 1800)`; the astrograph's
+/// differs by -17 ten-thousandths (1783 against 1800)` (`A5`); the astrograph's
 /// `PACKING_LOOSE_LEN` 6.0 → 5.0 fails with `the two plates' mean tone over a
 /// sidecar with a code texture differs by 21 ten-thousandths (1894 against
 /// 1873)` — and it fails *there*, at the second leg's assertion, which is the

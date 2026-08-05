@@ -196,10 +196,10 @@ impl CodeStretch {
         // 20.1 / 25.6 / 19.8% of a globally stretched ramp and 69.4 / 55.0 / 81.1%
         // of one fitted to the region — and a statistic that moves its own
         // denominator with its numerator cannot tell those apart. Measured: with
-        // the fit widened to the whole sky, `the_hue_stretch_is_fitted_to_the_\
-        // claimed_code_region` stayed green on both its subjects (`E4`,
-        // `PASSED (bad)` twice, the second time against a fixture built for it),
-        // which is §11.8.1 rule 1's instrument clause. The endpoints are the
+        // the fit widened to the whole sky, the test that claims this fit
+        // (`E4`'s target) stayed green on both of its subjects — `PASSED (bad)`
+        // twice, the second time against a fixture built for it — which is
+        // §11.8.1 rule 1's instrument clause. The endpoints are the
         // fit's; the percentiles are the region's; on every input this plate can
         // be handed the two populations are the same vector, so nothing this
         // reports moves — the difference is only visible when the fit is changed,

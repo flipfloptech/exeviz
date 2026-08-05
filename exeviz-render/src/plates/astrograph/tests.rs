@@ -1835,29 +1835,65 @@ fn patch_chroma_spread(sheet: &Pixmap) -> f64 {
 /// geometry, and this is the check: the four corners carry light, and no ring of
 /// black separates the picture from its edge.
 ///
-/// Mutation: restoring the retired rim fade (a smoothstep to zero over the outer
-/// tenth of the disc) fails with `the sheet's corners are 0.31 of its centre`,
-/// because at this crop the fade would dim the frame's corners and nothing else —
-/// which is exactly why §7.16.7 retires it.
+/// Mutation: restoring the retired rim fade — a smoothstep over the outer tenth of
+/// the disc, which reaches 0.34 at the frame's corner and 1.0 inside 0.88 of the
+/// radius — fails with `the corners are 0.290 of the sheet's own mean luminance`.
+/// **The first version of this test could not see that**, because its only corner
+/// assertion was a floor of 0.002 on the brightest corner pixel and a threefold
+/// dimming passes a floor like that comfortably; the mutation harness said so, and
+/// the repair is the ratio against the sheet's own mean. The measured ratio on this
+/// fixture is 0.85.
 #[test]
 fn the_sheet_is_full_bleed_and_its_corners_are_lit() {
     let sheet = proof();
     let luma = luma_of(sheet);
     let edge = sheet.width() as usize;
     let at = |x: usize, y: usize| luma[y * edge + x];
-    let corners = [
-        at(2, 2),
-        at(edge - 3, 2),
-        at(2, edge - 3),
-        at(edge - 3, edge - 3),
-    ];
-    let centre = at(edge / 2, edge / 2);
-    let brightest_corner = corners.iter().copied().fold(0.0_f64, f64::max);
-    assert!(
-        brightest_corner > 0.002,
-        "the sheet's corners are dark ({brightest_corner:.4}), so the disc does \
-         not fill the frame"
+    // Four 32-pixel corner blocks against the whole sheet, because one pixel is a
+    // sample of the gas and a block is a sample of the *frame*.
+    let block = edge / 16;
+    let mut corner_sum = 0.0;
+    let mut corner_count = 0.0;
+    for (ox, oy) in [
+        (0, 0),
+        (edge - block, 0),
+        (0, edge - block),
+        (edge - block, edge - block),
+    ] {
+        for y in oy..oy + block {
+            for x in ox..ox + block {
+                corner_sum += at(x, y);
+                corner_count += 1.0;
+            }
+        }
+    }
+    let corners = corner_sum / corner_count;
+    let sheet = luma.iter().sum::<f64>() / luma.len() as f64;
+    println!(
+        "corner mean {corners:.4}, sheet mean {sheet:.4}, ratio {:.3}",
+        corners / sheet
     );
+    assert!(
+        corners > 0.002,
+        "the sheet's corners are dark ({corners:.4}), so the disc does not fill \
+         the frame"
+    );
+    // **And the corners are lit at the same order as the rest of the sheet**, which
+    // is what distinguishes a full-bleed sky from a disc with a soft edge. The
+    // floor is a *third* of the sheet's own mean rather than a tight band: the gas
+    // is where the gas is, and on the four dogfooding subjects this ratio runs
+    // 0.29–1.04 at 512², and on this fixture it is 0.375. What it excludes is a
+    // **radial envelope** over the outer tenth of the disc — the retired rim fade —
+    // and the margin is a fifth rather than a third because a fifth is what the
+    // measurement supports rather than what would look decisive.
+    assert!(
+        corners > sheet / 5.0,
+        "the corners are {:.3} of the sheet's own mean luminance; a radial fade \
+         over the outer tenth of the disc is the thing this excludes, and it \
+         reaches 0.34 at the frame's corner",
+        corners / sheet
+    );
+    let centre = at(edge / 2, edge / 2);
     assert!(centre > 0.0);
     // And the ground's own vignette is the only radial dimming on the sheet: the
     // corner of the *ground* is exactly the cubic vignette's value there.

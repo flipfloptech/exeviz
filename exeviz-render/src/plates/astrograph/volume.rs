@@ -109,6 +109,26 @@ pub(super) const TRANSPORT_STEP: u32 = 2;
 /// `the_marks_are_placed_at_the_warps_own_single_unit` checkable.
 pub(super) const MARK_ADVECTION: u32 = 1;
 
+/// **The frame → disc map: where a canvas pixel sits on the unit disc.**
+///
+/// One expression, called by [`Volume::build`] for every sample of its transport
+/// grid and by `the_crop_keeps_the_boundary_fold_out_of_the_frame`, which is the
+/// point of it being a function. §7.16.3 forbids drawing the boundary fold and
+/// §7.16.7 chooses the crop so that the fold is off the frame; that claim is about
+/// *this* arithmetic, and a test that recomputed it from the two constants would be
+/// checking the constants against each other — which is what the first version of
+/// that test did, and why the only mutation that could falsify it was one the
+/// compile-time assertion beside [`super::DISC_RADIUS`] refuses (the review's
+/// blocker 2).
+///
+/// The radius is normalised to the disc, so 1.0 is the rim and
+/// [`super::FOLD_RIM`] is where the two-to-one boundary fold begins.
+pub(super) fn disc_at(x: f64, y: f64, size: u32, disc: f64) -> (f64, f64) {
+    let centre = 0.5 * f64::from(size);
+    let radius_px = disc * f64::from(size);
+    ((x - centre) / radius_px, (y - centre) / radius_px)
+}
+
 /// Stage 4 inverted: a point of the unit disc → its square coordinates.
 ///
 /// Derived from [`sky::to_disc`]'s own four cases rather than lifted from a
@@ -258,8 +278,6 @@ impl Volume {
     )]
     pub(super) fn build(flow: &Flow, size: u32, disc: f64) -> Self {
         let edge = ((f64::from(size) / f64::from(TRANSPORT_STEP)).ceil() as usize).max(2);
-        let radius_px = disc * f64::from(size);
-        let centre = 0.5 * f64::from(size);
         let stride = f64::from(TRANSPORT_STEP);
 
         // Every sample of the reduced grid, including the ones outside the disc:
@@ -267,9 +285,16 @@ impl Volume {
         // the limb is answered with the disc point it projects onto.
         let mut position: Vec<(f64, f64)> = Vec::with_capacity(edge * edge);
         for y in 0..edge {
-            let py = ((y as f64 + 0.5) * stride - centre) / radius_px;
             for x in 0..edge {
-                let px = ((x as f64 + 0.5) * stride - centre) / radius_px;
+                // The frame → disc map, in the one place it is written
+                // ([`disc_at`]): this grid's samples and the crop test measure the
+                // same expression.
+                let (px, py) = disc_at(
+                    (x as f64 + 0.5) * stride,
+                    (y as f64 + 0.5) * stride,
+                    size,
+                    disc,
+                );
                 let radius = (px * px + py * py).sqrt();
                 let (px, py) = if radius > 1.0 {
                     (px / radius, py / radius)

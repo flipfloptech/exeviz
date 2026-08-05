@@ -32,10 +32,14 @@
 //! **The two plates are not registered mark for mark and this plate does not say
 //! they are.** §6.1 keys a seed to `(plate, layer)`, so `astrograph`/`"warp"` is
 //! not `orrery`/`"warp"`: the two plates draw *independent flows* from one
-//! fingerprint. Measured, two independent draws of §7.8's ladder put the same
-//! point **63.6 px apart at the median** at 2048², 116 px at the 90th percentile
-//! and 218 px at the worst, against a star-field radius of about 880 px — 7% of
-//! the radius at the median. The sheets are the same sky at the scale of a
+//! fingerprint. **Measured on the two shipped plates over 1,028 offsets: a median
+//! of 5.4% of the disc radius, which is 82.3 px at 2048² at this plate's crop, with
+//! 10.5% (161.4 px) at the 90th percentile and 18.2% (278.9 px) at the worst**
+//! (`the_two_plates_draw_independent_warps`). §7.16.1's own 63.6 px was measured on
+//! a *reimplemented* ladder — that subsection says so — against a pre-crop radius of
+//! 881 px; §11.8.1 rule 1's row 35 records the correction, and the fraction falls
+//! while the pixel count rises because the full-bleed crop draws the disc at
+//! 1,536 px. The sheets are the same sky at the scale of a
 //! region and are **not** comparable mark for mark: a reader may say "that
 //! bright arc is the same arc" and may not say "that is the same star". A reader
 //! who lines the two sheets up and finds a star moved has found the second
@@ -471,8 +475,10 @@ pub fn describe(features: &Features) -> Result<SkyStats, RenderError> {
 /// point of comparing here.** Stages 1, 2 and 4 do not read it, so this is
 /// exactly the part of the projection the two plates *can* agree about while
 /// their sheets are not registered: §6.1 keys a seed to `(plate, layer)`, so the
-/// warps are independent draws and the same function lands a median of 63.6 px
-/// apart at 2048² (§7.16.1, §7.16.7's fourth non-claim).
+/// warps are independent draws and the same function lands a median of **5.4% of
+/// the disc radius — 82.3 px at 2048²** at this plate's crop, measured on the two
+/// shipped plates (§7.16.1's PR 33c amendment, §7.16.7's fourth non-claim,
+/// §11.8.1 rule 1's row 35).
 ///
 /// `probes` is `(file offset, sub-cell jitter)`, because a placement that ignored
 /// the jitter would agree between two plates for the wrong reason.
@@ -606,9 +612,12 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, Render
     let volume = Volume::build(&sky.flow, opts.size, DISC_RADIUS);
     Ok(RenderOutput {
         pixmap: compose::render(&sky, volume, opts, Draw::SHEET),
-        // §12.3, §7.16.7: this plate has no reportable cap. The list is
-        // deliberately empty rather than absent, because `exeviz:caps` says
-        // "nothing bound" and that is a measurement.
+        // §12.3, §7.16.7: this plate has no reportable cap, so the report is empty
+        // and **no `exeviz:caps` key is written at all** — which is what §12.3 and
+        // §11.8.1 rule 3 both say an empty report means ("a render that does not is
+        // missing the key entirely"). This comment used to claim the empty list
+        // writes the key and called that a measurement; it does not, none of this
+        // plate's provenance rows carries one, and the review's note 22 measured it.
         caps: CapReport::none(),
     })
 }

@@ -223,6 +223,17 @@ pub(super) fn thunk_positions(
 }
 
 /// How many stars carry vanes on this subject (§7.2.3 tier 1).
+///
+/// **The floor vanes every star on a population of five or fewer, and that is
+/// declared rather than discovered**: `SPIKED_MIN.min(population)` is what keeps a
+/// tiny sky from having no bright star at all, and at three stars it makes all three
+/// bright — the lattice of crosses §7.16.7's amendment corrected 256 down to avoid,
+/// arriving at the other end of the range (the review's note 31). No fixture and no
+/// dogfooding subject is within two orders of magnitude of it — the thinnest is `ls`
+/// at 327 marks — the clamp cannot panic, and
+/// `the_glow_and_the_vanes_are_functions_of_the_stars_own_level` pins both ends of
+/// the ladder, so the behaviour is bounded and stated rather than left for whoever
+/// first renders a five-function binary.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,

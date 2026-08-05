@@ -467,11 +467,18 @@ fn the_plate_describes_itself_the_way_the_design_does() {
 /// prevents is the one §11.8.1 rule 1's row 27 is about: a number that exists in
 /// two places and is measured in one.
 ///
-/// Mutation: any one of these moved fails on its own line. [`DISC_RADIUS`]
-/// 0.75 → 0.7071 fails with `left: 0.7071, right: 0.75` **and** would put
-/// §7.16.3's boundary fold in the picture's corners, which the compile-time
-/// assertion beside that constant refuses; [`tone::BRIGHT_EXPONENT`] 5.00 → 2.40
-/// fails here and moves every pixel of every golden.
+/// Mutation: any one of these moved fails on its own line —
+/// [`tone::BRIGHT_EXPONENT`] 5.00 → 2.40 fails with `left: 4612811918334230528,
+/// right: 4617315517961601024`, which is what a bit-pattern comparison prints, and
+/// it moves every pixel of every golden. **[`DISC_RADIUS`] is the one exception and
+/// it is worth stating:** 0.75 → 0.7071 never reaches this assertion, because the
+/// compile-time assertion beside that constant refuses the edit first
+/// (`error[E0080]: evaluation panicked: the crop draws §7.16.3's boundary fold`),
+/// and 0.75 → 0.80 is caught by
+/// `the_crop_costs_the_share_of_the_functions_the_design_states` before it would be
+/// caught here. This comment used to quote `left: 0.7071, right: 0.75` from that
+/// non-compiling edit — a message this assertion cannot print, since it compares bit
+/// patterns — which is the review's blocker 2.
 #[test]
 fn every_number_the_design_states_is_the_number_the_code_uses() {
     // §7.16.1: "the weighted offset axis → the Hilbert fold at order 12". The
@@ -627,30 +634,59 @@ fn the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses() {
 /// states that arithmetic; this **measures** the realised corner radius at four
 /// canvases, which is the half a `const` cannot do.
 ///
-/// Mutation: [`DISC_RADIUS`] 0.75 → 0.7071 fails with `at 2048² the frame's
-/// corner sits at 1.0000 of the disc radius, past the fold at 0.955` — and at
-/// 0.7071 the corner is exactly the rim, which is the geometry the sweep that
-/// chose 0.75 rejected.
+/// **Measured through the plate's own frame → disc expression**, which is the
+/// repair the review's blocker 2 asked for. The first version recomputed the corner
+/// from `DISC_RADIUS` and compared it against `FOLD_RIM` — two constants checked
+/// against each other, with no plate code in the loop — and the only mutation that
+/// could falsify it, `DISC_RADIUS` 0.75 → 0.7071, **does not compile**: the
+/// compile-time assertion beside that constant is the same inequality without the
+/// half-pixel inset, so it is strictly stronger and panics in const evaluation first
+/// (`error[E0080]: evaluation panicked: the crop draws §7.16.3's boundary fold`). A
+/// citation quoting an assertion failure from a build that never ran is §11.8.2's
+/// second scraping family arriving through a doc comment, which is exactly where the
+/// harness cannot see it.
+///
+/// So this drives [`volume::disc_at`] — the expression `Volume::build` maps every
+/// transport sample through — at the four extreme pixels of four canvases. The third
+/// assertion is also gone: `corner > 0.5 / DISC_RADIUS` was "a square's corner is
+/// farther from its centre than its edge midpoint", true of every canvas and every
+/// crop (the review's note 27).
+///
+/// Mutation: `disc_at` dividing by `disc * edge * 0.9` — a 10% error in the frame's
+/// own scale, which compiles — fails with `at 512² the frame's corner sits at 1.0476
+/// of the disc radius, past the fold at 0.955`.
 #[test]
 fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
     for size in [512_u32, 1_024, 2_048, 8_192] {
         let edge = f64::from(size);
-        let radius_px = DISC_RADIUS * edge;
-        let centre = 0.5 * edge;
-        // The furthest point of the frame from its centre is a corner, and the
-        // pixel centre nearest it is half a pixel inside.
-        let corner = ((centre - 0.5) * (centre - 0.5) * 2.0).sqrt() / radius_px;
+        // The four extreme pixel centres of the frame, through the plate's own map.
+        let mut corner = 0.0_f64;
+        for (x, y) in [
+            (0.5, 0.5),
+            (edge - 0.5, 0.5),
+            (0.5, edge - 0.5),
+            (edge - 0.5, edge - 0.5),
+        ] {
+            let (px, py) = volume::disc_at(x, y, size, DISC_RADIUS);
+            corner = corner.max((px * px + py * py).sqrt());
+        }
         assert!(
             corner < FOLD_RIM,
             "at {size}² the frame's corner sits at {corner:.4} of the disc radius, \
              past the fold at {FOLD_RIM}"
         );
-        assert!(corner < 1.0, "at {size}² the frame leaves the disc");
-        // …and it is genuinely full-bleed: the corner is outside the inscribed
-        // circle, so there is no black margin anywhere on the sheet.
         assert!(
-            corner > 0.5 / DISC_RADIUS,
-            "at {size}² the disc does not reach the frame's edge"
+            corner < 1.0,
+            "at {size}² the frame leaves the disc, so the sheet has a rim in it"
+        );
+        // Full bleed as a property rather than as a tautology: the frame's furthest
+        // point is most of the way to the rim, so the disc is the picture and not an
+        // object inside it.
+        assert!(
+            corner > 0.7,
+            "at {size}² the frame's corner is only {corner:.4} of the way to the \
+             rim, so the disc is drawn far larger than the frame and the crop has \
+             stopped being a crop"
         );
     }
 }
@@ -1147,27 +1183,50 @@ fn no_pixel_depends_on_the_order_the_marks_were_drawn_in() {
 ///
 /// The claim §7.16.4 makes is a *rank correlation at a stage*, not monotonicity:
 /// every step of the tone chain is monotone at a pixel, and the haze is a spatial
-/// average, so no per-pixel monotonicity survives the composite. This measures
-/// the ladder the design prints — the volume integral alone, then the haze, then
-/// the glare, then the marks — as Spearman correlations against the integral, and
-/// asserts three things:
+/// average, so no per-pixel monotonicity survives the composite.
 ///
-/// * the integral ranks itself exactly (1.0, which is the control that says the
-///   instrument is measuring what it claims);
+/// **The reference is the depth-integrated emission's own composited light**, in
+/// linear light before any encode, which is the quantity §7.16.4's row is about.
+/// The first version used the integral stage's *encoded sheet* instead, which made
+/// the first rung `spearman(x, x)` — 1.0 for any implementation, and quoted in this
+/// comment as "the control that says the instrument is measuring what it claims",
+/// which it was not (the review's note 21). So the four rungs are §7.16.4's own —
+/// the integral encoded, then the haze, then the glare, then the marks, each against
+/// the light — and three things are asserted:
+///
+/// * the first rung clears a **high** floor and is **not** 1.0: what it measures is
+///   the eight-bit encode's own cost to the ordering, which §7.16.4 puts at 0.0041
+///   on `kernel32` at 2048², and a 1.0 there means the reference has silently become
+///   the sheet again;
 /// * every later stage clears a floor;
 /// * the correlation **falls** as terms are added, which is the shape §7.16.4
-///   measures and the reason round 4's glare was admitted on a ratio rather than
-///   on an argument.
+///   measures and the reason round 4's glare was admitted on a ratio rather than on
+///   an argument.
 ///
-/// The figures here are this plate's at 512² on the synthetic subject and are
-/// *not* §7.16.4's 0.9640 / 0.95263 / 0.92850, which are `kernel32`'s at 2048².
-/// A floor is quoted rather than a value because the quantity depends on the
-/// subject and the canvas, and naming the population is §11.8.1 rule 1's own
-/// instruction.
+/// **Measured, this fixture at 512²: 0.98696 / 0.93554 / 0.90949 / 0.90503.** The
+/// floor is 0.88 rather than 0.90: two and a half points under the measurement is a
+/// regression floor, five thousandths under it is a tripwire. §7.16.4's own figures
+/// are 0.99588 / 0.96160 / 0.95014 / 0.92578 — the same pair of quantities on
+/// `kernel32` at 2048², which is why floors are asserted and the ladder is printed.
 ///
-/// Mutation: applying the shoulder per channel rather than to luminance fails
-/// with `+ marks ranks the integral at 0.79` — which is the defect the
-/// luminance-mapped shoulder was built to remove, visible here as a number.
+/// Mutation: `GLARE_WEIGHT` 0.085 → 3.0 — a spatial term made to swamp the field —
+/// fails with `+ glare ranks the emission field at 0.65999, under this plate's floor
+/// of 0.88`. Reverting the reference to the encoded integral makes the first rung
+/// exactly 1.00000 and fails the `not 1.0` assertion.
+///
+/// **And what this ladder cannot see, measured rather than assumed:** applying the
+/// shoulder **per channel** moves it from 0.90503 to 0.90500 — three
+/// hundred-thousandths — so it cannot fire at any floor this test could carry. This
+/// comment used to cite that mutation as a failure (the review's blocker 1) and the
+/// citation was false in both versions of the test: with the sheet as the reference
+/// because both sides went through the same shoulder, and with the light as the
+/// reference because a rank correlation over a near-neutral field barely moves when
+/// one monotone curve replaces another. The test that sees it is
+/// `a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance`, which compares
+/// two colours at one field value algebraically instead of comparing an image with a
+/// field statistically: `at light 0.1 the shoulder separates a tinted star
+/// (0.094212) from a white one (0.095163)`. Two instruments, one defect, and only
+/// one of them can see it.
 #[test]
 fn the_finished_sheet_still_ranks_the_measured_tone() {
     let sky = Sky::build(sample()).expect("a sky");
@@ -1191,8 +1250,26 @@ fn the_finished_sheet_still_ranks_the_measured_tone() {
         ),
         ("+ marks (shipped)", Draw::SHEET),
     ];
+    // The reference: the depth-integrated emission's own light, in linear light,
+    // before the encode — §7.16.4's own first column, and the quantity its row is a
+    // claim about.
+    let (light, _) = compose::compose(
+        &sky,
+        volume::Volume::build(&sky.flow, opts.size, DISC_RADIUS),
+        &opts,
+        Draw::INTEGRAL,
+    );
+    let emission: Vec<f64> = (0..light[0].len())
+        .map(|slot| {
+            Rgb::new(
+                f64::from(light[0][slot]),
+                f64::from(light[1][slot]),
+                f64::from(light[2][slot]),
+            )
+            .luma()
+        })
+        .collect();
     let mut measured: Vec<(&str, f64)> = Vec::new();
-    let mut reference: Option<Vec<f64>> = None;
     for (name, draw) in ladder {
         let sheet = compose::render(
             &sky,
@@ -1200,28 +1277,41 @@ fn the_finished_sheet_still_ranks_the_measured_tone() {
             &opts,
             draw,
         );
-        let luma = luma_of(&sheet);
-        let base = reference.get_or_insert_with(|| luma.clone());
-        measured.push((name, spearman(base, &luma)));
+        measured.push((name, spearman(&emission, &luma_of(&sheet))));
     }
+    println!("§7.16.4's ladder, this fixture at 512²:");
+    for (name, rho) in &measured {
+        println!("    {name:<20} rho = {rho:.5}");
+    }
+    // The first rung is the encode's own cost and nothing else, so it is high — and
+    // it is **not** one: a 1.0 here means the reference has become the sheet.
     assert!(
-        (measured[0].1 - 1.0).abs() < 1e-12,
-        "the integral does not rank itself: {:.5}",
+        measured[0].1 > 0.97,
+        "the encoded integral ranks the emission field at {:.5}, under the floor of \
+         0.97 — §7.16.4 puts the encode's own cost at 0.0041",
+        measured[0].1
+    );
+    assert!(
+        measured[0].1 < 1.0 - 1e-9,
+        "the encoded integral ranks the emission field at exactly {:.5}, so this \
+         ladder is comparing the sheet with itself rather than with the light (the \
+         review's note 21)",
         measured[0].1
     );
     for (name, rho) in &measured[1..] {
         assert!(
-            *rho > 0.90,
-            "{name} ranks the integral at {rho:.5}, under this plate's floor of \
-             0.90 — §7.16.4's own figures are 0.9640 / 0.95263 / 0.92850 on \
-             `kernel32` at 2048²"
+            *rho > 0.88,
+            "{name} ranks the emission field at {rho:.5}, under this plate's floor \
+             of 0.88 — measured at 0.93554 / 0.90949 / 0.90503 on this fixture, and \
+             §7.16.4's own figures are 0.96160 / 0.95014 / 0.92578 on `kernel32` at \
+             2048²"
         );
     }
     for pair in measured.windows(2) {
         assert!(
             pair[1].1 <= pair[0].1 + 1e-9,
-            "{} ranks the integral higher ({:.5}) than {} does ({:.5}); every \
-             spatial term costs the ordering and none can buy it back",
+            "{} ranks the emission field higher ({:.5}) than {} does ({:.5}); \
+             every spatial term costs the ordering and none can buy it back",
             pair[1].0,
             pair[1].1,
             pair[0].0,

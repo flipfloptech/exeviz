@@ -203,6 +203,15 @@ const THUNK_RADIUS_PX: f64 = 1.0;
 const THUNK_LIGHT: f64 = 0.22;
 
 /// The entry accent: eight rays, on the orrery's own gate (§7.16.4, §7.3.7).
+///
+/// The count is a constant rather than a loop bound so that it is *pinnable*: the
+/// review found `for ray in 0..3` in place of `0..8` left all 23 plate tests green
+/// (its note 24). The ray count is composition — §7.16.4's entry row asks only for
+/// the gate, which `the_entry_accent_is_suppressed_for_raw_and_for_a_zero_entry`
+/// holds — so what it gets is a declaration
+/// `every_number_the_design_states_is_the_number_the_code_uses` pins, rather than a
+/// statistic about the picture.
+pub(super) const ENTRY_RAYS: u32 = 8;
 const ENTRY_RAY_PX: f64 = 17.0;
 const ENTRY_LIGHT: f64 = 3.2;
 
@@ -240,15 +249,17 @@ pub(super) const GLARE_KNEE: f64 = 0.30;
 /// move a magnitude.
 pub(super) const STAR_TINT: f64 = 0.55;
 
-/// What to draw: the whole sheet, the plate's own ground, or the sheet with
-/// every slab's mark list reversed.
+/// What to draw: the shipped sheet ([`Draw::SHEET`]), the volume integral alone
+/// ([`Draw::INTEGRAL`], which is the ladder test's reference), or either with every
+/// slab's mark list reversed (§7.16.4's order-independence control). The plate's own
+/// **ground** is not a `Draw`: it is the free function [`ground`], which draws no
+/// field and no marks and so needs no configuration.
 ///
-/// Three configurations and no more. A plate that carries a parameter for every
-/// rejected variant is a plate whose controls drift (§11.8.1 rule 1's row 27),
-/// so the rejected paths — the converging bundle, the supersampled field, the
-/// seeded noise, the per-channel shoulder, the emission floor — are **not**
-/// parameters here; they are in the prototype and in §7.16's amendments, where a
-/// reader can find both the measurement and the reason.
+/// *(That opening line named a configuration `Draw` cannot express and omitted the
+/// one it has, and the paragraph below it stood twice, ten lines apart, with the
+/// first copy left dangling — one edit applied to the prose and not to the
+/// inventory. The review's finding 17.)*
+///
 /// **Every one of these is a control the design names**, and that is the test
 /// they have to pass to be here. §7.16.4's ordering row is admitted on "the
 /// correlation does not fall when a term is added", which is a statement about
@@ -475,7 +486,7 @@ pub(super) fn compose(
                         colour.scale(ENTRY_LIGHT),
                         &clear,
                     );
-                    for ray in 0..8 {
+                    for ray in 0..ENTRY_RAYS {
                         let angle = core::f64::consts::PI * f64::from(ray) / 4.0;
                         splat_ray(
                             &mut starlight,
@@ -868,10 +879,16 @@ pub(super) fn shoulder(colour: Rgb) -> Rgb {
 
 /// Add the ground, apply the shoulder, encode once (§7.4.4).
 ///
-/// The ground is the same for the sheet and for [`Draw::GROUND`] — a black sky,
-/// its grain and its vignette — which is what makes §11.11.5's ink pair a
-/// comparison against *this plate's own* ground rather than against a blank
-/// canvas.
+/// The ground is the same for the sheet and for [`ground`] — a black sky, its
+/// grain and its vignette — which is what makes §11.11.5's ink pair a comparison
+/// against *this plate's own* ground rather than against a blank canvas.
+///
+/// *(This named `Draw::GROUND` and there is no such constant: the ground is the
+/// free function beside this one, which takes no [`Draw`] at all. The review's
+/// finding 9 — and it measured what the rustdoc gate can see, which is that a
+/// broken link inside a **private** item is not reported by `cargo doc --no-deps`
+/// in either direction, so this one was invisible to the board leg quoted as
+/// covering it.)*
 #[allow(clippy::cast_precision_loss)]
 fn encode(light: &[Vec<f32>; 3], sky: &Sky, size: u32) -> Pixmap {
     let edge = size as usize;

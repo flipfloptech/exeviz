@@ -1013,8 +1013,13 @@ fn every_star_is_a_function_with_file_backed_bytes() {
 /// composition of these two maps makes checkable: brightness is the statistic and
 /// the statistic weights instruction count *and* callers.
 ///
-/// Mutation: ranking on `(statistic desc)` fails with `star 47 is brighter than
-/// star 46 at a lower statistic` (`E5`); taking the level from a min–max stretch of the
+/// Mutation: ranking on `(statistic desc)` fails with `star 0 is brighter than star
+/// 1 at a lower statistic` (`E5`) — the first pair the sweep reaches, because a
+/// reversed rank puts the whole order the wrong way round rather than one pair of it.
+/// **This citation used to read `star 47 is brighter than star 46`, which no run has
+/// printed**: two-digit counts sit below the checker's measurement threshold, so it
+/// could not see them (the review's finding 50, and this is that hole holding a live
+/// misquote at `386ecdd`). Taking the level from a min–max stretch of the
 /// statistic leaves this test green and is caught by
 /// [`the_brightness_gauge_adapts_to_the_subject`], which is the sparse-subject
 /// half of the same claim and the reason §7.2.3 records rank-based sizing as its

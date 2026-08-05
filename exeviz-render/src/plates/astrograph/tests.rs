@@ -2010,11 +2010,22 @@ fn the_hue_stretch_is_fitted_to_the_claimed_code_region() {
 /// section states. On the four dogfooding subjects at 2048² the same instrument
 /// reads **16.16 / 28.68 / 12.30 / 24.74** (`ls` / `kernel32` / `bat` / sparse) and
 /// the *orrery's* own sheet reads **0.14** — one ink, measured with the statistic
-/// that decides this plate's join, which is the control §7.16.6 never had.
+/// that decides this plate's join, which is the control §7.16.6 could not build
+/// from a synthetic input: a real plate with one ink. *(This said "the control
+/// §7.16.6 never had", which is false as written — that subsection's round-4
+/// amendment reports A's flattened-entropy control measured in three successive
+/// rounds, 6.87–24.01, then 0.65–6.15, then 0.08–1.51, and this test uses that
+/// control and quotes its standard four lines above. What §7.16.6 spent three
+/// rounds wanting was a rebuilt condition **B**. The review's finding 19.)*
 ///
-/// The patches here are equal-area on the *sheet* rather than on the disc, which at
-/// this crop is the same partition of the same gas and a different one of the
-/// projection — stated because §7.16.6's own partition is the disc's.
+/// The patches here are equal-area on the *sheet* rather than on the disc, and
+/// each patch's mean is over **all** its pixels where §7.16.6's is over its inked
+/// ones — which at this crop is the same partition of the same gas and a different
+/// one of the projection, and a mean that is pulled toward the ground rather than
+/// away from it. Stated because §7.16.6's own partition is the disc's: the
+/// deviation is conservative for the plate (a darker patch mean shrinks the
+/// pairwise distances this test needs to exceed 6.0) and immaterial for the
+/// control, whose sheet has no chroma to dilute.
 ///
 /// Mutation: reading the ramp at a constant position — the wash the gate exists to
 /// catch — fails with `the plate scores 1.7 codes against a bar of 6.0`. That 1.7

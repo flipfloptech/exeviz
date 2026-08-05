@@ -1742,7 +1742,8 @@ fn the_tables_cover_every_plate_and_set() {
     //
     // **Measured against the declared thirteen, not the registered few**, which
     // is the whole point and which an earlier version of this assertion got
-    // wrong: `registered × fixtures ≤ 48` is satisfied by *twelve* fixtures per
+    // wrong: `registered × fixtures ≤ 52` (48 when that mistake was made) is
+    // satisfied by *twelve* fixtures per
     // plate while only one plate exists, so the ceiling would first bind at the
     // last plate — after every Phase-B PR had merged, and long after
     // the cheap moment to act. Computed from `DECLARED_ORDER`, adding a fifth

@@ -557,6 +557,15 @@ fn every_number_the_design_states_is_the_number_the_code_uses() {
 /// **The weights this plate declares are the weights the shared axis uses**,
 /// measured on the axis rather than read off the constants.
 ///
+/// **Named for the plate rather than for "this plate", and the reason is a
+/// citation rather than a preference.** The orrery's own seam test is
+/// `the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses`, and
+/// with two plates sharing that name a doc comment citing it names two tests and
+/// `scripts/lint-wall.sh`'s citation check cannot tell which — it resolves a name
+/// against the tree's identifiers and both exist. PR 33c's mutation harness is
+/// what noticed: it refuses to run a mutation whose test name resolves to more
+/// than one test, which is the substring family's own defect one level up.
+///
 /// The seam has two halves and only this one is about the plate:
 /// [`every_number_the_design_states_is_the_number_the_code_uses`] pins the two
 /// numbers against §7.8's literals, and what that leaves unpinned is whether
@@ -570,7 +579,7 @@ fn every_number_the_design_states_is_the_number_the_code_uses() {
 /// 2.9412`; passing `sky::Weights { code: 1.0, other: 1.0 }` from
 /// [`Sky::build`] fails with `1.0000, wanted 2.9412`.
 #[test]
-fn the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses() {
+fn the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses() {
     let halves = [
         ClassRun {
             len: 1_024,

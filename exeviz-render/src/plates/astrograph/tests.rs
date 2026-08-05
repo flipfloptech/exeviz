@@ -133,7 +133,8 @@ impl Default for Subject {
 /// fit widened to the whole sky, every assertion in
 /// `the_hue_stretch_is_fitted_to_the_claimed_code_region` stayed green (`E4`,
 /// `PASSED (bad)` on its first run) — a claim whose instrument could not see it,
-/// which is §11.8.1 rule 1's PR-24 clause.
+/// which is §11.8.1 rule 1's PR-24 clause. On this subject the same mutation
+/// prints "the code region occupies **487** of the ramp", 4.87% against 8,446.
 ///
 /// Here the windows over the `Code` run carry 1,800–1,960 and every other window
 /// spans 200–4,000, so the region is 4% of the sky's range. Fitted to the region,
@@ -2148,8 +2149,15 @@ fn the_hue_stretch_is_fitted_to_the_claimed_code_region() {
     // **The claim about the *fit* is asserted on a subject where the fit matters.**
     // On `sample()` it cannot be: its entropy is uncorrelated with its class map, so
     // the code region and the sky have one distribution and fitting to either gives
-    // the same stretch — measured, by giving the citation a harness row and watching
-    // it pass (`E4`, and the review's blocker 38 is what asked for the row).
+    // the same stretch. Mutation: the stretch fitted to the whole sky
+    // (`emission::CodeStretch::fit` taking its endpoints from `field.entropy`) fails
+    // here with "the code region occupies **487** of the ramp" — 4.87%, which is the
+    // band's share of the sky's range, against the 8,446 the region's own fit gives
+    // it. That is `E4`, and it took two runs and two repairs to become visible: the
+    // first returned `PASSED (bad)` for want of this subject, the second for want of
+    // a statistic that does not move its denominator with its numerator (see
+    // `CodeStretch::fit`). The review's blocker 38 — every citation gets a harness
+    // row — is what asked for the row that found both.
     let banded = features_with_a_narrow_code_band();
     let banded_stats = describe(&banded).expect("the narrow-band sky describes");
     println!(

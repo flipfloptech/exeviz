@@ -135,12 +135,16 @@ impl Palette {
 pub(super) struct CodeStretch {
     low: f64,
     high: f64,
-    /// Share of the code region that clips — 4% by construction.
+    /// Share of the code region that clips — 4% by construction *while the ramp
+    /// is fitted to that region*, and a share of the region either way.
     pub(super) code_clipped: f64,
     /// Share of the whole sky that clips, which is the cost §7.16.2 states.
     pub(super) sky_clipped: f64,
     /// How much of the ramp the code region occupies between its own 5th and
-    /// 95th percentiles — the number the fit exists to raise.
+    /// 95th percentiles — the number the fit exists to raise. **The region's
+    /// percentiles against the fit's endpoints**, so that it is §7.16.2's
+    /// quantity at either fit rather than only at the one that ships; see
+    /// [`CodeStretch::fit`].
     pub(super) code_occupancy: f64,
 }
 
@@ -149,7 +153,8 @@ impl CodeStretch {
     ///
     /// With no claimed code at all — a stripped subject whose functions are all
     /// prologue-scanned, or a sidecar whose class map has no `Code` run — the
-    /// fit falls back to the whole sky rather than to a constant, because a
+    /// region, and with it the fit, falls back to the whole sky rather than to a
+    /// constant (so the three statistics are then about the sky), because a
     /// degenerate fit is answered rather than diagnosed (§9.6) and the sky is
     /// the population the ramp would otherwise be fitted to nothing at all.
     #[allow(
@@ -158,26 +163,51 @@ impl CodeStretch {
         clippy::cast_sign_loss
     )]
     pub(super) fn fit(field: &Field) -> Self {
-        let mut code: Vec<f32> = field
+        let order = |left: &f32, right: &f32| {
+            left.partial_cmp(right)
+                .unwrap_or(core::cmp::Ordering::Equal)
+        };
+        // §7.16.2's **region**: every window the class map calls `Code`, sorted.
+        // All three of this struct's statistics are about *this* population, and
+        // which population the ramp is **fitted** to is a second question, four
+        // lines down.
+        let mut region: Vec<f32> = field
             .entropy
             .iter()
             .zip(&field.claimed_code)
             .filter(|(_, is_code)| **is_code)
             .map(|(value, _)| *value)
             .collect();
-        if code.is_empty() {
-            code = field.entropy.clone();
+        if region.is_empty() {
+            region = field.entropy.clone();
         }
-        code.sort_by(|left, right| {
-            left.partial_cmp(right)
-                .unwrap_or(core::cmp::Ordering::Equal)
-        });
-        let pick = |percentile: f64| -> f64 {
-            let position = percentile * (code.len() - 1) as f64;
-            let index = (position.round() as usize).min(code.len() - 1);
-            f64::from(code[index])
+        region.sort_by(order);
+        let percentile = |values: &[f32], share: f64| -> f64 {
+            let position = share * (values.len() - 1) as f64;
+            let index = (position.round() as usize).min(values.len() - 1);
+            f64::from(values[index])
         };
-        let (mut low, mut high) = (pick(STRETCH_LOW), pick(STRETCH_HIGH));
+        // **The two questions were one expression, and that is why the statistic
+        // could not see its own claim.** `pick` read whichever population had
+        // been *fitted*, so `code_occupancy` was that population's own 5th-to-95th
+        // spread over its own 2nd-to-98th endpoints — a shape ratio of one
+        // distribution, and therefore very nearly the same number at every fit.
+        // §7.16.2 states this quantity at two fits — claimed code occupies
+        // 20.1 / 25.6 / 19.8% of a globally stretched ramp and 69.4 / 55.0 / 81.1%
+        // of one fitted to the region — and a statistic that moves its own
+        // denominator with its numerator cannot tell those apart. Measured: with
+        // the fit widened to the whole sky, `the_hue_stretch_is_fitted_to_the_\
+        // claimed_code_region` stayed green on both its subjects (`E4`,
+        // `PASSED (bad)` twice, the second time against a fixture built for it),
+        // which is §11.8.1 rule 1's instrument clause. The endpoints are the
+        // fit's; the percentiles are the region's; on every input this plate can
+        // be handed the two populations are the same vector, so nothing this
+        // reports moves — the difference is only visible when the fit is changed,
+        // which is exactly when it should be.
+        let (mut low, mut high) = (
+            percentile(&region, STRETCH_LOW),
+            percentile(&region, STRETCH_HIGH),
+        );
         if high - low < 1.0 {
             low = 0.0;
             high = 4_096.0;
@@ -189,11 +219,12 @@ impl CodeStretch {
                 .count();
             outside as f64 / values.len().max(1) as f64
         };
-        let occupancy = ((pick(0.95) - pick(0.05)) / (high - low)).clamp(0.0, 1.0);
+        let occupancy = ((percentile(&region, 0.95) - percentile(&region, 0.05)) / (high - low))
+            .clamp(0.0, 1.0);
         CodeStretch {
             low,
             high,
-            code_clipped: clipped(&code),
+            code_clipped: clipped(&region),
             sky_clipped: clipped(&field.entropy),
             code_occupancy: occupancy,
         }

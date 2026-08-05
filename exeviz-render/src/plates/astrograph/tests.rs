@@ -2230,11 +2230,21 @@ fn the_hue_dither_breaks_a_plateau_in_the_entropy_curve() {
         spread > 0.1,
         "the dither spreads a tread over {spread:.2} quanta, which is no dither"
     );
+    // **A literal, not `tone::HUE_DITHER_QUANTA`.** Reading the constant under test
+    // makes the bound move with it: the review's own M7 — the dither widened
+    // sixteenfold to 8.0 quanta — passed this assertion when it was written as
+    // `spread <= HUE_DITHER_QUANTA`, which is finding 11's defect (both sides of a
+    // comparison moving together) reproduced in the test written to close finding 8.
+    // The claim being bounded is §7.16.7's and §7.2.1 corollary 1's — the dither is
+    // **half a quantum**, and the curve's own step is one — so the bound is that
+    // number and the constant is pinned separately in
+    // `every_number_the_design_states_is_the_number_the_code_uses`.
     assert!(
-        spread <= tone::HUE_DITHER_QUANTA + 1e-9,
-        "the dither spreads a tread over {spread:.2} quanta, wider than the curve's \
-         own step — at that width it is inventing structure rather than spreading a \
-         step (§7.2.1 corollary 1)"
+        spread < 0.55,
+        "the dither spreads a tread over {spread:.2} quanta, wider than the half \
+         quantum §7.16.7 declares and the one quantum the curve steps by — at that \
+         width it is inventing structure rather than spreading a step (§7.2.1 \
+         corollary 1)"
     );
 }
 

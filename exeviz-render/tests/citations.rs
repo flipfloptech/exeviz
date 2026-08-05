@@ -358,12 +358,18 @@ fn frozen() -> (Vec<Row>, Vec<(String, String)>, String) {
 /// the count first — the stamp counts 214 citation spans and this tree has 215"*, and no
 /// run has printed that**: the counts were never 214 and 215 — this leg was committed at
 /// 411 and has read 413 since `e61739f` — and one bullet stood for two different counts
-/// with two different messages. It is the fourteenth occurrence of this arc's own class,
-/// the second inside the apparatus built to end it, and the first in a doc comment in the
-/// committed tree rather than in a commit message or a script docstring. **The stamp could
-/// not have caught it**, for the reason the fourth bullet of the module documentation above
-/// gives: this file is not a declared site, so its own citations lie outside the set the
-/// stamp reads. Measured and repaired in pass 6; §11.8.2 records it.
+/// with two different messages. It is the **seventeenth** occurrence of this arc's class —
+/// thirteen citations on the plate, then `e61739f`'s commit-message digest (the fourteenth),
+/// `B1` in this checker's docstring (the fifteenth), `e0ed006`'s "two misquotes" over a run
+/// printing `MISQUOTES: 3` (the sixteenth), and this — the second inside the apparatus built
+/// to end the class, and the first in a doc comment in the committed tree rather than in a
+/// commit message or a script docstring. *Pass 6's own first commit called it the fourteenth,
+/// which is `e61739f`'s number: an ordinal taken from the last one recorded in §11.8.2
+/// instead of counted, in the sentence repairing a miscount. Corrected here, and the census
+/// is spelled out above so the next one can be checked rather than incremented.* **The stamp
+/// could not have caught it**, for the reason the fourth bullet of the module documentation
+/// above gives: this file is not a declared site, so its own citations lie outside the set
+/// the stamp reads. Measured and repaired in pass 6; §11.8.2 records it.
 ///
 /// [`the_citation_stamp_binds_every_message_and_every_span`] proves each of those
 /// rather than asserting them.

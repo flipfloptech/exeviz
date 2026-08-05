@@ -28,8 +28,9 @@
 # to find the sites it reads; and `tests/citations.rs` — this leg's own file — is not a
 # declared site, so the stamp is blind to its citations. Pass 6 found an invented one
 # there (`counts 214 citation spans`, a message no run printed) and the board was green
-# with it in the tree, which is the fourteenth occurrence of the class this stamp exists
-# to end and the sharpest statement available of what dating a check is not.
+# with it in the tree — the seventeenth occurrence of the class this stamp exists to end
+# (thirteen on the plate and four outside it, counted in `tests/citations.rs`), and the
+# sharpest statement available of what dating a check is not.
 #
 # Advancing this line by hand fails too: the digest is over the artefacts, not over
 # itself. Regenerate with

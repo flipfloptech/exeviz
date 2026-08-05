@@ -3697,7 +3697,12 @@ not earn is a genre, not a bug.)*
 > citations lie outside the set the stamp reads. Three of the four were caught by an
 > instrument, and the fourth by pointing this subsection's own stamp at itself, which is the
 > only part of this that is new — and the standing lesson is that an instrument's own prose is
-> the one place it does not look.
+> the one place it does not look. **The running total of the class is therefore seventeen:
+> thirteen on the plate and four outside it**, and it is written as a sum rather than as an
+> ordinal because pass 6's own first commit called its find "the fourteenth", which is
+> `e61739f`'s number — an ordinal read off the last one recorded here instead of counted, in
+> the sentence repairing a miscount, and the fifth thing in this subsection to be corrected
+> for exactly that.
 
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 

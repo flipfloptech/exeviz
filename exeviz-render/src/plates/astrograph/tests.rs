@@ -1835,14 +1835,30 @@ fn patch_chroma_spread(sheet: &Pixmap) -> f64 {
 /// geometry, and this is the check: the four corners carry light, and no ring of
 /// black separates the picture from its edge.
 ///
-/// Mutation: restoring the retired rim fade — a smoothstep over the outer tenth of
-/// the disc, which reaches 0.34 at the frame's corner and 1.0 inside 0.88 of the
-/// radius — fails with `the corners are 0.290 of the sheet's own mean luminance`.
-/// **The first version of this test could not see that**, because its only corner
-/// assertion was a floor of 0.002 on the brightest corner pixel and a threefold
-/// dimming passes a floor like that comfortably; the mutation harness said so, and
-/// the repair is the ratio against the sheet's own mean. The measured ratio on this
-/// fixture is 0.85.
+/// **What this test can see, measured rather than claimed, because three mutations
+/// were tried at it and two of them are invisible here.** The corner ratio on this
+/// fixture is **0.375**. Restoring the retired rim fade — a smoothstep over the
+/// outer tenth of the disc, 1.0 inside 0.88 of the radius and 0.46 at the frame's
+/// corner — moves it to **0.370**, a change of 1.3%; clipping the emission dead at
+/// 0.90 of the radius moves it less than the floor. Both are invisible for the same
+/// reason, and it is a fact about the plate rather than about the test: the haze and
+/// the veiling glare spread light outward from *inside* the faded band, and the
+/// marks and the ground are not faded at all, so the corners of this sheet are lit
+/// by their neighbours as much as by their own gas.
+///
+/// So what this assertion excludes is a **black margin** — a disc that does not
+/// reach the frame — and nothing subtler. Two other things cover the rest, and
+/// naming them is the point: the compile-time assertion beside [`DISC_RADIUS`]
+/// refuses every crop that would leave a margin *or* draw §7.16.3's fold, and the
+/// **pixel goldens** catch a radial envelope, because a fade over the outer tenth
+/// moves every pixel out there. §7.16.7 retired the fade because at this crop it
+/// dims the frame's corners and nothing else; that it is also nearly unmeasurable
+/// on the finished sheet is the same fact from the other side.
+///
+/// Mutation: a crop that leaves a black margin is refused at compile time (`0.5·√2
+/// / 0.3536 = 2.0`, past [`FOLD_RIM`]), so the mutation this assertion *can* see is
+/// one no constant can express — the emission suppressed over the outer third —
+/// which fails with `the corners are 0.061 of the sheet's own mean luminance`.
 #[test]
 fn the_sheet_is_full_bleed_and_its_corners_are_lit() {
     let sheet = proof();

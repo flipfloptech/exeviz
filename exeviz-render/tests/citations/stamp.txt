@@ -36,4 +36,4 @@
 # itself. Regenerate with
 #   cargo test -p exeviz-render --test citations -- --ignored regenerate
 # and only after `check-citations.py` has been re-run over the log beside it.
-# checked at rows 62 citations 413 digest fd71505887e9ec5e10f8f1ffb92c8f2b01e1b3bfcf155d62d364c7790d27dfe4
+# checked at rows 62 citations 413 digest 0aa8de465cb06936a45e5ba951df8d3bc18b2450eb1fd172a0bd7d8a02c965cd

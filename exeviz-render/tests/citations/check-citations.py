@@ -53,8 +53,14 @@ same span with `` (`C10`) `` naming its successor, produce **byte-identical** ou
 because half 2 accepts any adjacent sentence naming any row, and this plate's own
 convention (every `Mutation:` span names its row, and they are everywhere) supplies one
 beside nearly every citation. Narrowing it to the span's own sentence is not available:
-**all five** labelled retractions in this tree name their successor in the *previous*
-sentence, so that rule would reject every real one. What closes the hole instead is
+**all six** marker-bearing spans in this plate name their successor in the *previous*
+sentence, so that rule would reject every one of them. *That said "all five labelled
+retractions", which is the count of the spans that are retractions by half 1 — section
+E's four, plus `E5`'s `star 47`, which the measurement threshold hides — and not the
+count of spans carrying a marker, which is six on lines 548, 560, 680, 1019, 1771 and
+2121 of this plate's tests. The sixth is `1.0000, wanted 2.9412`, section E2's, whose
+numbers row `10` does print. Both counts support the argument and the sentence named
+the wrong one; pass 6 counted them.* What closes the hole instead is
 `EXPECTED_RETRACTIONS`: section E's size is checked, so a retraction cannot be
 *introduced* without an edit to this committed script that a reviewer sees.
 
@@ -129,8 +135,22 @@ except Exception:  # pragma: no cover - the committed copy runs without the harn
     DECLARED = []
 
 #: The shortest run of characters that proves a comment is quoting a run rather
-#: than coinciding with it. Sixteen, because the shortest real citation fragment
-#: in this plate is `") round-trips to ("` at eighteen.
+#: than coinciding with it. **Sixteen, because the shortest fragment any row shares
+#: with its own site is seventeen** — `the orrery's warp`, row `C1`'s — measured over
+#: all 62 rows of the frozen log; the next shortest is twenty-one
+#: (`1.0000, wanted 2.9412`, shared by five rows) and every other row shares more.
+#: Below the threshold there is exactly one row, `C8`, whose message is
+#: `assertion left == right failed left: 3 right: 8` — nothing quotable in it — and
+#: it is reported as `THIN` in section B2 rather than compared.
+#:
+#: *This comment used to read "because the shortest real citation fragment in this
+#: plate is `") round-trips to ("` at eighteen", and no measurement gives eighteen:
+#: that fragment does occur, in a citation this plate has since retracted, but it is
+#: not the minimum and the minimum is `C1`'s at seventeen. The constant does not move,
+#: because sixteen is under the minimum either way — which is the property that has to
+#: hold — but a threshold justified by a figure nobody measured is this arc's own
+#: class, in the sentence explaining this instrument's one free parameter. Pass 6
+#: measured it.*
 FRAGMENT = 16
 
 #: A *measured* number. See "What this does NOT cover" above: a two-digit count is

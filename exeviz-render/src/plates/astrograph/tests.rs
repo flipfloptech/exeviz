@@ -124,6 +124,79 @@ impl Default for Subject {
     }
 }
 
+/// A sidecar whose **claimed code is a narrow entropy band inside a wide sky** —
+/// the shape §7.16.2's hue fit exists for, and the one `sample()` does not have.
+///
+/// `sample()`'s entropy curve is `900 + (window · 613) % 3100`, a sawtooth with no
+/// relation to its class map, so its code region and its whole sky have the same
+/// distribution and a fit to either produces the same stretch. Measured: with the
+/// fit widened to the whole sky, every assertion in
+/// `the_hue_stretch_is_fitted_to_the_claimed_code_region` stayed green (`E4`,
+/// `PASSED (bad)` on its first run) — a claim whose instrument could not see it,
+/// which is §11.8.1 rule 1's PR-24 clause.
+///
+/// Here the windows over the `Code` run carry 1,800–1,960 and every other window
+/// spans 200–4,000, so the region is 4% of the sky's range. Fitted to the region,
+/// the ramp is spent on that band; fitted to the sky, the band gets 4% of the ramp.
+/// §7.16.2's two measured figures — 55.0–81.1% fitted against 19.8–25.6% globally —
+/// are that difference on real subjects.
+fn features_with_a_narrow_code_band() -> Features {
+    let mut features = raw_features(Subject::default());
+    let window = EntropyCurve::window_size_for(FILE_SIZE);
+    let windows = features.bytes.entropy.values_q.len();
+    // The `Code` run of `raw_features`' class map: 8,192 bytes after a 1,024-byte
+    // header. Read off the map rather than restated, so the two cannot drift.
+    let runs = features
+        .bytes
+        .class_map
+        .runs()
+        .expect("the class map decodes");
+    let mut start = 0_u64;
+    let mut code = 0_u64..0_u64;
+    for run in &runs {
+        let end = start + u64::from(run.len);
+        if run.class == ByteClass::Code {
+            code = start..end;
+            break;
+        }
+        start = end;
+    }
+    assert!(
+        code.end > code.start,
+        "the fixture has no claimed code in it"
+    );
+    features.bytes.entropy = EntropyCurve {
+        window,
+        values_q: (0..windows)
+            .map(|index| {
+                let offset = (index as u64) * u64::from(window);
+                #[allow(clippy::cast_possible_truncation)]
+                if code.contains(&offset) {
+                    (1_800 + (index % 5) * 40) as u16
+                } else {
+                    (200 + (index * 613) % 3_800) as u16
+                }
+            })
+            .collect(),
+    };
+    // §3.3's invariant, the same one the flattened control had to respect: a
+    // section's `entropy_q` is the coverage-weighted mean of the curve over its file
+    // range, and `finalize()` re-verifies it. Found here the way it was found there
+    // — by the panic, which is `finalize()` doing its job on a hand-built subject.
+    let size = features.input.file_size;
+    for section in &mut features.container.sections {
+        let end = section.file_off.saturating_add(section.file_size);
+        section.entropy_q = features
+            .bytes
+            .entropy
+            .mean_q(size, section.file_off, end)
+            .unwrap_or(0);
+    }
+    features.finalized = false;
+    features.finalize();
+    features
+}
+
 /// A finalized sidecar for one synthetic subject.
 fn features_for(subject: Subject) -> Features {
     let mut features = raw_features(subject);
@@ -2071,6 +2144,25 @@ fn the_hue_stretch_is_fitted_to_the_claimed_code_region() {
          ({}), so it is not fitted to the code region at all",
         stats.sky_clipped_bp,
         stats.code_clipped_bp
+    );
+    // **The claim about the *fit* is asserted on a subject where the fit matters.**
+    // On `sample()` it cannot be: its entropy is uncorrelated with its class map, so
+    // the code region and the sky have one distribution and fitting to either gives
+    // the same stretch — measured, by giving the citation a harness row and watching
+    // it pass (`E4`, and the review's blocker 38 is what asked for the row).
+    let banded = features_with_a_narrow_code_band();
+    let banded_stats = describe(&banded).expect("the narrow-band sky describes");
+    println!(
+        "ramp occupancy: sample {} bp, narrow-code-band subject {} bp",
+        stats.ramp_occupancy_bp, banded_stats.ramp_occupancy_bp
+    );
+    assert!(
+        banded_stats.ramp_occupancy_bp > 5_000,
+        "on a subject whose claimed code is a narrow band inside a wide sky, the code \
+         region occupies {} of the ramp — fitted to that region it owns most of the \
+         ramp (§7.16.2 measures 5500–8110 on real subjects), and a whole-sky fit \
+         leaves it near that section's globally stretched 1980–2560",
+        banded_stats.ramp_occupancy_bp
     );
     assert!(
         stats.ramp_occupancy_bp > 4_000,

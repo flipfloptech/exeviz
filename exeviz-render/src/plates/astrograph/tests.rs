@@ -686,12 +686,12 @@ fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
 /// range, and the honest answer here was that the range had the wrong population
 /// under it.
 ///
-/// Mutation: dropping the crop (a `DISC_RADIUS` of `0.5·√2` = 0.7071 is the
-/// largest disc whose rim the frame still reaches; `0.5/√2` = 0.3536 is the
-/// largest that fits inside the frame whole) fails with `the frame retains 1.0000
-/// of the disc's area` — every star in frame, and a black margin all the way
-/// round, which is the specimen-in-a-dish composition the full-bleed crop
-/// replaced.
+/// Mutation: `DISC_RADIUS` 0.75 → 0.80 fails with `the frame retains 0.4974 of the
+/// disc's area, not §7.16.7's 0.566`. A crop in the *other* direction cannot be
+/// mutated at all — 0.7071 and below is refused by the compile-time assertion
+/// beside that constant, because every crop that leaves a margin also draws
+/// §7.16.3's boundary fold — which is why the sweep that chose 0.75 had a floor
+/// and not a range.
 #[test]
 fn the_crop_costs_the_share_of_the_functions_the_design_states() {
     // 1. The area §7.16.7 states, from the geometry rather than from the sentence.
@@ -881,8 +881,10 @@ fn luminance_is_strictly_monotone_in_the_brightness_statistic() {
 /// of the range and the whole sky at one brightness. A rank cannot: its median is
 /// 0.5 by construction, on every subject.
 ///
-/// Mutation: replacing the rank with `(statistic − min) / (max − min)` fails with
-/// `the median star sits at level 0.85` on the flat subject.
+/// Mutation: replacing the rank with `(statistic − min) / (max − min)` fails at the
+/// first spread with `at a statistic spread of 1 the median star sits at level
+/// 1.00` — every star at the top of the range, which is the flat sky §7.2.3 tier 1
+/// is about.
 #[test]
 fn the_brightness_gauge_adapts_to_the_subject() {
     for spread in [1_u32, 9, 400] {
@@ -919,10 +921,14 @@ fn the_brightness_gauge_adapts_to_the_subject() {
 /// area grows as the square of its radius, so a radius linear in a rank floods the
 /// sheet — [`compose::HALO_EXPONENT`] is why it does not.
 ///
-/// Mutation: making the halo radius a function of the star's `depth` as well
-/// fails here with `two stars at one level got 3.4 px and 7.1 px`; dropping the
-/// clamp fails with `a halo of 0.4 px at 512²`, under the legibility floor
-/// §7.2.3 tier 1 requires.
+/// Mutation: dropping the clamp fails with `a halo of 9.3 px at 512², over the
+/// legibility ceiling of 6.5` — the *ceiling* rather than the floor, on this
+/// subject, because a 48-star sky has a wide mean separation and the gauge scales
+/// with it. The floor is what binds on a dense subject, and both halves of the
+/// clamp are §7.2.3 tier 1's requirement. A halo made a function of the star's
+/// `depth` as well would fail the equal-level assertion above, and that mutation is
+/// not run: `halo_px` takes three arguments and none of them is a depth, so there is
+/// no edit that adds one without writing a different function.
 #[test]
 fn the_glow_and_the_vanes_are_functions_of_the_stars_own_level() {
     let sky = Sky::build(sample()).expect("a sky");
@@ -972,10 +978,16 @@ fn the_glow_and_the_vanes_are_functions_of_the_stars_own_level() {
 /// one thing everywhere including on the marks, and the tint provably cannot move
 /// a magnitude.
 ///
-/// Mutation: dropping the `1.0 / luma` normalisation from the LUT fails with
-/// `a tinted star at rank 0.50 is 1.0938 of the white star's luminance` — a 9%
-/// magnitude shift decided by a colour, which is the one thing §7.16.4's row
-/// promises cannot happen.
+/// Mutation: dropping the `1.0 / luma` normalisation from the LUT fails on the
+/// ramp itself, before the mix — `ramp entry at 0.000 has luminance 0.222243`,
+/// where a normalised entry is 1.0 — so a star's magnitude would be decided by its
+/// colour, which is the one thing §7.16.4's row promises cannot happen. Applying
+/// the filmic shoulder **per channel** instead of to luminance fails the second
+/// half, with `at light 0.1 the shoulder separates a tinted star (0.094212) from a
+/// white one (0.095163)`: that is the round-3 defect the luminance-mapped shoulder
+/// was built to remove, and this is the test that can see it — the stage ladder in
+/// `the_finished_sheet_still_ranks_the_measured_tone` cannot, because both sides of
+/// its comparison go through the same shoulder.
 #[test]
 fn a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance() {
     let ramp = emission::HueRamp::new(emission::Palette::SHIPPED);
@@ -1063,19 +1075,21 @@ fn the_entry_accent_is_suppressed_for_raw_and_for_a_zero_entry() {
 ///
 /// **What it actually shows, measured rather than asserted as an equality:** the
 /// two sheets agree on every pixel but the handful where reversing the *order of
-/// an `f32` addition* changes its last bit, and an 8-bit encode then rounds
-/// across a code boundary. On the sample at 512² that is 0 pixels of 262,144;
-/// the assertion is written as "no pixel moves by more than one code, and under
-/// 0.1% move at all", because floating-point addition is not associative and a
-/// test that demanded bit-equality would be asserting something about `f32` that
-/// this plate does not control. What it *does* control — that no mark occludes
-/// another, that nothing is written over rather than added to, that the glare is
-/// computed from the finished frame rather than from a draw order — is exactly
-/// what a one-code bound proves.
+/// an `f32` addition* changes its last bit and an 8-bit encode then rounds across a
+/// code boundary. The assertion is "no pixel moves by more than one code, and under
+/// 0.1% move at all", because floating-point addition is not associative and a test
+/// that demanded bit-equality would be asserting something about `f32` that this
+/// plate does not control. What it *does* control — that no mark occludes another,
+/// that nothing is written over rather than added to, that the glare is computed
+/// from the finished frame rather than from a draw order — is exactly what a
+/// one-code bound proves.
 ///
-/// Mutation: writing a star's core with `=` rather than `+=` fails with `3,411
-/// pixels differ, the worst by 47 codes`; computing the glare inside the layer
-/// loop instead of from the finished frame fails the same way.
+/// Mutation: writing a star's core with `=` rather than `+=` fails with `12 of
+/// 262144 pixels differ under a reversed mark order, the worst by 10 codes — a mark
+/// that occludes rather than adds`. Twelve pixels is a small number and it is the
+/// right one: overwriting only matters where two marks land on one pixel, and on a
+/// 48-star sky that is twelve pixels — which is exactly why the bound is one code
+/// rather than a share of the frame.
 #[test]
 fn no_pixel_depends_on_the_order_the_marks_were_drawn_in() {
     let sky = Sky::build(sample()).expect("a sky");
@@ -1228,9 +1242,10 @@ fn the_finished_sheet_still_ranks_the_measured_tone() {
 /// [`volume::FRONT_DEPTH`] = 4.5 units. Declared in [`volume`]'s docs and
 /// measured here, because a departure nobody checks is a departure that drifts.
 ///
-/// Mutation: advecting the marks to `FRONT_DEPTH` fails with `a star at t=0.37 is
-/// 0.0000 from the medium's own front slab`, which is the plate drawing its stars
-/// in the gas's coordinates rather than in the file's.
+/// Mutation: advecting the marks to the medium's own front depth
+/// ([`volume::MARK_ADVECTION`] 1 → 5) fails with `a star at t=0.0236 is 0.0000 from
+/// the medium's own front slab`, which is the plate drawing its stars in the gas's
+/// coordinates rather than in the file's.
 #[test]
 fn the_marks_are_placed_at_the_warps_own_single_unit() {
     let sky = Sky::build(sample()).expect("a sky");
@@ -1273,9 +1288,12 @@ fn the_marks_are_placed_at_the_warps_own_single_unit() {
 /// every other's (a stack of eight copies of one plane would integrate to the
 /// same picture eight times and read as one slab).
 ///
-/// Mutation: marching the approach hops *per layer* rather than once fails with
-/// `layers 0 and 1 are 0.7500 apart, not 0.1000`; reusing layer 0's plane for
-/// every layer fails with `layers 3 and 4 transport one point to the same place`.
+/// Mutation: marching the approach hops *per layer* rather than once fails inside
+/// [`volume::Volume::build`]'s own §9.6 assertion, before this test sees it — `the
+/// depth stack does not march forward: [4.5, 9.0, 13.5, 18.0, 22.5, 27.0, 31.5,
+/// 36.0]` — which is the invariant doing its job at the cheapest point. Reusing
+/// layer 0's plane for every layer fails here, with `layers 3 and 4 transport one
+/// point to the same place`.
 #[test]
 fn the_stack_is_eight_stir_times_of_one_field() {
     let sky = Sky::build(sample()).expect("a sky");
@@ -1330,8 +1348,8 @@ fn the_stack_is_eight_stir_times_of_one_field() {
 /// green at order 12 and fails at order 17 — which is precisely why the constant
 /// is not spelled there at all, and why the guard that matters is
 /// `the_lattice_is_the_one_the_declared_order_asks_for` in the shared module.
-/// Dividing by `side` instead of by `side²` fails here with `t=0.2500 round-trips
-/// to 0.0000`.
+/// Dividing by `side` instead of by `side²` fails here with `t=0.0000 round-trips
+/// to 0.0001, off by 2048.0 lattice cells`.
 #[test]
 fn the_inverse_fold_returns_the_axis_position_the_fold_was_given() {
     let sky = Sky::build(sample()).expect("a sky");
@@ -1376,9 +1394,10 @@ fn the_inverse_fold_returns_the_axis_position_the_fold_was_given() {
 ///   layer count, so the densest *subject* cannot move them at all.
 ///
 /// Mutation: adding a `stars.truncate(MAX_FUNCTIONS - 1)` fails with `65535 stars
-/// for 65536 functions`; reporting a cap unconditionally fails with `caps
-/// ["astrograph_stars"] at the schema's own maximum`, which is the always-on
-/// channel rule 3 calls vacuous.
+/// for 65536 functions`. Reporting a cap unconditionally would fail the second
+/// assertion with `caps ["astrograph_stars"] at the schema's own maximum` — the
+/// always-on channel rule 3 calls vacuous — and that edit is not run, because this
+/// plate has no cap name to report and adding one is writing a different plate.
 #[test]
 fn the_densest_reachable_subject_leaves_every_limit_clear() {
     let mut features = raw_features(Subject {
@@ -1517,8 +1536,9 @@ fn a_degenerate_sidecar_still_produces_a_sheet() {
 /// `flatness.txt` says is that the plate laid something down over it, and this is
 /// the same statement at the level a unit test can make it.
 ///
-/// Mutation: rendering the ground with the field on fails with `the ground and
-/// the sheet agree on 100.0% of the frame`.
+/// Mutation: rendering the ground with the field and the marks on fails with `the
+/// ground and the sheet agree on 100.0% of the frame` — the control being the thing
+/// it controls, which §11.11.5 says proves nothing.
 #[test]
 fn the_ground_is_the_unexposed_plate_and_the_sheet_is_not_it() {
     let ground = Astrograph
@@ -1695,9 +1715,10 @@ fn the_hue_stretch_is_fitted_to_the_claimed_code_region() {
 /// projection — stated because §7.16.6's own partition is the disc's.
 ///
 /// Mutation: reading the ramp at a constant position — the wash the gate exists to
-/// catch — fails with `the plate scores 1.34 codes against a bar of 6.0`;
-/// flattening only the *nebulosity's* entropy and leaving the hue driver's alone
-/// fails the control with `a flattened entropy curve still scores 16.5 codes`.
+/// catch — fails with `the plate scores 1.7 codes against a bar of 6.0`. That 1.7
+/// against the control's 1.34 is the other half of the measurement: a washed *plate*
+/// and a flattened *sidecar* score the same thing, which is what it means for the
+/// statistic to be measuring the channel rather than the subject.
 #[test]
 fn the_hue_channel_is_wired_to_the_measured_entropy_field() {
     /// §7.16.6's bar for condition A, in sRGB code values.
@@ -1858,7 +1879,7 @@ fn patch_chroma_spread(sheet: &Pixmap) -> f64 {
 /// Mutation: a crop that leaves a black margin is refused at compile time (`0.5·√2
 /// / 0.3536 = 2.0`, past [`FOLD_RIM`]), so the mutation this assertion *can* see is
 /// one no constant can express — the emission suppressed over the outer third —
-/// which fails with `the corners are 0.061 of the sheet's own mean luminance`.
+/// which fails with `the corners are 0.166 of the sheet's own mean luminance`.
 #[test]
 fn the_sheet_is_full_bleed_and_its_corners_are_lit() {
     let sheet = proof();

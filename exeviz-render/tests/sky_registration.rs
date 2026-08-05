@@ -131,11 +131,19 @@ fn probes() -> Vec<(u64, (f64, f64))> {
 /// divergence in `field::sky::is_code_class` reaching one plate and not the other
 /// (impossible today, and this is what would say so if the predicate were ever
 /// made a parameter the way the weights were), and any change to `to_disc`
-/// applied on one side. Measured on the branch that wrote it: the astrograph's
-/// [`astrograph::WEIGHT_OTHER`] moved from 0.34 to 0.35 fails at the second probe
-/// with `offset 64: astrograph (0x3fd57bcb9ee75800, 0xbfe0a44b0f83e5c8) against
-/// orrery (0x3fd579f4a55d2a1c, 0xbfe0a4a6c2b0aa5e)`, which is 0.3 px at 2048² and
-/// would be invisible in any tolerance a reviewer would think to write.
+/// applied on one side. Measured, all three of those divergences, each at the third
+/// probe:
+///
+/// * the **astrograph's** `WEIGHT_OTHER` 0.34 → 0.35 — `offset 64: astrograph
+///   (0xbfe5df6ca0e3409f, 0xbfe568e947535d87) against orrery (0xbfe5f32a73f4281b,
+///   0xbfe554ab818a9898)`, which is 0.0009 of the disc radius, 1.4 px at 2048², and
+///   would pass any tolerance a reviewer would think to write;
+/// * the **astrograph's** `FOLD_ORDER` 12 → 11 — `offset 64: astrograph
+///   (0xbfe5f941d9a47d4f, 0xbfe55351a0ebc9f4) against orrery (…)`;
+/// * the **orrery's** `WEIGHT_OTHER` 0.34 → 0.35, the same divergence from the other
+///   side — `offset 64: astrograph (0xbfe5f32a73f4281b, 0xbfe554ab818a9898) against
+///   orrery (0xbfe5df6ca0e3409f, …)` — which is the one no test written from inside
+///   either plate could have caught.
 #[test]
 fn the_two_plates_place_one_offset_at_one_point() {
     let runs = runs();
@@ -204,7 +212,9 @@ fn the_two_plates_place_one_offset_at_one_point() {
 /// test had clause 1 alone, deriving both seeds here from the two public ids: that
 /// is a statement about `PlateSeeds` and not about either plate, and seeding the
 /// astrograph's whole `Sky` from the string `"orrery"` — the exact defect §7.16.1
-/// calls a trap — left it **green**. §11.8.1 rule 1's third clause is "check that
+/// calls a trap — left it **green**, where the repaired test fails with `the two
+/// plates place one offset 0.0000 of the disc radius apart at the median`. §11.8.1
+/// rule 1's third clause is "check that
 /// the control you built actually controls", and the cheapest form of that is to
 /// mutate the thing the control is about and watch. The repair is a public
 /// placement surface on each plate, so the limit is observed on the plates rather
@@ -321,6 +331,10 @@ fn the_two_plates_draw_independent_warps() {
 /// The code share is a different matter and is asserted **exactly**: it comes
 /// from the shared axis at two identical declarations, so anything but equality
 /// there is the registration test's failure arriving by another route.
+///
+/// Mutation: the astrograph's `NEBULA_PEAK` 0.66 → 0.67 — a hundredth of one tone
+/// constant — fails with `the two plates' mean tone differs by -17 ten-thousandths
+/// (1783 against 1800)`, which is the drift channel this test is here to bind.
 #[test]
 fn the_two_plates_agree_about_where_the_sky_is_bright() {
     let features = features();

@@ -2073,8 +2073,14 @@ fn the_plate_draws_in_one_pass() {
 /// carries entropy at `r = +0.99`.
 ///
 /// Mutation: fitting the stretch to the whole sky rather than to the code region
-/// fails with `the code region occupies 0.24 of the ramp` — §7.16.2's globally
-/// stretched 19.8–25.6%, against the 55.0–81.1% the code fit buys. And the review's
+/// fails, on the narrow-band subject below, with `the code region occupies 487 of
+/// the ramp` against the 8,446 its own fit gives it — §7.16.2's globally stretched
+/// 19.8–25.6% against the 55.0–81.1% the code fit buys, in this test's units of
+/// ten-thousandths. **This citation used to read `the code region occupies 0.24 of
+/// the ramp`, which no run has ever printed**: the number is §7.16.2's global band
+/// read as a fraction, in a message that prints ten-thousandths, cited for a
+/// mutation that had no harness row — the review's blocker 38 exactly, a fourth
+/// time, found by the repaired checker that blocker asked for. And the review's
 /// own mutation, which nothing caught until this test was rebuilt against the axis:
 /// widening the predicate to `Code | CodeUnclaimed` fails with `the plate fits its hue
 /// stretch to 6237 of the axis and the class map's `Code` runs are 5544 of it` — a

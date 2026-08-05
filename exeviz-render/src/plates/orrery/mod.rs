@@ -686,7 +686,7 @@ impl Plate for Orrery {
 
 /// The whole sky, before it is drawn at any particular size.
 ///
-/// Built once and asked twice: `render` draws it and [`describe`] reports it,
+/// Built once and asked twice: [`render`] draws it and [`describe`] reports it,
 /// so the probe and the picture cannot disagree — the same rule girih's
 /// `Panel` follows, and for the same reason.
 struct Sky {
@@ -1253,7 +1253,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, Render
 
 /// §11.11.5's blank-ground control for this plate — see [`Orrery::ground`].
 ///
-/// Steps 1 and 7 of `render`, through the same three helpers, with the sky
+/// Steps 1 and 7 of [`render`], through the same three helpers, with the sky
 /// — steps 2 to 6, everything [`Sky::build`] decides — left undrawn.
 fn ground(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
     let seeds = PlateSeeds::from_features(ID, features)?;

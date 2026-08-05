@@ -28,8 +28,13 @@
 //! registered. §6.1 keys every layer seed to `(plate, layer)`, so
 //! `astrograph`/`"warp"` is not `orrery`/`"warp"`: the two plates draw
 //! independent flows from one fingerprint, the same function lands a median of
-//! 63.6 px apart at 2048² — 7% of the star-field radius — and the sheets are the
-//! same sky at the scale of a region and not comparable mark for mark. A reader
+//! **5.4% of the disc radius — 82.3 px at 2048² at the astrograph's crop** —
+//! apart, and the sheets are the same sky at the scale of a region and not
+//! comparable mark for mark. (This header said 63.6 px and 7%, which is
+//! §7.16.1's *retracted* figure: measured on a reimplemented ladder against a
+//! pre-crop radius of 881 px, corrected by §11.8.1 rule 1's row 35, and left
+//! here by a sweep that reached the design and the plate and not this file.
+//! Blocker 5 of PR 33c's review, and the fifth site of five.) A reader
 //! may say "that bright arc is the same arc" and may not say "that is the same
 //! star". [`the_two_plates_draw_independent_warps`] is the measured form of that,
 //! and it is here beside the registration test on purpose: the claim and its
@@ -39,8 +44,8 @@ use exeviz_core::features::{
     Arch, BinaryFormat, ByteClass, ByteFeatures, ClassMapBuilder, ClassRun, CodeFeatures,
     CodeTexture, Container, DigramField, DiscoveryProvenance, EntropyCurve, Features,
     FingerprintKind, Identity, InputInfo, RelocDensity, Section, SectionKind, StringSample,
-    TrigramCloud, ValueCurve, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION, NORMALIZATION_VERSION,
-    PERM_R, PERM_X, TOOL_VERSION,
+    TextureRun, TrigramCloud, ValueCurve, ANALYSIS_VERSION, FEATURES_FORMAT_VERSION,
+    NORMALIZATION_VERSION, PERM_R, PERM_X, TOOL_VERSION,
 };
 use exeviz_render::plates::{astrograph, orrery};
 use exeviz_render::seed::PlateSeeds;
@@ -351,9 +356,24 @@ fn the_two_plates_draw_independent_warps() {
 /// from the shared axis at two identical declarations, so anything but equality
 /// there is the registration test's failure arriving by another route.
 ///
-/// Mutation: the astrograph's `NEBULA_PEAK` 0.66 → 0.67 — a hundredth of one tone
-/// constant — fails with `the two plates' mean tone differs by -17 ten-thousandths
-/// (1783 against 1800)`, which is the drift channel this test is here to bind.
+/// **Both legs run, because one sidecar cannot exercise all six constants.**
+/// [`features`] carries `CodeTexture::empty()`, so `packing_spans` returns
+/// nothing, every `Code` bin takes the 0.5 default packing and
+/// `PACKING_LOOSE_LEN` / `PACKING_TIGHT_LEN` are off the compared path entirely
+/// — five of the six named constants are exercised and that pair is not, which
+/// is the review's note 33. The second leg is the same comparison over
+/// [`features_with_code_texture`], and it carries its own control: the textured
+/// sidecar must *move* each plate's mean tone, or the leg is comparing the same
+/// two numbers twice. **Measured: 1,894 against 1,894 ten-thousandths with the
+/// texture and 1,783 against 1,783 without it** — the texture moves the mean by
+/// 111 parts in ten thousand, which is the control, and the two plates still
+/// agree exactly, which is the claim.
+///
+/// Mutation, one per leg: the astrograph's `NEBULA_PEAK` 0.66 → 0.67 — a
+/// hundredth of one tone constant — fails with `the two plates' mean tone
+/// differs by -17 ten-thousandths (1783 against 1800)`; the astrograph's
+/// `PACKING_LOOSE_LEN` 6.0 → 5.0 leaves the first leg **green** and fails the
+/// second, which is what note 33 was about.
 #[test]
 fn the_two_plates_agree_about_where_the_sky_is_bright() {
     let features = features();
@@ -388,6 +408,77 @@ fn the_two_plates_agree_about_where_the_sky_is_bright() {
         engraved.mean_tone_bp > 0 && photographed.mean_tone_bp > 0,
         "a mean tone of zero would make this comparison vacuous"
     );
+
+    // The second leg (note 33): the same two plates over a sidecar that has a
+    // code texture, so the packing window is on the compared path.
+    let textured = features_with_code_texture();
+    let engraved_packed = orrery::describe(&textured, &opts).expect("the orrery describes");
+    let photographed_packed = astrograph::describe(&textured).expect("the astrograph describes");
+    println!(
+        "MEASURED with a code texture: orrery {} astrograph {}; without: {} / {}",
+        engraved_packed.mean_tone_bp,
+        photographed_packed.mean_tone_bp,
+        engraved.mean_tone_bp,
+        photographed.mean_tone_bp
+    );
+    assert!(
+        engraved_packed.mean_tone_bp != engraved.mean_tone_bp
+            && photographed_packed.mean_tone_bp != photographed.mean_tone_bp,
+        "the code texture left both plates' mean tone where it was ({} and {}), \
+         so this leg is comparing the textureless sidecar twice and the packing \
+         window is still off the compared path",
+        engraved_packed.mean_tone_bp,
+        photographed_packed.mean_tone_bp
+    );
+    assert_eq!(
+        engraved_packed.code_share_bp, photographed_packed.code_share_bp,
+        "the two plates' code share differs over a textured sidecar ({} against \
+         {}), so they are not building one axis",
+        engraved_packed.code_share_bp, photographed_packed.code_share_bp
+    );
+    let apart_packed =
+        i64::from(engraved_packed.mean_tone_bp) - i64::from(photographed_packed.mean_tone_bp);
+    assert!(
+        apart_packed.abs() <= 5,
+        "the two plates' mean tone over a sidecar with a code texture differs by \
+         {apart_packed} ten-thousandths ({} against {}); measured, the gap is the \
+         same **0** the textureless leg reads, and a gap over five parts in ten \
+         thousand here means one plate has re-tuned `PACKING_LOOSE_LEN`, \
+         `PACKING_TIGHT_LEN`, `CLOUD_LOW` or `CLOUD_HIGH`",
+        engraved_packed.mean_tone_bp,
+        photographed_packed.mean_tone_bp
+    );
+}
+
+/// [`features`], plus the one thing it does not have: a **code texture**.
+///
+/// One run over the fixture's single executable section — 256 spans of 64
+/// instructions each, `len_sum` 192, so a mean decoded length of exactly 3.0
+/// bytes, which sits inside §7.8's loose/tight window (6.0 → 2.4) and reads as a
+/// packing of 0.8333 rather than the 0.5 an absent texture defaults to. That is
+/// what puts `PACKING_LOOSE_LEN` and `PACKING_TIGHT_LEN` on the path this file
+/// compares (the review's note 33), and the numbers are chosen to be legible
+/// rather than realistic: 64 instructions per 256 bytes is dense, and `len_sq_sum`
+/// is 576 per span for consistency although neither plate's tone reads it.
+///
+/// The geometry is not free to choose: §3.5 derives a run from its section, and
+/// `Features::finalize` enforces it — one run per executable section, starting at
+/// the section VA, with `ceil(min(vsize, file_size) / 256)` spans.
+fn features_with_code_texture() -> Features {
+    let mut features = features();
+    let spans = usize::try_from(TextureRun::span_count_for(FILE_SIZE)).expect("256 spans");
+    let mut texture = CodeTexture::empty();
+    texture.runs.push(TextureRun::from_spans(
+        0,
+        0x1000,
+        &vec![64_u16; spans],
+        &vec![192_u16; spans],
+        &vec![576_u16; spans],
+    ));
+    features.code.texture = texture;
+    features.finalized = false;
+    features.finalize();
+    features
 }
 
 /// A sidecar with the code tier both plates need, over the class map [`runs`]

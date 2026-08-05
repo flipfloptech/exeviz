@@ -701,6 +701,20 @@ fn the_crop_keeps_the_boundary_fold_out_of_the_frame() {
              rim, so the disc is drawn far larger than the frame and the crop has \
              stopped being a crop"
         );
+        // **The map's offset, which a maximum over four corners cannot see.** The
+        // three assertions above reduce the frame with `max`, so an error that
+        // preserves the largest radius is invisible to them: the review shifted
+        // `disc_at`'s centre half a pixel (its finding 43), which moves every pixel
+        // of every sheet, took the corner ratio from 0.9409 to 0.9428 — still under
+        // `FOLD_RIM` — and left all 26 tests green. The frame's centre is the disc's
+        // centre; that is what the name `disc_at` claims, and it costs one line.
+        let (mid_x, mid_y) = volume::disc_at(edge / 2.0, edge / 2.0, size, DISC_RADIUS);
+        assert!(
+            mid_x.abs() < 1e-12 && mid_y.abs() < 1e-12,
+            "at {size}² the frame's centre maps to ({mid_x:.6}, {mid_y:.6}) rather \
+             than to the disc's centre, so the frame→disc map carries an offset that \
+             the corner radius cannot see"
+        );
     }
 }
 
@@ -1157,6 +1171,60 @@ fn a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance() {
     );
 }
 
+/// **The entry accent's rays tile the circle in equal steps**, which is the
+/// second half of §7.16.4's accent and the half that was spelled twice.
+///
+/// [`compose::ENTRY_RAYS`] is pinned as a *count* by
+/// `every_number_the_design_states_is_the_number_the_code_uses`, and until this test
+/// the *geometry* was a second, independent spelling of the same eight — a `/ 4.0`
+/// divisor — so one could move without the other and nothing would notice: the
+/// review's finding 42, measured at eight rays over 8π/3 with all 26 tests green.
+/// The count and the geometry are one expression now, and this asserts the property
+/// that expression is *for*, against the mathematical circle rather than against the
+/// plate's own constant: equal steps, and a last step that closes.
+///
+/// Why it does not assert the step equals `TAU / ENTRY_RAYS`: that reads the
+/// constant under test, which is the defect this plate produced one review pass ago
+/// (`C4`'s bound moved with the constant it bounded). A closed circle in equal steps
+/// is checkable without naming the count.
+#[test]
+fn the_entry_accents_rays_tile_the_circle_in_equal_steps() {
+    let rays = compose::ENTRY_RAYS;
+    let angles: Vec<f64> = (0..rays).map(compose::entry_ray_angle).collect();
+    println!(
+        "the entry accent's {rays} rays, in radians: {:?}",
+        angles
+            .iter()
+            .map(|angle| (angle * 1e4).round() / 1e4)
+            .collect::<Vec<f64>>()
+    );
+    assert!(rays >= 4, "an accent of {rays} rays is not a star");
+    let steps: Vec<f64> = angles.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let widest = steps.iter().copied().fold(f64::MIN, f64::max);
+    let narrowest = steps.iter().copied().fold(f64::MAX, f64::min);
+    assert!(
+        widest - narrowest < 1e-12,
+        "the rays are spaced unevenly: steps run {narrowest:.6} to {widest:.6} radians"
+    );
+    // The closing step is what a divisor gets wrong: eight rays at π/4 close a
+    // circle, eight rays at π/3 close 8π/3 and overlap themselves twice.
+    let closed = angles.last().copied().unwrap_or(0.0) + narrowest;
+    assert!(
+        (closed - core::f64::consts::TAU).abs() < 1e-12,
+        "the {rays} rays close {closed:.4} radians rather than a circle's 6.2832, so \
+         they overlap each other or leave a gap"
+    );
+    // And no two rays are the same ray, which is what "tile" means.
+    for (index, angle) in angles.iter().enumerate() {
+        for other in &angles[index + 1..] {
+            assert!(
+                (angle - other).abs() > 1e-9,
+                "two of the {rays} rays are drawn at the same angle {angle:.6}"
+            );
+        }
+    }
+}
+
 /// **The entry accent is the orrery's own gate**: suppressed for `Raw` and for a
 /// container that declares no entry point (§7.16.4, §7.3.7).
 ///
@@ -1407,6 +1475,24 @@ fn the_finished_sheet_still_ranks_the_measured_tone() {
             pair[1].1,
             pair[0].0,
             pair[0].1
+        );
+    }
+    // **And the four rungs have to be four.** Nothing above says they differ, so a
+    // `Draw` flag that is read nowhere collapses two of them and the test still
+    // passes: the review made `Draw::haze` inert (its finding 44), which hazes the
+    // reference *and* rung 1, makes rungs 1 and 2 the same render, and satisfies
+    // both the floors and the non-increasing check. Every term here is a blur or a
+    // splat over a field that is not constant, so each one has to cost the ordering
+    // something a five-decimal print can see.
+    for pair in measured.windows(2) {
+        assert!(
+            pair[0].1 - pair[1].1 > 1e-5,
+            "{} and {} rank the emission field the same to five decimals ({:.5} and \
+             {:.5}), so one of those two draws is not drawing its own term",
+            pair[0].0,
+            pair[1].0,
+            pair[0].1,
+            pair[1].1
         );
     }
 }
@@ -2355,9 +2441,10 @@ fn the_sheet_is_full_bleed_and_its_corners_are_lit() {
     // than what would look decisive.
     assert!(
         corners > sheet / 5.0,
-        "the corners are {:.3} of the sheet's own mean luminance; a radial fade \
-         over the outer tenth of the disc is the thing this excludes, and it \
-         reaches 0.34 at the frame's corner",
+        "the corners are {:.3} of the sheet's own mean luminance, under a fifth of \
+         it: what this excludes is a **black margin**, and a radial envelope over \
+         the outer tenth is *not* excluded — the retired rim fade reaches 0.46 at \
+         the frame's corner and this assertion would pass it",
         corners / sheet
     );
     let centre = at(edge / 2, edge / 2);

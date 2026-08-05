@@ -212,6 +212,26 @@ const THUNK_LIGHT: f64 = 0.22;
 /// `every_number_the_design_states_is_the_number_the_code_uses` pins, rather than a
 /// statistic about the picture.
 pub(super) const ENTRY_RAYS: u32 = 8;
+
+/// The angle of the entry accent's `ray`th ray, in radians.
+///
+/// **One spelling of the ray count, and the reason it is a function.** This was
+/// `PI * ray / 4.0` written beside `ENTRY_RAYS = 8` — the same eight twice, since
+/// `π/4` is `2π/8` — so either could move without the other. The review measured
+/// exactly that (its finding 42): leaving the count at 8 and making the divisor
+/// 3.0 spreads eight rays over 8π/3, overlapping each other and leaving a third of
+/// the circle empty, and **all 26 tests stayed green**. It is the `FOLD_ORDER`
+/// beside a hard-coded side that §7.16.1's headline finding is about, recreated by
+/// the extraction that made the count pinnable in the first place.
+///
+/// `TAU / ENTRY_RAYS` cannot drift, and it moves no pixel: `TAU` is exactly `2·PI`
+/// in `f64` — doubling only increments an exponent — and halving both sides of an
+/// exact power-of-two division is exact, so `TAU · ray / 8` is bit-identical to
+/// `PI · ray / 4`. The 163-row pixel golden set and nine re-rendered sheets are
+/// what say so rather than this paragraph.
+pub(super) fn entry_ray_angle(ray: u32) -> f64 {
+    core::f64::consts::TAU * f64::from(ray) / f64::from(ENTRY_RAYS)
+}
 const ENTRY_RAY_PX: f64 = 17.0;
 const ENTRY_LIGHT: f64 = 3.2;
 
@@ -491,7 +511,7 @@ pub(super) fn compose(
                         &clear,
                     );
                     for ray in 0..ENTRY_RAYS {
-                        let angle = core::f64::consts::PI * f64::from(ray) / 4.0;
+                        let angle = entry_ray_angle(ray);
                         splat_ray(
                             &mut starlight,
                             edge,

@@ -1,0 +1,626 @@
+==============================================================================
+NEGATIVE SELF-TEST — the judgement, on inputs it must fire on
+==============================================================================
+ok   a real catch at the declared site
+       wanted 'caught', got 'caught'
+ok   a panic at another assertion in the same test [finding 33]
+       wanted 'WRONG SITE', got 'WRONG SITE'
+ok   a mutation that does not compile
+       wanted 'DID NOT COMPILE', got 'DID NOT COMPILE'
+ok   a filter that selects no test
+       wanted 'SELECTED 0', got 'SELECTED 0'
+ok   one test ran and it was a different one
+       wanted 'WRONG TEST', got 'WRONG TEST'
+ok   an #[ignore]d test
+       wanted 'IGNORED', got 'IGNORED'
+ok   the mutated tree passed
+       wanted 'PASSED (bad)', got 'PASSED (bad)'
+ok   the test failed with no panic in it
+       wanted 'NO ASSERTION', got 'NO ASSERTION'
+ok   no suite record
+       wanted 'NO SUITE RECORD', got 'NO SUITE RECORD'
+ok   a verdict channel stuck at failure, breaking mutation
+       wanted 'NO ASSERTION', got 'NO ASSERTION'
+ok   a verdict channel stuck at failure, neutral control
+       wanted 'NEUTRAL FAILED', got 'NEUTRAL FAILED'
+ok   a verdict channel stuck at pass, breaking mutation
+       wanted 'PASSED (bad)', got 'PASSED (bad)'
+ok   a verdict channel stuck at pass, neutral control
+       wanted 'neutral ok', got 'neutral ok'
+ok   the test record and the suite counts disagree
+       wanted 'INCONSISTENT', got 'INCONSISTENT'
+ok   a breaking mutation with no expected site declared
+       wanted 'NO DECLARED SITE', got 'NO DECLARED SITE'
+ok   a panic in a different file
+       wanted 'WRONG SITE', got 'WRONG SITE'
+ok   an unresolvable expected site raises
+ok   an anchor quoted in prose resolves to the assertion in code
+ok   an anchor ambiguous in code still raises
+ok   a resolvable expected site lands on an assertion (exeviz-render/src/field/sky.rs:1124)
+
+precondition: the whole tree matches HEAD, and no untracked file cargo reads
+    10 path(s) will be edited, derived from MUTATIONS:
+        exeviz-render/src/field/sky.rs
+        exeviz-render/src/plates/astrograph/compose.rs
+        exeviz-render/src/plates/astrograph/emission.rs
+        exeviz-render/src/plates/astrograph/marks.rs
+        exeviz-render/src/plates/astrograph/mod.rs
+        exeviz-render/src/plates/astrograph/tests.rs
+        exeviz-render/src/plates/astrograph/tone.rs
+        exeviz-render/src/plates/astrograph/volume.rs
+        exeviz-render/src/plates/orrery/mod.rs
+        exeviz-render/src/plates/orrery/project.rs
+==============================================================================
+BASELINE — every test these mutations target, on the unmutated tree
+==============================================================================
+PASS    field::sky::tests::a_hostile_weight_pair_still_yields_a_total_axis
+PASS    plates::astrograph::tests::a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance
+PASS    plates::astrograph::tests::every_number_the_design_states_is_the_number_the_code_uses
+PASS    plates::orrery::tests::every_mark_passes_through_the_same_four_stages
+PASS    plates::astrograph::tests::every_star_is_a_function_with_file_backed_bytes
+PASS    field::sky::tests::is_code_class_is_the_three_executable_classes_and_no_others
+PASS    plates::astrograph::tests::luminance_is_strictly_monotone_in_the_brightness_statistic
+PASS    plates::astrograph::tests::no_pixel_depends_on_the_order_the_marks_were_drawn_in
+PASS    field::sky::tests::the_axis_inverts_itself_to_within_one_byte
+PASS    field::sky::tests::the_axis_weights_a_code_byte_by_exactly_the_ratio_it_is_given
+PASS    plates::astrograph::tests::the_brightness_gauge_adapts_to_the_subject
+PASS    field::sky::tests::the_composite_is_the_four_stages_in_order
+PASS    plates::astrograph::tests::the_crop_costs_the_share_of_the_functions_the_design_states
+PASS    plates::astrograph::tests::the_crop_keeps_the_boundary_fold_out_of_the_frame
+PASS    plates::astrograph::tests::the_densest_reachable_subject_leaves_every_limit_clear
+PASS    plates::astrograph::tests::the_entry_accent_is_suppressed_for_raw_and_for_a_zero_entry
+PASS    plates::astrograph::tests::the_entry_accents_rays_tile_the_circle_in_equal_steps
+PASS    plates::astrograph::tests::the_finished_sheet_still_ranks_the_measured_tone
+PASS    field::sky::tests::the_fold_keeps_a_contiguous_run_compact
+PASS    plates::astrograph::tests::the_glow_and_the_vanes_are_functions_of_the_stars_own_level
+PASS    plates::astrograph::tests::the_ground_is_the_unexposed_plate_and_the_sheet_is_not_it
+PASS    plates::astrograph::tests::the_hue_channel_is_wired_to_the_measured_entropy_field
+PASS    plates::astrograph::tests::the_hue_dither_breaks_a_plateau_in_the_entropy_curve
+PASS    plates::astrograph::tests::the_hue_stretch_is_fitted_to_the_claimed_code_region
+PASS    plates::astrograph::tests::the_inverse_fold_returns_the_axis_position_the_fold_was_given
+PASS    field::sky::tests::the_lattice_is_the_one_the_declared_order_asks_for
+PASS    plates::astrograph::tests::the_marks_are_placed_at_the_warps_own_single_unit
+PASS    field::sky::tests::the_offset_axis_is_monotone_and_spends_its_whole_range
+PASS    plates::astrograph::tests::the_plates_inverse_of_stage_four_inverts_stage_four
+PASS    plates::orrery::project::tests::the_promoted_projection_places_a_mark_where_the_private_one_did
+PASS    plates::astrograph::tests::the_sheet_is_full_bleed_and_its_corners_are_lit
+PASS    field::sky::tests::the_square_maps_onto_the_disc_without_shearing_it
+PASS    plates::astrograph::tests::the_stack_is_eight_stir_times_of_one_field
+PASS    plates::astrograph::tests::the_star_separation_gauge_is_a_function_of_the_population
+PASS    plates::astrograph::tests::the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses
+PASS    plates::orrery::project::tests::the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses
+PASS    the_two_plates_agree_about_where_the_sky_is_bright
+PASS    the_two_plates_draw_independent_warps
+PASS    the_two_plates_place_one_offset_at_one_point
+
+==============================================================================
+MUTATION: A1. the astrograph's WEIGHT_OTHER 0.34 -> 0.35
+    target: the_two_plates_place_one_offset_at_one_point  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:162
+    caught: offset 64: astrograph (0xbfe5df6ca0e3409f, 0xbfe568e947535d87) against orrery (0xbfe5f32a73f4281b, 0xbfe554ab818a9898) left: (13827725594570532891, 13827551326500460696) right: (13827703888559685791, 13827573582044290439)
+
+==============================================================================
+MUTATION: A2. the astrograph's FOLD_ORDER 12 -> 11
+    target: the_two_plates_place_one_offset_at_one_point  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:162
+    caught: offset 64: astrograph (0xbfe5f941d9a47d4f, 0xbfe55351a0ebc9f4) against orrery (0xbfe5f32a73f4281b, 0xbfe554ab818a9898) left: (13827725594570532891, 13827551326500460696) right: (13827732292130602319, 13827549840968239604)
+
+==============================================================================
+MUTATION: A3. the orrery's WEIGHT_OTHER 0.34 -> 0.35 (the other side)
+    target: the_two_plates_place_one_offset_at_one_point  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:162
+    caught: offset 64: astrograph (0xbfe5f32a73f4281b, 0xbfe554ab818a9898) against orrery (0xbfe5df6ca0e3409f, 0xbfe568e947535d87) left: (13827703888559685791, 13827573582044290439) right: (13827725594570532891, 13827551326500460696)
+
+==============================================================================
+MUTATION: A4. the astrograph seeds itself from the orrery's id (the §7.16.1 trap)
+    target: the_two_plates_draw_independent_warps  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:318
+    caught: the two plates place one offset 0.0000 of the disc radius apart at the median, which is a registration this plate does not claim and §6.1 does not allow
+
+==============================================================================
+MUTATION: A5. the astrograph's NEBULA_PEAK 0.66 -> 0.67
+    target: the_two_plates_agree_about_where_the_sky_is_bright  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:400
+    caught: the two plates' mean tone differs by -17 ten-thousandths (1783 against 1800); measured, the gap is **0** — the half-quantum hue dither is centred over 262,144 bins, so it costs the mean nothing at this precision — and a gap over five parts in ten thousand means one plate's tone constants have been re-tuned
+
+==============================================================================
+MUTATION: C12. the astrograph's PACKING_LOOSE_LEN 6.0 -> 5.0 [review note 33]
+    target: the_two_plates_agree_about_where_the_sky_is_bright  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:444
+    caught: the two plates' mean tone over a sidecar with a code texture differs by 21 ten-thousandths (1894 against 1873); measured, the gap is the same **0** the textureless leg reads, and a gap over five parts in ten thousand here means one plate has re-tuned `PACKING_LOOSE_LEN`, `PACKING_TIGHT_LEN`, `CLOUD_LOW` or `CLOUD_HIGH`
+
+==============================================================================
+MUTATION: E1. tone::BRIGHT_EXPONENT 5.00 -> 2.40 [pass 2 blocker 38]
+    target: astrograph::tests::every_number_the_design_states_is_the_number_the_code_uses  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:614
+    caught: assertion `left == right` failed left: 4612586738352862003 right: 4617315517961601024
+
+==============================================================================
+MUTATION: E2. Sky::build passes an even weight pair [pass 2 blocker 38]
+    target: the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:703
+    caught: assertion `left == right` failed left: 3958 right: 6584
+
+==============================================================================
+MUTATION: E3. spacing()'s 2/sqrt(N) becomes 2/N [pass 2 blocker 38]
+    target: the_star_separation_gauge_is_a_function_of_the_population  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1077
+    caught: a 100× population changed the gauge by 100.000×, wanted 10.000× — §7.2.3 tier 1's `N^(−1/2)` in the plane
+
+==============================================================================
+MUTATION: E4. the hue stretch is fitted to the whole sky [pass 2 blocker 38]
+    target: the_hue_stretch_is_fitted_to_the_claimed_code_region  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:2173
+    caught: on a subject whose claimed code is a narrow band inside a wide sky, the code region occupies 487 of the ramp — fitted to that region it owns most of the ramp (§7.16.2 measures 5500–8110 on real subjects), and a whole-sky fit leaves it near that section's globally stretched 1980–2560
+
+==============================================================================
+MUTATION: E5. the level is ranked on the statistic descending [pass 2 blocker 38]
+    target: luminance_is_strictly_monotone_in_the_brightness_statistic  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1015
+    caught: star 0 is brighter than star 1 at a lower statistic
+
+==============================================================================
+MUTATION: E6. the entry accent's rays step by PI rather than TAU [pass 2 finding 42]
+    target: the_entry_accents_rays_tile_the_circle_in_equal_steps  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1286
+    caught: the 8 rays close 3.1416 radians rather than a circle's 6.2832, so they overlap each other or leave a gap
+
+==============================================================================
+MUTATION: E7. disc_at's centre off by half a pixel [pass 2 finding 43]
+    target: the_crop_keeps_the_boundary_fold_out_of_the_frame  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:786
+    caught: at 512² the frame's centre maps to (0.001302, 0.001302) rather than to the disc's centre, so the frame→disc map carries an offset that the corner radius cannot see
+
+==============================================================================
+MUTATION: E8. Draw::haze made inert [pass 2 finding 44]
+    target: the_finished_sheet_still_ranks_the_measured_tone  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1562
+    caught: integral only and + haze rank the emission field the same to five decimals (0.99110 and 0.99110), so one of those two draws is not drawing its own term
+
+==============================================================================
+MUTATION: B1. WEIGHTS' two fields swapped (the plate's seam)
+    target: the_weights_the_astrograph_declares_are_the_weights_the_shared_axis_uses  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:684
+    caught: 0.3400, wanted 2.9412
+
+==============================================================================
+MUTATION: B2. DISC_RADIUS 0.75 -> 0.80 (the crop's own arithmetic)
+    target: the_crop_costs_the_share_of_the_functions_the_design_states  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:841
+    caught: the frame retains 0.4974 of the disc's area, not §7.16.7's 0.566
+
+==============================================================================
+MUTATION: B3. a star is placed at offset 0 when the map cannot place it
+    target: every_star_is_a_function_with_file_backed_bytes  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:972
+    caught: 48 stars for functions no section can place left: 48 right: 0
+
+==============================================================================
+MUTATION: B4. the level is a min-max stretch rather than a rank
+    target: the_brightness_gauge_adapts_to_the_subject  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1111
+    caught: at a statistic spread of 1 the median star sits at level 1.00
+
+==============================================================================
+MUTATION: B5. the halo loses its legibility clamp
+    target: the_glow_and_the_vanes_are_functions_of_the_stars_own_level  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1157
+    caught: a halo of 9.3 px at 512², over the legibility ceiling of 6.5
+
+==============================================================================
+MUTATION: B6. the ramp LUT is not normalised to unit luminance
+    target: a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1206
+    caught: ramp entry at 0.000 has luminance 0.222243
+
+==============================================================================
+MUTATION: B7. the entry accent ignores the Raw gate
+    target: the_entry_accent_is_suppressed_for_raw_and_for_a_zero_entry  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1323
+    caught: a raw-salvage bag of bytes drew an entry accent
+
+==============================================================================
+MUTATION: B8. a star's core is written over the sheet rather than added to it
+    target: no_pixel_depends_on_the_order_the_marks_were_drawn_in  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1402
+    caught: 12 of 262144 pixels differ under a reversed mark order, the worst by 10 codes — a mark that occludes rather than adds
+
+==============================================================================
+MUTATION: B9. the shoulder is applied per channel
+    target: a_tinted_star_and_a_white_star_of_one_rank_have_one_luminance  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1223
+    caught: at light 0.1 the shoulder separates a tinted star (0.094212) from a white one (0.095163)
+
+==============================================================================
+MUTATION: B10. the marks are advected to the medium's own front depth
+    target: the_marks_are_placed_at_the_warps_own_single_unit  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1613
+    caught: a star at t=0.0236 is 0.0000 from the medium's own front slab
+
+==============================================================================
+MUTATION: B11. the approach hops are marched once per layer
+    target: the_stack_is_eight_stir_times_of_one_field  [lib]
+    expects: exeviz-render/src/plates/astrograph/volume.rs:351
+    caught: the depth stack does not march forward: [4.5, 9.0, 13.5, 18.0, 22.5, 27.0, 31.5, 36.0]
+
+==============================================================================
+MUTATION: B12. the inverse fold divides by the side rather than by its square
+    target: the_inverse_fold_returns_the_axis_position_the_fold_was_given  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1704
+    caught: t=0.0000 round-trips to 0.0001, off by 2048.0 lattice cells
+
+==============================================================================
+MUTATION: B13. the stars are truncated one short of the schema's cap
+    target: the_densest_reachable_subject_leaves_every_limit_clear  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1856
+    caught: 65535 stars for 65536 functions left: 65535 right: 65536
+
+==============================================================================
+MUTATION: B14. the ground draws the emission field
+    target: the_ground_is_the_unexposed_plate_and_the_sheet_is_not_it  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1975
+    caught: the ground and the sheet agree on 100.0% of the frame
+
+==============================================================================
+MUTATION: B15. the hue is read at a constant ramp position (the wash)
+    target: the_hue_channel_is_wired_to_the_measured_entropy_field  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:2289
+    caught: the plate scores 1.7 codes against a bar of 6.0
+
+==============================================================================
+MUTATION: B16. the emission is suppressed over the outer third of the disc
+    target: the_sheet_is_full_bleed_and_its_corners_are_lit  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:2548
+    caught: the corners are 0.166 of the sheet's own mean luminance, under a fifth of it: what this excludes is a **black margin**, and a radial envelope over the outer tenth is *not* excluded — the retired rim fade reaches 0.46 at the frame's corner and this assertion would pass it
+
+==============================================================================
+MUTATION: C1. the orrery's warped_placements returns unwarped points [review M1]
+    target: the_two_plates_draw_independent_warps  [test:sky_registration]
+    expects: exeviz-render/tests/sky_registration.rs:292
+    caught: the **orrery's** warp moved only 0 of 1028 placements, so this comparison is measuring one plate's warp against the shared unwarped map rather than two plates against each other
+
+==============================================================================
+MUTATION: C2. from_disc's third-quadrant sign flipped [review M2]
+    target: the_plates_inverse_of_stage_four_inverts_stage_four  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1754
+    caught: (0.0000, 0.0000) round-trips to (0.0000, 1.0000), off by 1.0e0
+
+==============================================================================
+MUTATION: C3. HUE_DITHER_QUANTA 0.5 -> 0.0, the layer deleted [review M9]
+    target: the_hue_dither_breaks_a_plateau_in_the_entropy_curve  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:2439
+    caught: the tread's 97010 bins hold 1 distinct entropy value, so a plateau in the curve is a plateau in hue
+
+==============================================================================
+MUTATION: C4. HUE_DITHER_QUANTA 0.5 -> 8.0, sixteen times wider [review M7]
+    target: the_hue_dither_breaks_a_plateau_in_the_entropy_curve  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:2460
+    caught: the dither spreads a tread over 8.00 quanta, wider than the half quantum §7.16.7 declares and the one quantum the curve steps by — at that width it is inventing structure rather than spreading a step (§7.2.1 corollary 1)
+
+==============================================================================
+MUTATION: C5. spacing() replaced by the constant 0.05 [review M6b]
+    target: the_star_separation_gauge_is_a_function_of_the_population  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1077
+    caught: a 100× population changed the gauge by 1.000×, wanted 10.000× — §7.2.3 tier 1's `N^(−1/2)` in the plane
+
+==============================================================================
+MUTATION: C6. the crop's cost measured on a 0.6 half-frame [review M3b]
+    target: the_crop_costs_the_share_of_the_functions_the_design_states  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:889
+    caught: the plate publishes 7083 of its stars in frame and 20 of 48 are, at the half-frame the crop draws (0.6667 disc radii) left: 7083 right: 4167
+
+==============================================================================
+MUTATION: C7. the claimed-code region widened with CodeUnclaimed [review M8]
+    target: the_hue_stretch_is_fitted_to_the_claimed_code_region  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:2127
+    caught: the plate fits its hue stretch to 6237 of the axis and the class map's `Code` runs are 5544 of it — the region is `Code` alone (§7.16.2), and a wider predicate would be a different region with the same name
+
+==============================================================================
+MUTATION: C8. ENTRY_RAYS 8 -> 3 [review M10]
+    target: astrograph::tests::every_number_the_design_states_is_the_number_the_code_uses  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:635
+    caught: assertion `left == right` failed left: 3 right: 8
+
+==============================================================================
+MUTATION: C9. disc_at's scale off by a tenth (the crop's own geometry)
+    target: the_crop_keeps_the_boundary_fold_out_of_the_frame  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:760
+    caught: at 512² the frame's corner sits at 1.0455 of the disc radius, past the fold at 0.955
+
+==============================================================================
+MUTATION: C10. GLARE_WEIGHT 0.085 -> 3.0 (a spatial term that swamps the field)
+    target: the_finished_sheet_still_ranks_the_measured_tone  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1535
+    caught: + glare ranks the emission field at 0.65999, under this plate's floor of 0.88 — measured at 0.93554 / 0.90949 / 0.90503 on this fixture, and §7.16.4's own figures are 0.96160 / 0.95014 / 0.92578 on `kernel32` at 2048²
+
+==============================================================================
+MUTATION: C11. the ladder's reference reverted to the encoded integral [note 21]
+    target: the_finished_sheet_still_ranks_the_measured_tone  [lib]
+    expects: exeviz-render/src/plates/astrograph/tests.rs:1534
+    caught: the encoded integral ranks the emission field at exactly 1.00000, so this ladder is comparing the sheet with itself rather than with the light (the review's note 21)
+
+==============================================================================
+MUTATION: N3. Palette::SHIPPED's two ends in the other order (neutral)
+    target: astrograph::tests::every_number_the_design_states_is_the_number_the_code_uses  [lib]
+    neutral ok: the test stayed green
+
+==============================================================================
+MUTATION: N4. Sky's two seeded layers built in the other order (neutral)
+    target: every_star_is_a_function_with_file_backed_bytes  [lib]
+    neutral ok: the test stayed green
+
+==============================================================================
+MUTATION: 1. WEIGHT_OTHER 0.34 -> 0.35 (plate declaration)
+    target: the_promoted_projection_places_a_mark_where_the_private_one_did  [lib]
+    expects: exeviz-render/src/plates/orrery/project.rs:271
+    caught: code share 0x3fe071051d790edc against 0x3fe0ac503a7de030 left: 4602803085955895004 right: 4602868279751335984
+
+==============================================================================
+MUTATION: 2. FOLD_ORDER 12 -> 11 (plate declaration)
+    target: the_promoted_projection_places_a_mark_where_the_private_one_did  [lib]
+    expects: exeviz-render/src/plates/orrery/project.rs:292
+    caught: fold at 1 left: (4574611742923498642, 4575145448723495471) right: (4574571532212539977, 4575401335065959703)
+
+==============================================================================
+MUTATION: 3. WEIGHTS fields swapped (plate seam)
+    target: the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses  [lib]
+    expects: exeviz-render/src/plates/orrery/project.rs:358
+    caught: 0.3400, wanted 2.9412
+
+==============================================================================
+MUTATION: 4. Axis::build ignores weights.code (foundation)
+    target: the_axis_weights_a_code_byte_by_exactly_the_ratio_it_is_given  [lib]
+    expects: exeviz-render/src/field/sky.rs:688
+    caught: 1.0000, wanted 8.0000
+
+==============================================================================
+MUTATION: 5. Projection::new hard-codes side 4096 (foundation)
+    target: the_lattice_is_the_one_the_declared_order_asks_for  [lib]
+    expects: exeviz-render/src/field/sky.rs:1124
+    caught: k=6: pitch 0.000000, wanted 0.015625
+
+==============================================================================
+MUTATION: 6. Projection::place drops stage 3 (foundation)
+    target: the_composite_is_the_four_stages_in_order  [lib]
+    expects: exeviz-render/src/field/sky.rs:1194
+    caught: t=0 left: (-0.7071560374663972, -0.7068848654137282) right: (-0.708175248115259, -0.6946584754729261)
+
+==============================================================================
+MUTATION: 6b. Projection::place drops stage 3, against the vector
+    target: the_promoted_projection_places_a_mark_where_the_private_one_did  [lib]
+    expects: exeviz-render/src/plates/orrery/project.rs:304
+    caught: warped placement at 0 left: (13827916308072577997, 13827916308072577996) right: (13827919476122872598, 13827807230055499934)
+
+==============================================================================
+MUTATION: 7. Axis::offset_of drops the -1 (foundation)
+    target: the_axis_inverts_itself_to_within_one_byte  [lib]
+    expects: exeviz-render/src/field/sky.rs:756
+    caught: t=0.000000: offset 64 maps back to 0.000623, off by 8.00 weighted bytes
+
+==============================================================================
+MUTATION: 8. is_code_class returns false (foundation ratio)
+    target: the_axis_weights_a_code_byte_by_exactly_the_ratio_it_is_given  [lib]
+    expects: exeviz-render/src/field/sky.rs:689
+    caught: 1.0000, wanted 8.0000
+
+==============================================================================
+MUTATION: 9. is_code_class drops ImportStub (plate seam)
+    target: the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses  [lib]
+    expects: exeviz-render/src/plates/orrery/project.rs:387
+    caught: ImportStub is not weighted as code: share -0.0000
+
+==============================================================================
+MUTATION: 10. is_code_class returns false (plate seam)
+    target: the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses  [lib]
+    expects: exeviz-render/src/plates/orrery/project.rs:358
+    caught: 1.0000, wanted 2.9412
+
+==============================================================================
+MUTATION: 11. is_code_class widened with Data (partition)
+    target: is_code_class_is_the_three_executable_classes_and_no_others  [lib]
+    expects: exeviz-render/src/field/sky.rs:812
+    caught: Data: is_code_class says true, wanted false left: true right: false
+
+==============================================================================
+MUTATION: 12. is_code_class drops ImportStub (partition)
+    target: is_code_class_is_the_three_executable_classes_and_no_others  [lib]
+    expects: exeviz-render/src/field/sky.rs:809
+    caught: ImportStub: is_code_class says false, wanted true left: false right: true
+
+==============================================================================
+MUTATION: 13. Projection::new uses the raw shift for side
+    target: the_lattice_is_the_one_the_declared_order_asks_for  [lib]
+    expects: exeviz-render/src/field/sky.rs:1147
+    caught: k=17: side 131072 against order 16 left: 131072 right: 65536
+
+==============================================================================
+MUTATION: 14. Projection::new stores the unclamped order
+    target: the_lattice_is_the_one_the_declared_order_asks_for  [lib]
+    expects: exeviz-render/src/field/sky.rs:1147
+    caught: k=17: side 65536 against order 17 left: 65536 right: 131072
+
+==============================================================================
+MUTATION: 15. Axis::build drops weights.sanitised()
+    target: a_hostile_weight_pair_still_yields_a_total_axis  [lib]
+    expects: exeviz-render/src/field/sky.rs:908
+    caught: Weights { code: 1.0, other: -0.34 }: not monotone at 1025
+
+==============================================================================
+MUTATION: 16. Weights::sanitised drops min(ceiling)
+    target: a_hostile_weight_pair_still_yields_a_total_axis  [lib]
+    expects: exeviz-render/src/field/sky.rs:907
+    caught: Weights { code: 1.7976931348623157e308, other: 1.7976931348623157e308 }: at(0) = NaN
+
+==============================================================================
+MUTATION: 17. to_disc becomes the polar map
+    target: the_square_maps_onto_the_disc_without_shearing_it  [lib]
+    expects: exeviz-render/src/field/sky.rs:1027
+    caught: aspect 12.3, wanted under 3
+
+==============================================================================
+MUTATION: 18. the fold becomes a raster scan
+    target: the_fold_keeps_a_contiguous_run_compact  [lib]
+    expects: exeviz-render/src/field/sky.rs:1066
+    caught: a 1/4096 run spans 0.9980 of the square, wanted under 0.05
+
+==============================================================================
+MUTATION: 19. the normalising scale is halved
+    target: the_offset_axis_is_monotone_and_spends_its_whole_range  [lib]
+    expects: exeviz-render/src/field/sky.rs:651
+    caught: the axis spends 0.5 of its range, not all of it
+
+==============================================================================
+MUTATION: 20. the plate folds at order 11 through the re-exported constructor
+    target: every_mark_passes_through_the_same_four_stages  [lib]
+    expects: exeviz-render/src/plates/orrery/tests.rs:2075
+    caught: a star and a stipple dot at t = 0.37 land 0.9 px apart at 2048², over the 0.7 px a lattice cell allows
+
+==============================================================================
+MUTATION: N1. Projection::new's two fields in the other order (neutral)
+    target: the_lattice_is_the_one_the_declared_order_asks_for  [lib]
+    neutral ok: the test stayed green
+
+==============================================================================
+MUTATION: N2. WEIGHTS' two fields in the other order (neutral)
+    target: the_weights_this_plate_declares_are_the_weights_the_shared_axis_uses  [lib]
+    neutral ok: the test stayed green
+
+==============================================================================
+SUMMARY
+==============================================================================
+caught           A1. the astrograph's WEIGHT_OTHER 0.34 -> 0.35
+                 -> offset 64: astrograph (0xbfe5df6ca0e3409f, 0xbfe568e947535d87) against orrery (0xbfe5f32a73f4281b, 0xbfe554ab8
+caught           A2. the astrograph's FOLD_ORDER 12 -> 11
+                 -> offset 64: astrograph (0xbfe5f941d9a47d4f, 0xbfe55351a0ebc9f4) against orrery (0xbfe5f32a73f4281b, 0xbfe554ab8
+caught           A3. the orrery's WEIGHT_OTHER 0.34 -> 0.35 (the other side)
+                 -> offset 64: astrograph (0xbfe5f32a73f4281b, 0xbfe554ab818a9898) against orrery (0xbfe5df6ca0e3409f, 0xbfe568e94
+caught           A4. the astrograph seeds itself from the orrery's id (the §7.16.1 trap)
+                 -> the two plates place one offset 0.0000 of the disc radius apart at the median, which is a registration this pl
+caught           A5. the astrograph's NEBULA_PEAK 0.66 -> 0.67
+                 -> the two plates' mean tone differs by -17 ten-thousandths (1783 against 1800); measured, the gap is **0** — the
+caught           C12. the astrograph's PACKING_LOOSE_LEN 6.0 -> 5.0 [review note 33]
+                 -> the two plates' mean tone over a sidecar with a code texture differs by 21 ten-thousandths (1894 against 1873)
+caught           E1. tone::BRIGHT_EXPONENT 5.00 -> 2.40 [pass 2 blocker 38]
+                 -> assertion `left == right` failed left: 4612586738352862003 right: 4617315517961601024
+caught           E2. Sky::build passes an even weight pair [pass 2 blocker 38]
+                 -> assertion `left == right` failed left: 3958 right: 6584
+caught           E3. spacing()'s 2/sqrt(N) becomes 2/N [pass 2 blocker 38]
+                 -> a 100× population changed the gauge by 100.000×, wanted 10.000× — §7.2.3 tier 1's `N^(−1/2)` in the plane
+caught           E4. the hue stretch is fitted to the whole sky [pass 2 blocker 38]
+                 -> on a subject whose claimed code is a narrow band inside a wide sky, the code region occupies 487 of the ramp —
+caught           E5. the level is ranked on the statistic descending [pass 2 blocker 38]
+                 -> star 0 is brighter than star 1 at a lower statistic
+caught           E6. the entry accent's rays step by PI rather than TAU [pass 2 finding 42]
+                 -> the 8 rays close 3.1416 radians rather than a circle's 6.2832, so they overlap each other or leave a gap
+caught           E7. disc_at's centre off by half a pixel [pass 2 finding 43]
+                 -> at 512² the frame's centre maps to (0.001302, 0.001302) rather than to the disc's centre, so the frame→disc ma
+caught           E8. Draw::haze made inert [pass 2 finding 44]
+                 -> integral only and + haze rank the emission field the same to five decimals (0.99110 and 0.99110), so one of th
+caught           B1. WEIGHTS' two fields swapped (the plate's seam)
+                 -> 0.3400, wanted 2.9412
+caught           B2. DISC_RADIUS 0.75 -> 0.80 (the crop's own arithmetic)
+                 -> the frame retains 0.4974 of the disc's area, not §7.16.7's 0.566
+caught           B3. a star is placed at offset 0 when the map cannot place it
+                 -> 48 stars for functions no section can place left: 48 right: 0
+caught           B4. the level is a min-max stretch rather than a rank
+                 -> at a statistic spread of 1 the median star sits at level 1.00
+caught           B5. the halo loses its legibility clamp
+                 -> a halo of 9.3 px at 512², over the legibility ceiling of 6.5
+caught           B6. the ramp LUT is not normalised to unit luminance
+                 -> ramp entry at 0.000 has luminance 0.222243
+caught           B7. the entry accent ignores the Raw gate
+                 -> a raw-salvage bag of bytes drew an entry accent
+caught           B8. a star's core is written over the sheet rather than added to it
+                 -> 12 of 262144 pixels differ under a reversed mark order, the worst by 10 codes — a mark that occludes rather th
+caught           B9. the shoulder is applied per channel
+                 -> at light 0.1 the shoulder separates a tinted star (0.094212) from a white one (0.095163)
+caught           B10. the marks are advected to the medium's own front depth
+                 -> a star at t=0.0236 is 0.0000 from the medium's own front slab
+caught           B11. the approach hops are marched once per layer
+                 -> the depth stack does not march forward: [4.5, 9.0, 13.5, 18.0, 22.5, 27.0, 31.5, 36.0]
+caught           B12. the inverse fold divides by the side rather than by its square
+                 -> t=0.0000 round-trips to 0.0001, off by 2048.0 lattice cells
+caught           B13. the stars are truncated one short of the schema's cap
+                 -> 65535 stars for 65536 functions left: 65535 right: 65536
+caught           B14. the ground draws the emission field
+                 -> the ground and the sheet agree on 100.0% of the frame
+caught           B15. the hue is read at a constant ramp position (the wash)
+                 -> the plate scores 1.7 codes against a bar of 6.0
+caught           B16. the emission is suppressed over the outer third of the disc
+                 -> the corners are 0.166 of the sheet's own mean luminance, under a fifth of it: what this excludes is a **black 
+caught           C1. the orrery's warped_placements returns unwarped points [review M1]
+                 -> the **orrery's** warp moved only 0 of 1028 placements, so this comparison is measuring one plate's warp agains
+caught           C2. from_disc's third-quadrant sign flipped [review M2]
+                 -> (0.0000, 0.0000) round-trips to (0.0000, 1.0000), off by 1.0e0
+caught           C3. HUE_DITHER_QUANTA 0.5 -> 0.0, the layer deleted [review M9]
+                 -> the tread's 97010 bins hold 1 distinct entropy value, so a plateau in the curve is a plateau in hue
+caught           C4. HUE_DITHER_QUANTA 0.5 -> 8.0, sixteen times wider [review M7]
+                 -> the dither spreads a tread over 8.00 quanta, wider than the half quantum §7.16.7 declares and the one quantum 
+caught           C5. spacing() replaced by the constant 0.05 [review M6b]
+                 -> a 100× population changed the gauge by 1.000×, wanted 10.000× — §7.2.3 tier 1's `N^(−1/2)` in the plane
+caught           C6. the crop's cost measured on a 0.6 half-frame [review M3b]
+                 -> the plate publishes 7083 of its stars in frame and 20 of 48 are, at the half-frame the crop draws (0.6667 disc
+caught           C7. the claimed-code region widened with CodeUnclaimed [review M8]
+                 -> the plate fits its hue stretch to 6237 of the axis and the class map's `Code` runs are 5544 of it — the region
+caught           C8. ENTRY_RAYS 8 -> 3 [review M10]
+                 -> assertion `left == right` failed left: 3 right: 8
+caught           C9. disc_at's scale off by a tenth (the crop's own geometry)
+                 -> at 512² the frame's corner sits at 1.0455 of the disc radius, past the fold at 0.955
+caught           C10. GLARE_WEIGHT 0.085 -> 3.0 (a spatial term that swamps the field)
+                 -> + glare ranks the emission field at 0.65999, under this plate's floor of 0.88 — measured at 0.93554 / 0.90949 
+caught           C11. the ladder's reference reverted to the encoded integral [note 21]
+                 -> the encoded integral ranks the emission field at exactly 1.00000, so this ladder is comparing the sheet with i
+neutral ok       N3. Palette::SHIPPED's two ends in the other order (neutral)
+                 -> the test stayed green
+neutral ok       N4. Sky's two seeded layers built in the other order (neutral)
+                 -> the test stayed green
+caught           1. WEIGHT_OTHER 0.34 -> 0.35 (plate declaration)
+                 -> code share 0x3fe071051d790edc against 0x3fe0ac503a7de030 left: 4602803085955895004 right: 4602868279751335984
+caught           2. FOLD_ORDER 12 -> 11 (plate declaration)
+                 -> fold at 1 left: (4574611742923498642, 4575145448723495471) right: (4574571532212539977, 4575401335065959703)
+caught           3. WEIGHTS fields swapped (plate seam)
+                 -> 0.3400, wanted 2.9412
+caught           4. Axis::build ignores weights.code (foundation)
+                 -> 1.0000, wanted 8.0000
+caught           5. Projection::new hard-codes side 4096 (foundation)
+                 -> k=6: pitch 0.000000, wanted 0.015625
+caught           6. Projection::place drops stage 3 (foundation)
+                 -> t=0 left: (-0.7071560374663972, -0.7068848654137282) right: (-0.708175248115259, -0.6946584754729261)
+caught           6b. Projection::place drops stage 3, against the vector
+                 -> warped placement at 0 left: (13827916308072577997, 13827916308072577996) right: (13827919476122872598, 1382780
+caught           7. Axis::offset_of drops the -1 (foundation)
+                 -> t=0.000000: offset 64 maps back to 0.000623, off by 8.00 weighted bytes
+caught           8. is_code_class returns false (foundation ratio)
+                 -> 1.0000, wanted 8.0000
+caught           9. is_code_class drops ImportStub (plate seam)
+                 -> ImportStub is not weighted as code: share -0.0000
+caught           10. is_code_class returns false (plate seam)
+                 -> 1.0000, wanted 2.9412
+caught           11. is_code_class widened with Data (partition)
+                 -> Data: is_code_class says true, wanted false left: true right: false
+caught           12. is_code_class drops ImportStub (partition)
+                 -> ImportStub: is_code_class says false, wanted true left: false right: true
+caught           13. Projection::new uses the raw shift for side
+                 -> k=17: side 131072 against order 16 left: 131072 right: 65536
+caught           14. Projection::new stores the unclamped order
+                 -> k=17: side 65536 against order 17 left: 65536 right: 131072
+caught           15. Axis::build drops weights.sanitised()
+                 -> Weights { code: 1.0, other: -0.34 }: not monotone at 1025
+caught           16. Weights::sanitised drops min(ceiling)
+                 -> Weights { code: 1.7976931348623157e308, other: 1.7976931348623157e308 }: at(0) = NaN
+caught           17. to_disc becomes the polar map
+                 -> aspect 12.3, wanted under 3
+caught           18. the fold becomes a raster scan
+                 -> a 1/4096 run spans 0.9980 of the square, wanted under 0.05
+caught           19. the normalising scale is halved
+                 -> the axis spends 0.5 of its range, not all of it
+caught           20. the plate folds at order 11 through the re-exported constructor
+                 -> a star and a stipple dot at t = 0.37 land 0.9 px apart at 2048², over the 0.7 px a lattice cell allows
+neutral ok       N1. Projection::new's two fields in the other order (neutral)
+                 -> the test stayed green
+neutral ok       N2. WEIGHTS' two fields in the other order (neutral)
+                 -> the test stayed green
+
+mutations: 62   caught: 62   neutral controls: 4 ok: 4
+tree restored byte-for-byte: True
+no problems

@@ -1,0 +1,26 @@
+# exeviz citation stamp (§11.8.1 rule 1, §11.8.2) — the check, dated by the board
+#
+# `harness.log` beside this file is one frozen clean run of the mutation harness,
+# committed verbatim: every row's label, target test, declared site and printed
+# message. `check-citations.py` is the instrument that compares each of those
+# messages with the citation at its own site, in both directions.
+#
+# Neither can run on the board — the harness is untracked (§11.8.2) and one run
+# costs 45 minutes — so what the board asserts is the line at the bottom of this
+# file: a BLAKE3 digest over **the log's per-row messages, every citation span at
+# every declared site in this tree, and both counts**. `tests/citations.rs`
+# recomputes it on every `cargo test`.
+#
+# What that buys, exactly: editing a citation's prose, or a row's message, without
+# re-running the checker fails the board — and all twelve citation defects on this
+# plate were introduced by editing prose. What it does NOT buy: it is not a proof
+# that any citation is correct. It records that the citations and one archived run
+# were last checked *together*. The checking is the Python's, on §11.8.2's
+# `needs-full-set` obligation; the limits of the checking itself are in that
+# subsection and in the script's own docstring.
+#
+# Advancing this line by hand fails too: the digest is over the artefacts, not over
+# itself. Regenerate with
+#   cargo test -p exeviz-render --test citations -- --ignored regenerate
+# and only after `check-citations.py` has been re-run over the log beside it.
+# checked at rows 62 citations 411 digest 2b8f6bb8f21fddbdc69fbbb6eca14767588690de8c2152ed660854ee57db1b80

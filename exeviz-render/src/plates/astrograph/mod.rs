@@ -43,20 +43,20 @@
 //!
 //! # The construction, in order
 //!
-//! 1. **The two channels** ([`tone`]) — the orrery's tone field, and the raw
+//! 1. **The two channels** (`tone`) — the orrery's tone field, and the raw
 //!    window entropy the orrery's one ink has nowhere to put.
-//! 2. **The stretch** ([`tone::stretch_tone`]) — an `asinh` knee, a
+//! 2. **The stretch** (`tone::stretch_tone`) — an `asinh` knee, a
 //!    log-histogram equalisation and an exponent, which is what turns an
 //!    engraver's factor-of-ten tone range into light.
-//! 3. **The ramp** ([`emission`]) — two authored colours, one straight Oklab
+//! 3. **The ramp** (`emission`) — two authored colours, one straight Oklab
 //!    stretch, fitted to the claimed-code region's own distribution.
-//! 4. **The stack** ([`volume`]) — the same field carried by the same
+//! 4. **The stack** (`volume`) — the same field carried by the same
 //!    area-preserving flow to eight stir times, front to back, so that
 //!    low-entropy material absorbs the light of what is behind it.
-//! 5. **The marks** ([`marks`]) — one star per function with file-backed bytes,
+//! 5. **The marks** (`marks`) — one star per function with file-backed bytes,
 //!    luminance continuous in §7.8's own statistic; one point per thunk; an
 //!    eight-rayed accent at the entry.
-//! 6. **The photograph** ([`compose`]) — the haze, the veiling glare, the ground
+//! 6. **The photograph** (`compose`) — the haze, the veiling glare, the ground
 //!    grain, the vignette, the filmic shoulder, one encode.
 //!
 //! # Bandwidth (§7.2.4): a map of the part of the sky in frame
@@ -90,7 +90,7 @@
 //! This plate inherits the orrery's answer and improves one part of it. Tier 1:
 //! with luminance continuous, a sparse sky does not need a rank ladder to keep
 //! its stars legible, so the gauge is the star's own glow radius, quoted in
-//! units of the mean on-screen star separation ([`Sky::spacing`]) — and the
+//! units of the mean on-screen star separation (`Sky::spacing`) — and the
 //! **vaned** population is gauged too, which §7.16.7's amendment corrects
 //! §12.3's fixed 256 to. Tier 2: all three of the orrery's fixes are inherited —
 //! the veil over unclaimed executable bytes, instruction-packing tone over the
@@ -188,7 +188,7 @@ pub const LAYER_GRAIN: &str = "grain";
 pub const LAYER_JITTER: &str = "jitter";
 
 /// The `"dither"` layer: a half-quantum centred dither on the entropy read
-/// (§6.3, [`tone::HUE_DITHER_QUANTA`]).
+/// (§6.3, `tone::HUE_DITHER_QUANTA`).
 ///
 /// **The fourth layer, where §7.16's seed list named three**, and it needs its
 /// own index space rather than the `"jitter"` layer's: §6.3's noise is a pure
@@ -282,7 +282,7 @@ const _: () = assert!(
 
 /// Everything the binary decides, before it is drawn at any size.
 ///
-/// Built once and asked twice — [`render`] draws it and [`describe`] reports it
+/// Built once and asked twice — `render` draws it and [`describe`] reports it
 /// — so the probe and the picture cannot disagree, which is the rule the
 /// orrery's own sky and girih's panel follow.
 #[derive(Debug)]
@@ -501,10 +501,10 @@ pub fn unwarped_placements(
 /// limit does not control. The first version of
 /// `the_two_plates_draw_independent_warps` derived both plates' `"warp"` seeds
 /// from their two public ids and asserted the seeds differ — which is a statement
-/// about [`PlateSeeds`](crate::seed::PlateSeeds) and not about either plate, and
+/// about [`PlateSeeds`] and not about either plate, and
 /// PR 33c's mutation harness proved it: seeding this plate's whole `Sky` from the
 /// **orrery's** id left that test green. Reading the placement off the plate's own
-/// `Sky` — the same object [`render`] draws from — is what makes the limit an
+/// `Sky` — the same object `render` draws from — is what makes the limit an
 /// observation of this plate rather than of the foundation.
 ///
 /// # Errors

@@ -686,7 +686,7 @@ impl Plate for Orrery {
 
 /// The whole sky, before it is drawn at any particular size.
 ///
-/// Built once and asked twice: [`render`] draws it and [`describe`] reports it,
+/// Built once and asked twice: `render` draws it and [`describe`] reports it,
 /// so the probe and the picture cannot disagree — the same rule girih's
 /// `Panel` follows, and for the same reason.
 struct Sky {
@@ -1071,7 +1071,7 @@ pub struct SkyStats {
 /// 2 and 4 put a set of file offsets, before the warp.
 ///
 /// **Added by PR 33c and it moves no pixel**: it is a second caller of
-/// [`project::axis`] and [`project::projection`], both of which the plate's own
+/// `project::axis` and `project::projection`, both of which the plate's own
 /// render path already uses at the same two numbers, and nothing about this
 /// plate's picture is decided here.
 ///
@@ -1103,7 +1103,7 @@ pub fn unwarped_placements(
 }
 
 /// §7.16.1's **other** cross-plate surface: where this plate's marks actually
-/// land, warp and all — read off the same [`Sky`] [`render`] draws from.
+/// land, warp and all — read off the same `Sky` `render` draws from.
 ///
 /// Added by PR 33c beside [`unwarped_placements`] and it moves no pixel. The two
 /// plates must agree about the unwarped placement and must **not** agree about
@@ -1253,7 +1253,7 @@ fn render(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, Render
 
 /// §11.11.5's blank-ground control for this plate — see [`Orrery::ground`].
 ///
-/// Steps 1 and 7 of [`render`], through the same three helpers, with the sky
+/// Steps 1 and 7 of `render`, through the same three helpers, with the sky
 /// — steps 2 to 6, everything [`Sky::build`] decides — left undrawn.
 fn ground(features: &Features, opts: &RenderOpts) -> Result<RenderOutput, RenderError> {
     let seeds = PlateSeeds::from_features(ID, features)?;

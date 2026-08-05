@@ -88,11 +88,13 @@ script prints was read off the log, which is the whole argument for having it.)
   and passes. Deleting a real one is a visible edit and moves the board's stamp, so
   this is a residual rather than a hole, and it is named here rather than in a commit
   message.
-* **Nothing binds this script to the board.** The stamp in `tests/citations/stamp.txt`
-  digests the log's messages, the tree's citation spans and both counts — not this
-  file. Measured: putting `"instead of"` back into `RETRACTIONS` in the committed copy
-  leaves every board leg green. The stamp dates the check; it cannot tell that the
-  checker still checks anything.
+* **The board notices when this file changes, and nothing more than that.** The stamp
+  in `tests/citations/stamp.txt` digests this script's text along with the log's
+  messages, the tree's citation spans and both counts, so editing it - putting
+  `"instead of"` back into `RETRACTIONS`, say, which used to leave every board leg
+  green - now fails the board until the check is re-run and re-stamped. What that
+  cannot do is notice that the re-run *found* anything: the stamp dates the check, and
+  reading the result is still a reader's job.
 * **It reads comments, not rendered documentation.** A citation inside a macro, a
   string literal or a generated doc is out of scope.
 * **It cannot know that a message is the *right* message** — that a mutation was aimed

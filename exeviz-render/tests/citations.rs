@@ -16,7 +16,7 @@
 //!   verbatim — every row's label, target test, declared site and printed message;
 //! * `tests/citations/stamp.txt` carries `# checked at rows R citations C digest D`
 //!   over **the log's per-row messages, the citation spans at every declared site,
-//!   and both counts**;
+//!   both counts, and the checker's own text**;
 //! * [`the_citation_stamp_is_evidence_the_citations_were_checked`] recomputes that
 //!   digest from the log and from this tree's comments and compares it.
 //!
@@ -36,7 +36,11 @@
 //!   declares: it enumerates the frozen log's rows.
 //! * It says nothing about numbers below the checker's measurement threshold
 //!   (§11.8.2's debt, the review's finding 50), nor about citations in the two other
-//!   plates the harness also covers.
+//!   plates the harness also covers. It moves when the checker's text moves, which
+//!   forces the check to be re-run — it cannot tell that the re-run *found* anything.
+//! * It **cannot see a citation at a site no row declares.** Measured: a `Mutation:`
+//!   span added to `a_degenerate_sidecar_still_produces_a_sheet`, which no row
+//!   targets, leaves the digest where it was.
 //! * It moves on **any** edit to a citation span, including a typo fix. That is the
 //!   cost §11.11 pays for `flatness.txt` deliberately, and the alternative — a stamp
 //!   that ignores some edits — is a stamp that cannot say which ones.
@@ -223,8 +227,9 @@ struct Stamp {
 }
 
 impl Stamp {
-    /// The stamp for a log's rows and this tree's spans at their sites.
-    fn compute(rows: &[Row], cited: &[(String, String)]) -> Self {
+    /// The stamp for a log's rows, this tree's spans at their sites, and the
+    /// instrument that compared them.
+    fn compute(rows: &[Row], cited: &[(String, String)], instrument: &str) -> Self {
         let mut preimage = format!(
             "{STAMP_PREIMAGE}\nrows {}\ncitations {}\n",
             rows.len(),
@@ -236,6 +241,14 @@ impl Stamp {
         for (label, span) in cited {
             let _ = writeln!(preimage, "span\t{label}\t{span}");
         }
+        // **And the checker's own bytes.** Without this the stamp says "these were
+        // checked together" while the thing that did the checking can be edited to
+        // check nothing: measured in pass 5 — putting `"instead of"` back into the
+        // committed `RETRACTIONS`, the exact defect of the review's finding 48, left
+        // every board leg green. A changed instrument is a check that must be re-run,
+        // which is the same argument §11.3 makes for the generator behind `pixels.txt`.
+        let _ = writeln!(preimage, "instrument\t{}", instrument.len());
+        let _ = writeln!(preimage, "{instrument}");
         Stamp {
             rows: rows.len(),
             citations: cited.len(),
@@ -270,8 +283,9 @@ impl Stamp {
     }
 }
 
-/// The log's rows, and every span at every row's site, as the stamp sees them.
-fn frozen() -> (Vec<Row>, Vec<(String, String)>) {
+/// The log's rows, every span at every row's site, and the checker's own text — the
+/// three artefacts the stamp is a digest of.
+fn frozen() -> (Vec<Row>, Vec<(String, String)>, String) {
     let log = read("exeviz-render/tests/citations/harness.log");
     let rows = caught_rows(&log);
     assert!(
@@ -301,7 +315,8 @@ fn frozen() -> (Vec<Row>, Vec<(String, String)>) {
             cited.push((row.target.clone(), span));
         }
     }
-    (rows, cited)
+    let instrument = read("exeviz-render/tests/citations/check-citations.py");
+    (rows, cited, instrument)
 }
 
 /// **The stamp is evidence that the citations and one archived run were last checked
@@ -315,7 +330,8 @@ fn frozen() -> (Vec<Row>, Vec<(String, String)>) {
 /// * adding or removing a citation fails on the count first — *"the stamp counts 214
 ///   citation spans and this tree has 215"*;
 /// * advancing the stamp by hand and touching nothing else fails, because the digest
-///   is over the artefacts rather than over itself.
+///   is over the artefacts rather than over itself;
+/// * editing the checker fails, because a check is a claim about a checker.
 ///
 /// [`the_citation_stamp_binds_every_message_and_every_span`] proves each of those
 /// rather than asserting them.
@@ -325,8 +341,8 @@ fn the_citation_stamp_is_evidence_the_citations_were_checked() {
     let stamp = Stamp::parse(&text).unwrap_or_else(|| {
         panic!("stamp.txt carries no parseable `# checked at rows …` line; {REGENERATE}")
     });
-    let (rows, cited) = frozen();
-    let expected = Stamp::compute(&rows, &cited);
+    let (rows, cited, instrument) = frozen();
+    let expected = Stamp::compute(&rows, &cited, &instrument);
 
     assert_eq!(
         stamp.rows, expected.rows,
@@ -355,8 +371,8 @@ fn the_citation_stamp_is_evidence_the_citations_were_checked() {
 /// oldest defect is a check that cannot fail.
 #[test]
 fn the_citation_stamp_binds_every_message_and_every_span() {
-    let (rows, cited) = frozen();
-    let base = Stamp::compute(&rows, &cited);
+    let (rows, cited, instrument) = frozen();
+    let base = Stamp::compute(&rows, &cited, &instrument);
 
     // One character of one printed message — the edit that would let a citation and
     // its row part company while both look plausible.
@@ -364,7 +380,7 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
     let last = edited.len() - 1;
     edited[last].message.push('!');
     assert_ne!(
-        Stamp::compute(&edited, &cited).digest,
+        Stamp::compute(&edited, &cited, &instrument).digest,
         base.digest,
         "editing a row's message must invalidate the stamp"
     );
@@ -375,7 +391,7 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
     let last_span = spans_edited.len() - 1;
     spans_edited[last_span].1.push('!');
     assert_ne!(
-        Stamp::compute(&rows, &spans_edited).digest,
+        Stamp::compute(&rows, &spans_edited, &instrument).digest,
         base.digest,
         "editing a citation span must invalidate the stamp"
     );
@@ -383,7 +399,7 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
     // A dropped row and a dropped span, which move the counts as well.
     let mut fewer = rows.clone();
     fewer.pop();
-    let shorter = Stamp::compute(&fewer, &cited);
+    let shorter = Stamp::compute(&fewer, &cited, &instrument);
     assert_ne!(
         shorter.digest, base.digest,
         "dropping a row must invalidate the stamp"
@@ -395,7 +411,7 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
 
     let mut fewer_spans = cited.clone();
     fewer_spans.pop();
-    let shorter_spans = Stamp::compute(&rows, &fewer_spans);
+    let shorter_spans = Stamp::compute(&rows, &fewer_spans, &instrument);
     assert_ne!(
         shorter_spans.digest, base.digest,
         "dropping a citation span must invalidate the stamp"
@@ -415,9 +431,24 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
         "the swap must actually change the order for this to prove anything"
     );
     assert_ne!(
-        Stamp::compute(&rows, &swapped).digest,
+        Stamp::compute(&rows, &swapped, &instrument).digest,
         base.digest,
         "reordering the citation spans must invalidate the stamp"
+    );
+
+    // **The instrument is an artefact too.** One character of the checker must move
+    // the digest, because "the citations were checked" is a claim about a particular
+    // checker: pass 5 measured that reverting finding 48's repair inside the committed
+    // script left every board leg green while this stamp still said "checked".
+    let neutered = instrument.replace("\"used to read\",", "\"instead of\", \"used to read\",");
+    assert_ne!(
+        neutered, instrument,
+        "the edit must actually change something for this to prove anything"
+    );
+    assert_ne!(
+        Stamp::compute(&rows, &cited, &neutered).digest,
+        base.digest,
+        "editing the checker must invalidate the stamp"
     );
 
     // And the domain separator does its job: the same rows under another preimage
@@ -440,8 +471,8 @@ fn the_citation_stamp_binds_every_message_and_every_span() {
 #[test]
 #[ignore = "regenerate: rewrites tests/citations/stamp.txt"]
 fn regenerate_the_citation_stamp() {
-    let (rows, cited) = frozen();
-    let stamp = Stamp::compute(&rows, &cited);
+    let (rows, cited, instrument) = frozen();
+    let stamp = Stamp::compute(&rows, &cited, &instrument);
     let path = workspace().join("exeviz-render/tests/citations/stamp.txt");
     let text = read("exeviz-render/tests/citations/stamp.txt");
     let body: Vec<&str> = text

@@ -372,8 +372,11 @@ fn the_two_plates_draw_independent_warps() {
 /// Mutation, one per leg: the astrograph's `NEBULA_PEAK` 0.66 → 0.67 — a
 /// hundredth of one tone constant — fails with `the two plates' mean tone
 /// differs by -17 ten-thousandths (1783 against 1800)`; the astrograph's
-/// `PACKING_LOOSE_LEN` 6.0 → 5.0 leaves the first leg **green** and fails the
-/// second, which is what note 33 was about.
+/// `PACKING_LOOSE_LEN` 6.0 → 5.0 fails with `the two plates' mean tone over a
+/// sidecar with a code texture differs by 21 ten-thousandths (1894 against
+/// 1873)` — and it fails *there*, at the second leg's assertion, which is the
+/// harness's declared-site check proving that the first leg passed the same
+/// mutation. That is what note 33 was about.
 #[test]
 fn the_two_plates_agree_about_where_the_sky_is_bright() {
     let features = features();

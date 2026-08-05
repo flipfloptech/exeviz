@@ -262,21 +262,40 @@ fn the_two_plates_draw_independent_warps() {
         &probes,
     );
     let mut apart: Vec<f64> = Vec::new();
-    let mut moved_by_the_warp = 0_usize;
+    // **One counter per plate, because the control has to hold for both.** The
+    // first version counted only the astrograph, and the review measured what that
+    // costs: with the *orrery's* `warped_placements` returning its unwarped points —
+    // one plate drawing no warp at all — all three registration tests passed, because
+    // the median then is just the astrograph's own displacement, comfortably inside
+    // the band. The test that exists to say two plates draw two independent warps
+    // passed when one of them drew none (its finding 6). The unwarped vector is
+    // bit-identical between the plates — the sibling test asserts exactly that — so
+    // `plain` is *both* plates' unwarped placement and one loop can check both.
+    let mut engraved_moved = 0_usize;
+    let mut photographed_moved = 0_usize;
     for ((left, right), plain) in engraved.iter().zip(&photographed).zip(&unwarped) {
         let (dx, dy) = (left.0 - right.0, left.1 - right.1);
         apart.push((dx * dx + dy * dy).sqrt());
+        if (left.0 - plain.0).abs() > 1e-12 || (left.1 - plain.1).abs() > 1e-12 {
+            engraved_moved += 1;
+        }
         if (right.0 - plain.0).abs() > 1e-12 || (right.1 - plain.1).abs() > 1e-12 {
-            moved_by_the_warp += 1;
+            photographed_moved += 1;
         }
     }
-    // The control this comparison needs most: both plates' warps have to be doing
-    // something, or two identical *unwarped* placements would score zero apart and
-    // read as a collision.
+    let floor = probes.len() * 9 / 10;
     assert!(
-        moved_by_the_warp > probes.len() * 9 / 10,
-        "the warp moved only {moved_by_the_warp} of {} placements, so this \
-         comparison is measuring the unwarped map twice",
+        engraved_moved > floor,
+        "the **orrery's** warp moved only {engraved_moved} of {} placements, so this \
+         comparison is measuring one plate's warp against the shared unwarped map \
+         rather than two plates against each other",
+        probes.len()
+    );
+    assert!(
+        photographed_moved > floor,
+        "the **astrograph's** warp moved only {photographed_moved} of {} placements, \
+         so this comparison is measuring one plate's warp against the shared unwarped \
+         map rather than two plates against each other",
         probes.len()
     );
     apart.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));

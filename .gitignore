@@ -1,3 +1,6 @@
 target/
 *.png
 !tests/golden/**/*.png
+
+# §11.8.2s harness is untracked apparatus; importing it writes this.
+__pycache__/

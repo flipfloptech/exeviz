@@ -3568,10 +3568,15 @@ not earn is a genre, not a bug.)*
 > verbatim; `check-citations.py`, the instrument that compares every row's printed message
 > with the citation at its own site in both directions; and `stamp.txt`, carrying
 > `# checked at rows R citations C digest D` over **the log's per-row messages, every
-> citation span at every declared site in the tree, and both counts**.
-> `exeviz-render/tests/citations.rs` recomputes that digest on every `cargo test`, and a
-> second test proves the digest moves when a message is edited, a span is edited, a row or a
-> span is dropped, or the order changes. So editing a citation's prose without re-running the
+> citation span at every declared site in the tree, both counts, and `check-citations.py`'s
+> own text**. `exeviz-render/tests/citations.rs` recomputes that digest on every
+> `cargo test`, and a second test proves the digest moves when a message is edited, a span is
+> edited, a row or a span is dropped, the order changes, or **the checker itself is edited**.
+> The instrument was added to the preimage by pass 5, which measured why: reverting finding
+> 48's repair inside the committed `check-citations.py` — putting `"instead of"` back into
+> its retraction markers — recomputed the digest to the *same* value and left every board leg
+> green, so the board said "checked" of a checker that had stopped checking. A check is a
+> claim about a checker, and the digest now covers both. So editing a citation's prose without re-running the
 > checker fails the board, and so does advancing the stamp by hand. Re-stamping is an
 > `#[ignore]`d `regenerate_*` test, manual-only for the reason §11.4's inventory rule asks
 > for: a CI job that re-stamped would advance the stamp over whatever the tree happened to
@@ -3587,6 +3592,34 @@ not earn is a genre, not a bug.)*
 > stamp is what makes a skipped one visible — the tree's citations and the log stop agreeing
 > as soon as either moves.
 >
+> **And what it does not reach, each measured by perturbing it rather than argued.** A
+> citation at a site **no row declares** is invisible to it: the stamp finds the sites it
+> reads by enumerating the frozen log's rows, so a `Mutation:` span added to a test no
+> mutation targets left the digest exactly where it was. A **two-digit** count edited inside
+> a citation *does* move the digest — every span edit does — which forces the check to be
+> re-run, and the checker then says nothing about it, so the stamp cannot lend the checker
+> sight it does not have (debt 2). And a **subset** log read without the untracked harness
+> looks complete, because the log is then its own declaration list; that is safe to judge
+> for misquotes — measured at **0** on an eight-row run, because every `Mutation:` span names
+> its row and a span naming an absent row is skipped rather than attributed to a stranger —
+> but "rows missing: 0" from that copy is not a statement that the harness ran clean.
+>
+> **One repair belongs here rather than in the debts, because it was live in the committed
+> artefact.** Finding 51's guard demotes the misquote section on a subset log, and the copy
+> without the harness read this run's four `neutral ok` controls as declared rows with no
+> catch — so a *complete* 62-row log set that guard, and the review's own attack A came back
+> as `QUESTION C10: 0.9999` with exit **0**. The one section that is a verdict had been
+> switched off, in the copy that is the merge condition's artefact, by the fix for finding 51.
+> Neutral controls are now set aside as `mutate.py`'s own list already sets them aside, and
+> the attack is `MISQUOTE C10: 0.9999`, exit 1. **The retraction label is also now counted**:
+> section E's size is compared against `EXPECTED_RETRACTIONS` in the committed script, because
+> the label's other half — "its sentence names what supersedes it" — accepts any adjacent
+> sentence naming any row, and this plate's convention supplies one beside nearly every
+> citation. Measured: an invented retraction with nothing superseding it, and an honest one
+> naming its successor, produced **byte-identical** output. Narrowing that half to the span's
+> own sentence is not available, because all five real retractions in this tree name their
+> successor in the *previous* sentence.
+>
 > **Three debts, each measured rather than estimated.**
 >
 > 1. **Citations are typed, not generated.** The end state is a citation pasted from its own
@@ -3599,17 +3632,30 @@ not earn is a genre, not a bug.)*
 >    *substring* test, under which `44` is found inside `262144`. Measured: lowering the
 >    threshold alone changes nothing at all, and lowering it **and** comparing numbers as
 >    tokens catches the review's attack (`44 of 262144` where the run printed `12 of`) with
->    **no false positive on this plate** — its four flags on the clean tree were one live
->    misquote (`star 47` for the printed `star 0`, the thirteenth defect above) and two on a
->    citation in the orrery's tests whose mutation the harness does not declare. The estimate
->    it corrects is "one line"; it is one line and a comparison rewrite, and the next pass
->    should take it.
+>    **no false positive on this plate**. Two corrections to that sentence, from pass 5.
+>    Its arithmetic does not close — one flag plus two is three, not four — and `star 47` is
+>    not a live misquote in this tree: `e61739f` repaired it, in the commit before the one
+>    that wrote the sentence, and the citation there now reads `star 0 is brighter than
+>    star 1` with `star 47` retracted beside it. Re-measured at HEAD by a straightforward
+>    widening, the count is **six flags**, four of them PR 33b's rows and two on `A5`, and
+>    the widening **did not catch the review's attack**: at two digits the exemption for
+>    numbers a mutation's own edit names — which has to exist, because a citation may quote
+>    `5.00 → 2.40` — has `44` in it, along with `10`–`21`, `33`, `38`, `42`, `43` and `63`,
+>    partly from row labels and partly because `\b44\b` matches inside `0.44`. So the debt
+>    stands and its price does not: closing it needs the threshold lowered, the comparison
+>    made token-wise, **and** the edit exemption narrowed to the row's own edit *values*.
+>    "One line and a comparison rewrite" is an estimate no measurement supports, which is
+>    rule 1's own clause about instruments applied to this one.
 > 3. **The row-naming rule is enforced in this plate only.** Every `Mutation:` span here
 >    names the row it was copied from — `` `…the message…` (`E7`) `` — which is what lets the
 >    checker enumerate citations rather than only rows. The harness also covers PR 33b's
->    twenty-one rows, whose citations live in `field/sky.rs` and the orrery's tests: eleven
+>    twenty-one rows, whose citations live in `field/sky.rs` and the orrery's tests: **seven**
 >    spans there name no row, and one of them cites a `FOLD_ORDER` → 6 mutation the harness
->    does not declare at all. Retro-fitting a convention into two other plates' files is not
+>    does not declare at all. *Eleven was this section's own figure and it was the
+>    instrument's over-count, corrected in pass 5: the checker re-read a site's comments once
+>    per row declaring it, so one unnamed span in a test named by three rows was three
+>    entries, and the eleventh entry was not a naming complaint at all. Seven distinct spans,
+>    in eight reported entries.* Retro-fitting a convention into two other plates' files is not
 >    this PR's to do; the checker reports them in a section of their own and they are owed by
 >    whichever PR next touches those tests.
 >
@@ -3618,6 +3664,16 @@ not earn is a genre, not a bug.)*
 > disclosed limits of the apparatus. The thirteen citation defects are defects in *this
 > plate's evidence*, each repaired where it was found and each now quoted from the run that
 > produced it; the instrument's holes are debt, and this is where they are written down.
+> **Pass 5 asked the question again of its own three corrections above** — the seven-against-
+> eleven count, debt 2's arithmetic and its stale `star 47` — and reached the same answer for
+> the same reason: all three are figures this subsection reports *about the apparatus*, two of
+> them the apparatus's own over-count of itself, and none is a claim about the astrograph. A
+> reviewer is entitled to disagree, and the place to say so is a row. What did move outside
+> this subsection is the count of the class: **thirteen citations on this plate**, and since
+> then the same class twice more outside it — a digest typed into a commit message (`36aff0c`
+> corrects it) and `B1` copied from a review note into a script docstring where the run says
+> row `10` (`e0ed006` corrects it). Both were caught by the instrument rather than by a
+> reader, which is the only part of this that is new.
 
 ### 11.9 CI golden/version rule, and what it costs at thirteen plates
 

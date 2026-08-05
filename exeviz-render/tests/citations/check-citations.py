@@ -37,13 +37,36 @@ including "instead of" — as an exemption, and the reviewer walked an invented 
 straight through it (finding 48). A retraction is now a claim with two checkable
 halves, both required:
 
-1. its numbers appear in **no** row's message anywhere in the log — that is what
+1. its numbers appear in **no** row's message at its own site — that is what
    "retracted" means; and
 2. its own sentence, or the one on either side of it, names the row or quotes the
    figure that supersedes it.
 
-A span that fails either half is a **misquote**, and the marker vocabulary is three
-unambiguous phrases rather than eleven ordinary ones.
+A span that fails half 1 with a *live* number at its own site is a **misquote**. The
+marker vocabulary is three unambiguous phrases rather than eleven ordinary ones, and
+the marker must be in the span's **own sentence**.
+
+**Half 2 is weak here, and the count is what actually guards the section.** Measured:
+`used to read` over an invented number, with nothing whatever superseding it, and the
+same span with `` (`C10`) `` naming its successor, produce **byte-identical** output —
+because half 2 accepts any adjacent sentence naming any row, and this plate's own
+convention (every `Mutation:` span names its row, and they are everywhere) supplies one
+beside nearly every citation. Narrowing it to the span's own sentence is not available:
+**all five** labelled retractions in this tree name their successor in the *previous*
+sentence, so that rule would reject every real one. What closes the hole instead is
+`EXPECTED_RETRACTIONS`: section E's size is checked, so a retraction cannot be
+*introduced* without an edit to this committed script that a reviewer sees.
+
+A third case is reported and not judged (section E2): a marker over a span whose every
+number is live. `E2`'s comment retracts `1.0000, wanted 2.9412`, and **row `10`** —
+another plate's, in `orrery/project.rs`, whose test name differs from `E2`'s by two
+words — prints exactly that. A figure retracted at one site can be another site's
+measurement, so a verdict there would repeat finding 48's own complaint about `C11`.
+It used to be printed in no section at all.
+
+(The review's own pass-3 note attributes that message to `B1`. `B1` prints
+`0.3400, wanted 2.9412`; the `1.0000` variant is row `10`'s. The attribution this
+script prints was read off the log, which is the whole argument for having it.)
 
 ## What this does NOT cover, stated because the last two instruments did not
 
@@ -58,7 +81,18 @@ unambiguous phrases rather than eleven ordinary ones.
   row by a tool (§11.8.2's debt); until then a human types digits beside a row.
 * **A subset log cannot be judged for misquotes.** When rows are missing this refuses
   to judge section C and says so (finding 51): a span whose sibling rows are absent
-  would be compared with the wrong run.
+  would be compared with the wrong run. `EXPECTED_RETRACTIONS` is not enforced on a
+  subset either, for the same reason — a retraction whose row is absent is not found.
+* **A retraction substituted for another is not seen.** `EXPECTED_RETRACTIONS` counts
+  section E; deleting one real retraction while adding one invented one keeps the count
+  and passes. Deleting a real one is a visible edit and moves the board's stamp, so
+  this is a residual rather than a hole, and it is named here rather than in a commit
+  message.
+* **Nothing binds this script to the board.** The stamp in `tests/citations/stamp.txt`
+  digests the log's messages, the tree's citation spans and both counts — not this
+  file. Measured: putting `"instead of"` back into `RETRACTIONS` in the committed copy
+  leaves every board leg green. The stamp dates the check; it cannot tell that the
+  checker still checks anything.
 * **It reads comments, not rendered documentation.** A citation inside a macro, a
   string literal or a generated doc is out of scope.
 * **It cannot know that a message is the *right* message** — that a mutation was aimed
@@ -114,6 +148,24 @@ RETRACTIONS = (
     "no run printed",
     "no run has ever printed it",
 )
+
+#: **How many labelled retractions this tree is known to contain**, over the frozen
+#: log — and the reason a retraction can no longer be *introduced* in silence.
+#:
+#: The review's finding 48 asked for three things at minimum: narrow the markers (done
+#: — three phrases, not eleven ordinary ones), require the marker in the span's own
+#: sentence (done — `Span.sentence`, not seventy preceding characters), and **count
+#: section E in the exit status when it grows** (this).
+#:
+#: It is here rather than in a data file because this script is committed: growing the
+#: number is then an edit to the instrument, visible in a diff, which is the whole
+#: mechanism. Section E's other half — "its sentence names what supersedes it" — is
+#: satisfied by *any* adjacent sentence naming *any* row, and this plate's convention
+#: (every `Mutation:` span names its row) puts such a sentence beside nearly every
+#: citation, so its discriminating power here is close to none: an honest retraction
+#: and a dishonest one produce the same verdict. This count is what actually guards
+#: the section, and its residual is stated in "What this does NOT cover", below.
+EXPECTED_RETRACTIONS = 4
 
 #: The files this plate owns, and the only ones the row-naming rule (finding 49) is
 #: *enforced* in. The harness also carries PR 33b's twenty-one rows, whose citations
@@ -385,6 +437,9 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
             " ".join(f"{e.old} {e.new}" for m in DECLARED for e in m.edits)
         )
     seen_retraction: set[str] = set()
+    #: `(test, span)` of every span the row-naming rule has already judged, so that a
+    #: site named by six rows contributes one defect rather than six.
+    seen_unnamed: set[tuple[str, str]] = set()
     # The rows that share a `(site, test)`, which is exactly the set of runs a
     # citation at that site can be quoting. A retraction is tested against *these*
     # messages rather than against every message in the log: `0.75` occurs in some
@@ -399,12 +454,35 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
         declared = [(m.label, m.test, m.site.path if m.site else None) for m in DECLARED]
         source = f"mutate.py ({len(declared)} breaking rows)"
     else:
+        # **A neutral control is not a declared breaking mutation.** `mutate.py`'s own
+        # list is filtered on `not m.neutral`, and reading declarations off the log has
+        # to filter the same way: the four `neutral ok` rows of a *complete* run were
+        # landing in "declared mutations with no caught row", which set `subset` and so
+        # demoted section C to questions on a full log. Measured in pass 5: the
+        # committed copy — the only one a reader without the untracked harness can run
+        # — reported the review's attack A as `QUESTION C10: 0.9999` and exited **0**.
+        # Finding 51's repair had disabled the one section that is a verdict, in the
+        # copy that is the merge condition's artefact.
         declared = [
             (label, row["target"], Path(row["expects"].rsplit(":", 1)[0]) if row["expects"] else None)
             for label, row in observed.items()
+            if row["verdict"] != "neutral ok"
         ]
-        source = f"the log(s) themselves ({len(declared)} rows) — the harness is not importable"
+        neutral = len(observed) - len(declared)
+        source = (
+            f"the log(s) themselves ({len(declared)} breaking rows, {neutral} neutral "
+            "controls set aside) — the harness is not importable"
+        )
     print(f"declarations from: {source}")
+    if not DECLARED:
+        print(
+            "  ** and so `rows missing` counts only rows these logs name themselves: a\n"
+            "     subset log reads as complete, and section C is judged. It is safe to\n"
+            "     judge it — measured on an eight-row run, 0 misquotes, because every\n"
+            "     `Mutation:` span names its row and a span naming an absent row is\n"
+            "     skipped rather than attributed to a stranger. What you may not read\n"
+            "     off it is that the harness ran clean; only question A says that. **"
+        )
 
     checked = quoted = 0
     no_row: list[str] = []
@@ -415,6 +493,7 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
     outside: list[tuple[str, str, str, str]] = []
     questions: list[tuple[str, str, str]] = []
     retracted: list[tuple[str, str, str]] = []
+    mislabelled: list[tuple[str, str, str]] = []
     uncited: list[tuple[str, str]] = []
 
     for label, test, site in declared:
@@ -473,10 +552,22 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
             # **The row-naming rule (finding 49).** A `Mutation:` sentence's message
             # span must name the row it was copied from, so that a citation can be
             # checked from the citation's side rather than only from the row's.
+            #
+            # **Counted once per span, not once per row that shares its site.** Six
+            # rows can name one test, and this loop re-reads that test's comments on
+            # each of their turns, so the first draft reported one unnamed span as six
+            # defects and printed six in its summary. A count that overstates what it
+            # found is the shape of pass 2's finding 47, in the instrument written to
+            # end that class.
             if "Mutation" in span.sentence and not named and span.message_shaped:
-                if ours:
+                naming_key = (test, normalise(span.text))
+                if naming_key in seen_unnamed:
+                    pass
+                elif ours:
+                    seen_unnamed.add(naming_key)
                     unnamed.append((short, span.text.strip()[:88]))
                 else:
+                    seen_unnamed.add(naming_key)
                     outside.append(
                         (short, "", span.text.strip()[:88], "names no row")
                     )
@@ -504,6 +595,25 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
                     if number not in messages.get(owner, "") and number not in every_edit
                 ]
                 if not wrong:
+                    # **Labelled as retracted, and every number in it is one some row
+                    # printed.** The docstring's half 1 says that is not a retraction,
+                    # and this used to `continue` — reporting it in *no* section, so
+                    # `used to read` over a live figure passed in silence.
+                    #
+                    # It is reported and not judged, because the benign shape is real
+                    # and is in this tree: `E2`'s comment retracts `1.0000, wanted
+                    # 2.9412`, which row **`10`** prints — another plate's row, whose
+                    # test name differs from `E2`'s by two words. A figure retracted
+                    # from one site can be another site's measurement, and a verdict
+                    # here would fail that, which is finding 48's own complaint
+                    # (`C11`) in the new vocabulary.
+                    mislabelled.append(
+                        (
+                            owner,
+                            marker,
+                            span.text.strip()[:80],
+                        )
+                    )
                     continue
                 stale = [number for number in wrong if number not in near]
                 superseded = [
@@ -653,7 +763,29 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
     print("=" * 78)
     for short, wrong, span in retracted:
         print(f"  RETRACTED {short}: {wrong}   in `{span}`")
-    print(f"  ({len(retracted)})")
+    print(f"  ({len(retracted)}, and {EXPECTED_RETRACTIONS} expected)")
+    if not subset and len(retracted) > EXPECTED_RETRACTIONS:
+        print(
+            f"  ** SECTION E GREW from {EXPECTED_RETRACTIONS} to {len(retracted)}. A"
+            " labelled retraction is\n     the one way to write a number no run"
+            " printed and pass, so growing this set is\n     a review, not a"
+            " wording: check the new entry, then raise"
+            " EXPECTED_RETRACTIONS\n     in this script in the same commit."
+            " (finding 48) **"
+        )
+
+    print()
+    print("=" * 78)
+    print("E2. LABELLED AS RETRACTED, AND EVERY NUMBER IN IT IS LIVE — reported, not")
+    print("    judged")
+    print("=" * 78)
+    print("  (the label says the figure is gone and some row still prints it. The")
+    print("   benign shape is real — `E2` retracts a figure that is live in `B1` —")
+    print("   so this is a question. Before it existed these were printed nowhere)")
+    for short, marker, span in mislabelled:
+        print(f"  MISLABELLED {short}: {marker!r}")
+        print(f"              in `{span}`")
+    print(f"  ({len(mislabelled)})")
 
     print()
     print("=" * 78)
@@ -669,22 +801,25 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one report, printed in order
         f"breaking mutations declared: {checked}   with a caught row: "
         f"{checked - len(no_row)}   quoting their run at their own site: {quoted}"
     )
+    grew = not subset and len(retracted) > EXPECTED_RETRACTIONS
     print(
         f"MISQUOTES: {0 if subset else len(misquoted)}   unnamed Mutation spans: "
         f"{len(unnamed)}   outside this plate, reported only: {len(outside)}   "
         f"sites not quoting their run: {len(no_citation)}   "
         f"rows missing: {len(no_row)}   questions: {len(questions)}   "
-        f"verified retractions: {len(retracted)}"
+        f"verified retractions: {len(retracted)} of {EXPECTED_RETRACTIONS} expected"
+        f"{' — GREW' if grew else ''}   mislabelled: {len(mislabelled)}"
     )
     print(
-        "A misquote and an unnamed `Mutation:` span are defects. Sections B2, D and F "
-        "are questions,\nand section C is demoted to a question on a subset log. What "
-        "this cannot see at all is in the\ndocstring, above: two-digit numbers, "
-        "generated citations, and whether a mutation is aimed right."
+        "A misquote, an unnamed `Mutation:` span and a grown section E are defects. "
+        "Sections B2, D, E2\nand F are questions, and section C is demoted to a "
+        "question on a subset log. What this cannot\nsee at all is in the docstring, "
+        "above: two-digit numbers, generated citations, a retraction\nsubstituted for "
+        "another, and whether a mutation is aimed right."
     )
     if subset:
         return 1 if (unnamed or no_citation) else 0
-    return 1 if (misquoted or unnamed or no_row or no_citation) else 0
+    return 1 if (misquoted or unnamed or no_row or no_citation or grew) else 0
 
 
 if __name__ == "__main__":

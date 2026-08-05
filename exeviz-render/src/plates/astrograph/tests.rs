@@ -793,6 +793,30 @@ fn every_star_is_a_function_with_file_backed_bytes() {
         stats.stars > 0 && stats.thunks > 0,
         "a sky with nothing in it"
     );
+
+    // **The case that makes the filter load-bearing.** On the fixture above every
+    // function *is* file-backed, so a render that ignored the address map would
+    // draw the same 48 stars and the assertion above would pass. Here the entry
+    // VAs sit past every section and the functions carry no ranges, so none of
+    // them has a file offset and the honest star count is zero.
+    let unplaceable = features_for(Subject {
+        ranges: false,
+        code_va: 0x9_0000,
+        ..Subject::default()
+    });
+    let thin = describe(&unplaceable).expect("describes");
+    assert_eq!(
+        thin.stars, 0,
+        "{} stars for functions no section can place",
+        thin.stars
+    );
+    // …and the plate still draws a sheet, because a sky with no stars in it is a
+    // legitimate answer to a sidecar like that (§9.6, §7.2.3 tier 3).
+    let sheet = Astrograph
+        .render(&unplaceable, &opts(512))
+        .expect("a starless sky renders")
+        .pixmap;
+    assert_eq!(sheet.width(), 512);
 }
 
 /// **Luminance is strictly monotone in §7.8's brightness statistic** — the star
@@ -916,7 +940,11 @@ fn the_glow_and_the_vanes_are_functions_of_the_stars_own_level() {
             first >= compose::HALO_MIN_PX * scale - 1e-12,
             "a halo of {first:.1} px at 512², under the legibility floor"
         );
-        assert!(first <= compose::HALO_MAX_PX * scale + 1e-12);
+        assert!(
+            first <= compose::HALO_MAX_PX * scale + 1e-12,
+            "a halo of {first:.1} px at 512², over the legibility ceiling of {:.1}",
+            compose::HALO_MAX_PX * scale
+        );
     }
     // Monotone in the level, and in nothing else.
     let mut previous = 0.0;

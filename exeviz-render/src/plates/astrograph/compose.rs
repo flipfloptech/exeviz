@@ -250,7 +250,11 @@ pub(super) const GLARE_KNEE: f64 = 0.30;
 pub(super) const STAR_TINT: f64 = 0.55;
 
 /// What to draw: the shipped sheet ([`Draw::SHEET`]), the volume integral alone
-/// ([`Draw::INTEGRAL`], which is the ladder test's reference), or either with every
+/// (`Draw::INTEGRAL`, which is the ladder test's reference — plain backticks
+/// because that constant is `#[cfg(test)]` and therefore does not exist in a
+/// documentation build, so an intra-doc link to it cannot resolve; a second limit
+/// of the rustdoc gate, beside the private-item one, and the only unresolved link
+/// this plate had left under `--document-private-items`), or either with every
 /// slab's mark list reversed (§7.16.4's order-independence control). The plate's own
 /// **ground** is not a `Draw`: it is the free function [`ground`], which draws no
 /// field and no marks and so needs no configuration.
